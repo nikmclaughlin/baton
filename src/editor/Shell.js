@@ -15,15 +15,15 @@ import {
 	CheckboxControl,
 	Snackbar,
 } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import WorkflowEditor from './App';
 import NodeView from './NodeView';
 import { defaultStep, definitionFromSteps } from './utils';
 
 // Per-surface external-exposure options rendered as checkboxes. REST is
-// B2's core abilities run route; B3 adds the WP-CLI channel (`wp baton`).
-// MCP joins the map later — storage is already multi-surface, so adding
-// another entry here is the only UI change required.
+// B2's core abilities run route; B3 adds the WP-CLI channel (`wp baton`);
+// B4 adds the MCP channel via the WordPress MCP Adapter (the adapter owns
+// the MCP endpoint, transport, and handshake — Baton only lists the tools).
 const SURFACE_CONTROLS = [
 	{
 		slug: 'rest',
@@ -43,7 +43,42 @@ const SURFACE_CONTROLS = [
 			'baton'
 		),
 	},
+	{
+		slug: 'mcp',
+		className: 'baton-editor__expose-mcp',
+		label: __( 'Expose externally (MCP)', 'baton' ),
+		help: __(
+			'Expose this workflow as an MCP tool on the WordPress MCP Adapter default server. Both listing and execution require admin permissions, and every run is logged below.',
+			'baton'
+		),
+	},
 ];
+
+function getSurfaceHelp( surface, { mcpAdapterActive, mcpToolName } ) {
+	if ( 'mcp' !== surface.slug ) {
+		return surface.help;
+	}
+
+	if ( ! mcpAdapterActive ) {
+		return __(
+			"WordPress MCP Adapter is not currently active — this setting will take effect once the plugin is activated. When active, exposes this workflow as an MCP tool on the adapter's default server (admin-only listing and execution; runs are logged below).",
+			'baton'
+		);
+	}
+
+	if ( mcpToolName ) {
+		return sprintf(
+			/* translators: %s: MCP tool name (e.g. baton_run_workflow_42) */
+			__(
+				'Expose this workflow as the MCP tool %s on the WordPress MCP Adapter default server. Both listing and execution require admin permissions, and every run is logged below.',
+				'baton'
+			),
+			mcpToolName
+		);
+	}
+
+	return surface.help;
+}
 
 function readInputValue( id ) {
 	const el = document.getElementById( id );
@@ -80,6 +115,16 @@ export default function EditorShell( {
 	initialMode = 'node',
 } ) {
 	const editorConfig = window.BatonEditor || {};
+	const [ postId, setPostId ] = useState(
+		() => parseInt( editorConfig.postId, 10 ) || 0
+	);
+	const mcpAdapterActive = Boolean( editorConfig.mcpAdapterActive );
+	const mcpToolPrefix =
+		typeof editorConfig.mcpToolPrefix === 'string' &&
+		editorConfig.mcpToolPrefix
+			? editorConfig.mcpToolPrefix
+			: 'baton_run_workflow_';
+	const mcpToolName = postId > 0 ? `${ mcpToolPrefix }${ postId }` : '';
 	const [ view, setView ] = useState( () => {
 		const stored = readStoredView();
 		if ( stored ) {
@@ -99,8 +144,8 @@ export default function EditorShell( {
 			? initialDefinition.initial_input
 			: {}
 	);
-	// Per-workflow opt-in external-execution surface map (B2/B3): slugs of
-	// the surfaces this workflow is exposed on (rest, cli; MCP later).
+	// Per-workflow opt-in external-execution surface map (B2/B3/B4): slugs
+	// of the surfaces this workflow is exposed on (rest, cli, mcp).
 	const [ surfaces, setSurfaces ] = useState( () =>
 		Array.isArray( initialSurfaces )
 			? initialSurfaces.filter( ( slug ) => typeof slug === 'string' )
@@ -291,8 +336,11 @@ export default function EditorShell( {
 							finish();
 							if ( ok ) {
 								const newId = parseInt( result?.post_id, 10 );
-								if ( workflowIdInput && newId > 0 ) {
-									workflowIdInput.value = String( newId );
+								if ( newId > 0 ) {
+									setPostId( newId );
+									if ( workflowIdInput ) {
+										workflowIdInput.value = String( newId );
+									}
 								}
 								setSnackbar( {
 									kind: 'success',
@@ -382,7 +430,10 @@ export default function EditorShell( {
 						key={ surface.slug }
 						className={ surface.className }
 						label={ surface.label }
-						help={ surface.help }
+						help={ getSurfaceHelp( surface, {
+							mcpAdapterActive,
+							mcpToolName,
+						} ) }
 						checked={ surfaces.includes( surface.slug ) }
 						onChange={ ( checked ) =>
 							toggleSurface( surface.slug, checked )

@@ -16,9 +16,9 @@ A conductor’s wand, properly called a baton, is a thin, lightweight stick used
 
 Baton is a WordPress plugin that adds a thin, lightweight layer used by admins to orchestrate site workflows based on the WP [Abilities API](https://developer.wordpress.org/apis/abilities/). 
 
-It provides field-level input mapping to control data passing between registered Abilities, and each workflow is also registered as it's own Ability (`baton/workflow-{id}`) for nesting or use in external tooling.
+It provides field-level input mapping to control data passing between registered Abilities, and each workflow is also registered as its own Ability (`baton/workflow-{id}`) for nesting or use in external tooling.
 
-External execution is per-workflow and strictly opt-in: the editor's **Expose externally** checkboxes publish a workflow to the channels you choose — REST (the core Abilities REST API) and/or WP-CLI. Exposed workflows are listed and runnable with `wp baton list`, `wp baton info`, and `wp baton run`, and every externally triggered run is logged in the workflow's saved values & logs viewer.
+External execution is per-workflow and strictly opt-in: the editor's **Expose externally** checkboxes publish a workflow to the channels you choose — REST (the core Abilities REST API), WP-CLI, and/or MCP (via the [WordPress MCP Adapter](https://wordpress.org/plugins/mcp-adapter/) plugin). Exposed workflows are listed and runnable with `wp baton list`, `wp baton info`, and `wp baton run`, appear as MCP tools when the adapter is active, and every externally triggered run is logged in the workflow's saved values & logs viewer.
 
 **Features:**
 
@@ -47,9 +47,9 @@ External execution is per-workflow and strictly opt-in: the editor's **Expose ex
 
 Baton depends on the Abilities API (`wp_register_ability`, `wp_get_abilities`, and related APIs) introduced in WordPress 6.9. On older versions, the plugin shows an admin notice and does not load workflow features.
 
-= Can I run workflows from the REST API or WP-CLI? =
+= Can I run workflows from the REST API, WP-CLI, or MCP? =
 
-Yes, strictly opt-in per workflow. With **Expose externally (REST)** ticked, a workflow is served and executable through the core Abilities REST API (`POST /wp-json/wp-abilities/v1/abilities/baton/workflow-{id}/run`); execution still requires admin authentication, and application passwords are supported for machine callers. With **Expose externally (WP-CLI)** ticked, the workflow shows up in `wp baton list` and `wp baton info` and is runnable with `wp baton run`. Unexposed workflows are not listed and not runnable on external channels — REST requests 404 and `wp baton` commands stop with a generic "not exposed" error. Every externally triggered run is recorded as an "External run" row in the workflow's saved values & logs viewer.
+Yes, strictly opt-in per workflow. With **Expose externally (REST)** ticked, a workflow is served and executable through the core Abilities REST API (`POST /wp-json/wp-abilities/v1/abilities/baton/workflow-{id}/run`); execution still requires admin authentication, and application passwords are supported for machine callers. With **Expose externally (WP-CLI)** ticked, the workflow shows up in `wp baton list` and `wp baton info` and is runnable with `wp baton run`. With **Expose externally (MCP)** ticked, the workflow is registered as an MCP tool (`baton_run_workflow_{id}`) through the official [WordPress MCP Adapter](https://wordpress.org/plugins/mcp-adapter/) plugin (requires that plugin to be active; its default server provides the MCP endpoint, transport, and handshake), with both tool listing and execution restricted to admins (`manage_options`). Unexposed workflows are not listed and not runnable on external channels — REST requests 404, `wp baton` commands stop with a generic "not exposed" error, and no MCP tool is registered. Every externally triggered run is recorded as a log row in the workflow's saved values & logs viewer.
 
 = How do workflows accumulate state between runs? =
 
@@ -76,6 +76,9 @@ Reads are deliberately scoped to Baton's own memory (values written by `baton/sa
 * Runner injects `run_id`/`workflow_id`/`step_id` into step inputs when an ability's input schema declares them; the editor hides those runner-filled fields from input UIs and mappable paths.
 * Add a per-workflow saved values & logs viewer on the edit screen: newest-first runs, unified save/state/log timeline, click-to-expand values, and nonced delete row / delete run controls.
 * Detect a missing `baton_saved_values` table (e.g. after a database restore) and offer admins a one-click "Run database migration" repair; utility storage failures now include the underlying MySQL error.
+* Add per-workflow opt-in external execution surfaces (`_baton_external_surfaces`): REST (core Abilities REST API), WP-CLI (`wp baton list`, `info`, `run`), and MCP (`baton_run_workflow_{id}` tools via the official WordPress MCP Adapter plugin, admin-only listing and execution).
+* Add admin Command Palette integration ("Run workflow: {title}") to jump to a workflow and run it with its saved input.
+* Record REST, WP-CLI, MCP, and Command Palette runs as log rows in the workflow's saved values & logs viewer.
 
 = 0.5.1-alpha =
 * Add subproperty selection in data filter UI (nested dot-path mapping for source and target).
