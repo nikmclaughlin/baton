@@ -160,11 +160,13 @@ final class Baton_Admin {
 		echo wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) );
 		echo '</script>';
 		$editor_config = array(
-			'editorMode' => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
-			'restRoot'   => Baton_Rest_Controller::save_url(),
-			'restNonce'  => wp_create_nonce( 'wp_rest' ),
-			'postId'     => (int) $post_id,
-			'strings'    => array(
+			'editorMode'       => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
+			'restRoot'         => Baton_Rest_Controller::save_url(),
+			'restNonce'        => wp_create_nonce( 'wp_rest' ),
+			'postId'           => (int) $post_id,
+			'mcpAdapterActive' => Baton_Mcp_Integration::is_adapter_active(),
+			'mcpToolPrefix'    => Baton_Mcp_Integration::TOOL_PREFIX,
+			'strings'          => array(
 				'saving'        => __( 'Saving…', 'baton' ),
 				'saved'         => __( 'Workflow saved.', 'baton' ),
 				'saveFailed'    => __( 'Save failed.', 'baton' ),
@@ -199,8 +201,8 @@ final class Baton_Admin {
 		// Seed with the stored layout so a save from the stack view (where
 		// NodeView is unmounted) keeps existing node positions.
 		echo '<input type="hidden" name="baton_editor_layout" id="baton_editor_layout" value="' . esc_attr( (string) wp_json_encode( Baton_Workflow_CPT::get_layout( (int) $post_id ) ) ) . '" />';
-		// Seed the external-execution surface map (B2); the React shell keeps
-		// it in sync whenever the "Expose externally (REST)" toggle changes.
+		// Seed the external-execution surface map (B2/B3/B4); the React shell
+		// keeps it in sync whenever the "Expose externally" toggles change.
 		echo '<input type="hidden" name="baton_external_surfaces" id="baton_external_surfaces" value="' . esc_attr( (string) wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) ) ) . '" />';
 
 		echo '<p class="submit">';

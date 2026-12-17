@@ -15,7 +15,7 @@ declare( strict_types=1 );
  *
  * The MCP Adapter plugin cannot be installed into the wp-env test stack,
  * so the adapter's PHP surface is provided by the shim in
- * tests/php/mcp-adapter-stub.php (loaded per test by the adapter tests;
+ * tests/mcp-adapter-stub.php (loaded per test by the adapter tests;
  * class existence is the runtime gate). The first declared test must stay
  * adapter-absent (never calls ensure_adapter_stub()) — see its docblock.
  */
@@ -73,6 +73,7 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		wp_set_current_user( 0 );
 
 		remove_filter( 'mcp_adapter_default_server_config', array( 'Baton_Mcp_Integration', 'add_workflow_tools' ) );
+		remove_filter( 'mcp_adapter_tools_list', array( 'Baton_Mcp_Integration', 'filter_tools_list' ) );
 		remove_filter( 'baton_mcp_adapter_active', '__return_false' );
 
 		// Wipe the adapter shim's recorded state when it is loaded.
@@ -97,11 +98,13 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		Baton_Mcp_Integration::register();
 
 		$this->assertFalse( has_filter( 'mcp_adapter_default_server_config', array( 'Baton_Mcp_Integration', 'add_workflow_tools' ) ) );
+		$this->assertFalse( has_filter( 'mcp_adapter_tools_list', array( 'Baton_Mcp_Integration', 'filter_tools_list' ) ) );
 
 		// Re-registering stays a no-op.
 		Baton_Mcp_Integration::register();
 
 		$this->assertFalse( has_filter( 'mcp_adapter_default_server_config', array( 'Baton_Mcp_Integration', 'add_workflow_tools' ) ) );
+		$this->assertFalse( has_filter( 'mcp_adapter_tools_list', array( 'Baton_Mcp_Integration', 'filter_tools_list' ) ) );
 	}
 
 	// ──────────────────────────────────────────────────────────────
@@ -119,11 +122,12 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		Baton_Mcp_Integration::register();
 
 		$this->assertFalse( has_filter( 'mcp_adapter_default_server_config', array( 'Baton_Mcp_Integration', 'add_workflow_tools' ) ) );
+		$this->assertFalse( has_filter( 'mcp_adapter_tools_list', array( 'Baton_Mcp_Integration', 'filter_tools_list' ) ) );
 	}
 
 	/**
-	 * With the adapter active, registration hooks the default-server
-	 * config filter Baton nominates its tools through.
+	 * With the adapter active, registration hooks both the default-server
+	 * config filter and the tools/list visibility filter.
 	 */
 	public function test_register_attaches_default_server_config_filter_when_adapter_active(): void {
 		$this->ensure_adapter_stub();
@@ -131,6 +135,18 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		Baton_Mcp_Integration::register();
 
 		$this->assertNotFalse( has_filter( 'mcp_adapter_default_server_config', array( 'Baton_Mcp_Integration', 'add_workflow_tools' ) ) );
+		$this->assertNotFalse( has_filter( 'mcp_adapter_tools_list', array( 'Baton_Mcp_Integration', 'filter_tools_list' ) ) );
+	}
+
+	/**
+	 * Plugin bootstrap defers MCP registration to plugins_loaded priority 20
+	 * so Composer-bundled adapter copies loaded at priority 10 are detected.
+	 */
+	public function test_plugin_hooks_mcp_registration_at_plugins_loaded_priority_20(): void {
+		$this->assertSame(
+			20,
+			has_action( 'plugins_loaded', array( 'Baton_Mcp_Integration', 'register' ) )
+		);
 	}
 
 	/**
@@ -259,6 +275,60 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
 		$this->assertFalse( $tool->check_permission( array() ) );
+
+		wp_set_current_user( $admin_id );
+	}
+
+	/**
+	 * The mcp_adapter_tools_list filter hides Baton workflow tools from
+	 * non-admins (upstream HttpTransport defaults to `read` and tools/list
+	 * does not invoke per-tool permission callbacks), while preserving
+	 * third-party tools and keeping 0-indexed list keys.
+	 */
+	public function test_filter_tools_list_hides_baton_tools_from_non_admins(): void {
+		$this->ensure_adapter_stub();
+
+		// Mimics WP\McpSchema\Record\Tool::getName() (adapter 0.7.x payload).
+		$make_record = static function ( string $name ): object {
+			return new class( $name ) {
+				/** @var string */
+				private string $name;
+
+				public function __construct( string $name ) {
+					$this->name = $name;
+				}
+
+				public function getName(): string {
+					return $this->name;
+				}
+			};
+		};
+
+		$other_record  = $make_record( 'mcp-adapter/discover-abilities' );
+		$baton_record  = $make_record( 'baton_run_workflow_42' );
+		$baton_array   = array( 'name' => 'baton_run_workflow_99' );
+		$another_other = $make_record( 'other_plugin_tool' );
+		$tools         = array( $other_record, $baton_record, $baton_array, $another_other );
+
+		// Administrators see all tools unchanged.
+		$admin_id = get_current_user_id();
+		$this->assertSame( $tools, Baton_Mcp_Integration::filter_tools_list( $tools ) );
+
+		// Subscribers, editors, and logged-out callers cannot enumerate Baton tools.
+		foreach ( array( 'subscriber', 'editor' ) as $role ) {
+			wp_set_current_user( self::factory()->user->create( array( 'role' => $role ) ) );
+			$filtered = Baton_Mcp_Integration::filter_tools_list( $tools );
+			$this->assertSame( array( $other_record, $another_other ), $filtered );
+		}
+
+		wp_set_current_user( 0 );
+		$this->assertSame(
+			array( $other_record, $another_other ),
+			Baton_Mcp_Integration::filter_tools_list( $tools )
+		);
+
+		// Defensive: non-array values pass through untouched.
+		$this->assertSame( 'not-an-array', Baton_Mcp_Integration::filter_tools_list( 'not-an-array' ) );
 
 		wp_set_current_user( $admin_id );
 	}

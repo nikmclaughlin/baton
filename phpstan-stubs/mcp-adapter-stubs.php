@@ -12,7 +12,7 @@
  * MCP Adapter 0.7.x — keep in sync with Baton's calls.
  *
  * Stub-only file: never executed by WordPress, PHP, or the tests (tests
- * provide their own shim in tests/php/mcp-adapter-stub.php).
+ * provide their own shim in tests/mcp-adapter-stub.php).
  */
 
 declare( strict_types=1 );

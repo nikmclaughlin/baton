@@ -6,26 +6,17 @@ The editor is a fiddly time-sink; do it once there are functional backend pieces
 
 ## Order
 
-1. **H0 — merge `test-coverage` → `main`** *(in progress)*
-   - 6-step sequence in `ASSESSMENT-test-coverage.md` (repo root, untracked).
-   - Wrap-up after merge: delete `HANDOFF.md` + `ASSESSMENT-test-coverage.md`;
-     pin WP 6.9 registration-gate behavior in a test; decide JS test infra (wp-scripts jest / vitest / Playwright).
-
-2. **B1 — workflow output persistence** *(keystone)*
-   - **Decide storage before coding:** custom table vs options/transients.
-   - **Constraint: additive only** — do not reshape the run report that `admin-run.js` / editor badges consume.
-   - Results keyed by step ID.
-
-3. **B2 — external execution** (needs B1) — spec: `docs/b2-external-execution.md`
-   - Per-workflow opt-in toggle stored as a surface map (`_baton_external_surfaces`; `rest` now, `cli`/`mcp` later); `show_in_rest` flips only on opt-in; `manage_options` permission unchanged; external runs write a log row. JS test infra spun off to issue #7.
-
-4. **B3 — CLI + Command Palette** — thin wrappers over B2.
-
-5. **B4 — ActionScheduler scheduling** (needs B1 only; order vs B2/B3 flexible).
-
-6. **WordPress.org release** — trigger: B1 landed. Pending slug approval (docs/TODO-wordpress-org-svn-deploy.md).
-
-7. **E1+E2 — canvas overhaul** (docs/canvas-overhaul-plan.md) — deferred until B-side momentum pauses or the urge to fiddle returns.
+1. **H0 — merge `test-coverage` → `main`** *(done — PR #1)*
+2. **B1 — workflow output persistence** *(done — PR #4)*
+3. **B2 — external execution (REST)** *(done — PR #8; spec: `docs/b2-external-execution.md`)*
+4. **B3 — WP-CLI + Command Palette** *(done — PR #12, PR #14)*
+5. **B4 — MCP external execution** *(PR #15 — completes Free v1 execution surfaces)*
+   - Per-workflow opt-in MCP tools (`baton_run_workflow_{id}`) via the canonical WordPress MCP Adapter (`WordPress/mcp-adapter`), admin-only listing and execution, silent no-op when inactive.
+   - **Free vs. Pro boundary:** Baton Free = Compose & Run Anywhere (visual editor, saved values/logs, and on-demand execution via Admin, Command Palette, REST, WP-CLI, and MCP run). Everything that turns Baton into unattended automation or agentic workflow authoring (ActionScheduler scheduling, webhooks/event triggers, conditionals/retries, MCP authoring tools) belongs in Pro.
+6. **Beta outreach & feedback** — put Free v1 in front of external users before locking the Pro wedge and billing funnel.
+7. **Pro wedge — ActionScheduler scheduling + two-plugin boundary / billing** (needs B1 only; sequence with beta feedback).
+8. **WordPress.org release** — pending slug/distribution decision (docs/TODO-wordpress-org-svn-deploy.md).
+9. **E1+E2 — canvas overhaul** (docs/canvas-overhaul-plan.md) — deferred until B-side momentum pauses or the urge to fiddle returns.
    - E1 (#3): chain reordering via node drag. E2 (#4): mapping auto-suggest via ComboboxControl.
    - Editor changes → always `npm run build` + commit `build/`.
 

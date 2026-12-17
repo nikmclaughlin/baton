@@ -69,7 +69,7 @@ final class Baton_Plugin {
 		Baton_Utility_Abilities::register();
 		Baton_Admin::register();
 		Baton_Rest_Controller::register();
-		Baton_Mcp_Integration::register();
+		add_action( 'plugins_loaded', array( 'Baton_Mcp_Integration', 'register' ), 20 );
 		Baton_External_Execution::register();
 		add_action( 'cli_init', array( 'Baton_CLI', 'register' ) );
 	}

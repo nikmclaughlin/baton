@@ -27,12 +27,17 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * Integration mechanics:
  * - Runtime gate — `class_exists( 'WP\MCP\Core\McpAdapter' )`, evaluated
- *   after all plugins have loaded (Baton's register() runs at
- *   plugins_loaded, by which time the adapter plugin — which loads its
- *   classes at plugin-file execution time — is fully present or absent).
- *   The `baton_mcp_adapter_active` filter lets sites force the integration
- *   off. When the adapter is absent, register() is a silent no-op: no
- *   hooks, no notices.
+ *   after plugins have loaded (Baton hooks register() at plugins_loaded
+ *   priority 20 so both the standalone adapter plugin — which loads at
+ *   plugin-file execution time — and Composer-bundled copies loaded at
+ *   plugins_loaded priority 10 are detected). The `baton_mcp_adapter_active`
+ *   filter lets sites force the integration off. When the adapter is absent,
+ *   register() is a silent no-op: no hooks, no notices.
+ * - Listing visibility — upstream `HttpTransport` defaults to `read` and
+ *   `ToolsHandler::list_tools()` does not call per-tool permission callbacks,
+ *   so Baton also hooks `mcp_adapter_tools_list` to hide `baton_run_workflow_*`
+ *   tools from users without `manage_options` (defense-in-depth alongside
+ *   each tool's `permission` callback on `tools/call`).
  * - Tool naming — MCP restricts tool names to
  *   ^[a-zA-Z0-9_-]{1,64}$ (no dots/slashes, 64 max). Ability names
  *   (baton/workflow-{id}) violate both, so each registered tool name is
@@ -82,6 +87,11 @@ final class Baton_Mcp_Integration {
 		// mcp_adapter_init action (every request that initializes the
 		// adapter), before the default server is constructed.
 		add_filter( 'mcp_adapter_default_server_config', array( self::class, 'add_workflow_tools' ) );
+
+		// Upstream ToolsHandler::list_tools() does not run per-tool permission
+		// callbacks and HttpTransport defaults to `read`, so hide Baton's
+		// workflow tools from non-admins on tools/list responses.
+		add_filter( 'mcp_adapter_tools_list', array( self::class, 'filter_tools_list' ) );
 	}
 
 	/**
@@ -144,6 +154,64 @@ final class Baton_Mcp_Integration {
 		}
 
 		return $config;
+	}
+
+	/**
+	 * Hide Baton workflow tools from tools/list responses for non-admins.
+	 *
+	 * Upstream `HttpTransport` defaults to `read` and `ToolsHandler::list_tools()`
+	 * returns all server tools without invoking per-tool permission callbacks.
+	 * Filtering here keeps exposed workflow titles, descriptions, and backing
+	 * ability names invisible to logged-in users who cannot execute them.
+	 *
+	 * @param mixed $tools Tool records (expected array of WP\McpSchema\Record\Tool).
+	 * @return mixed Filtered 0-indexed list (or original value if not an array).
+	 */
+	public static function filter_tools_list( $tools ) {
+		if ( ! is_array( $tools ) || current_user_can( 'manage_options' ) ) {
+			return $tools;
+		}
+
+		$filtered = array();
+		foreach ( $tools as $tool ) {
+			$name = self::extract_tool_name( $tool );
+			if ( '' !== $name && 0 === strpos( $name, self::TOOL_PREFIX ) ) {
+				continue;
+			}
+			$filtered[] = $tool;
+		}
+
+		return $filtered;
+	}
+
+	/**
+	 * Extract the MCP tool name from a projected tool record, McpTool, or array.
+	 *
+	 * Adapter 0.7.x passes generated `WP\McpSchema\Record\Tool` instances
+	 * exposing `getName()`; fallbacks cover `McpTool::get_name()`, array
+	 * shapes, and plain objects across adapter versions.
+	 *
+	 * @param mixed $tool Tool entry from `mcp_adapter_tools_list`.
+	 * @return string Tool name, or empty string when unrecognized.
+	 */
+	private static function extract_tool_name( $tool ): string {
+		if ( is_object( $tool ) ) {
+			if ( method_exists( $tool, 'getName' ) ) {
+				return (string) $tool->getName();
+			}
+			if ( method_exists( $tool, 'get_name' ) ) {
+				return (string) $tool->get_name();
+			}
+			if ( isset( $tool->name ) && is_string( $tool->name ) ) {
+				return $tool->name;
+			}
+		}
+
+		if ( is_array( $tool ) && isset( $tool['name'] ) && is_string( $tool['name'] ) ) {
+			return $tool['name'];
+		}
+
+		return '';
 	}
 
 	/**
