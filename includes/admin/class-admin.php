@@ -140,12 +140,21 @@ final class Baton_Admin {
 			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
 		}
 
-		$list_url = admin_url( 'tools.php?page=' . self::PAGE_SLUG );
-		$title    = $is_new || ! $post ? __( 'Add Workflow', 'baton' ) : __( 'Edit Workflow', 'baton' );
+		if ( isset( $_GET['value_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Saved value deleted.', 'baton' ) . '</p></div>';
+		}
 
-		echo '<div class="wrap baton-wrap baton-edit">';
-		echo '<h1>' . esc_html( $title ) . '</h1>';
-		echo '<p><a href="' . esc_url( $list_url ) . '">&larr; ' . esc_html__( 'Back to workflows', 'baton' ) . '</a></p>';
+		if ( isset( $_GET['run_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Run history deleted.', 'baton' ) . '</p></div>';
+		}
+
+		$list_url    = admin_url( 'tools.php?page=' . self::PAGE_SLUG );
+		$delete_url  = $post_id > 0 ? self::get_delete_url( $post_id ) : '';
+		$ability_key = $post_id > 0 ? Baton_Workflow_Abilities::get_ability_name( $post_id ) : '';
+		$page_title  = $is_new || ! $post ? __( 'Add Workflow', 'baton' ) : __( 'Edit Workflow', 'baton' );
+
+		echo '<div class="wrap baton-wrap baton-edit baton-edit--studio">';
+		echo '<h1 class="screen-reader-text">' . esc_html( $page_title ) . '</h1>';
 
 		echo '<script type="application/json" id="baton-abilities-data">';
 		echo wp_json_encode( Baton_Ability_Catalog::get_all() );
@@ -160,122 +169,38 @@ final class Baton_Admin {
 		echo wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) );
 		echo '</script>';
 		$editor_config = array(
-			'editorMode'       => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
-			'restRoot'         => Baton_Rest_Controller::save_url(),
-			'restNonce'        => wp_create_nonce( 'wp_rest' ),
-			'postId'           => (int) $post_id,
-			'mcpAdapterActive' => Baton_Mcp_Integration::is_adapter_active(),
-			'mcpToolPrefix'    => Baton_Mcp_Integration::TOOL_PREFIX,
-			'strings'          => array(
+			'editorMode'        => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
+			'restRoot'          => Baton_Rest_Controller::save_url(),
+			'runUrl'            => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
+			'viewerUrl'         => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
+			'abilitiesRestBase' => rest_url( 'wp-abilities/v1/abilities/' ),
+			'restNonce'         => wp_create_nonce( 'wp_rest' ),
+			'postId'            => (int) $post_id,
+			'isNew'             => (bool) ( $is_new || $post_id <= 0 ),
+			'postStatus'        => $post ? (string) $post->post_status : 'auto-draft',
+			'title'             => $post ? (string) $post->post_title : '',
+			'excerpt'           => $post ? (string) $post->post_excerpt : '',
+			'abilitySlug'       => $ability_key,
+			'listUrl'           => $list_url,
+			'deleteUrl'         => $delete_url,
+			'mcpAdapterActive'  => Baton_Mcp_Integration::is_adapter_active(),
+			'mcpToolPrefix'     => Baton_Mcp_Integration::TOOL_PREFIX,
+			'mcpEndpointUrl'    => Baton_Mcp_Integration::get_default_endpoint_url(),
+			'strings'           => array(
 				'saving'        => __( 'Saving…', 'baton' ),
 				'saved'         => __( 'Workflow saved.', 'baton' ),
 				'saveFailed'    => __( 'Save failed.', 'baton' ),
 				'titleRequired' => __( 'Title is required.', 'baton' ),
+				'running'       => __( 'Running workflow…', 'baton' ),
+				'runSuccess'    => __( 'Workflow completed successfully.', 'baton' ),
+				'runFailed'     => __( 'Workflow failed.', 'baton' ),
 			),
 		);
 		echo '<script>window.BatonEditor = ' . wp_json_encode( $editor_config ) . ';</script>';
 
-		echo '<form method="post" id="baton-form">';
-		wp_nonce_field( self::NONCE_ACTION, 'baton_nonce' );
-		echo '<input type="hidden" name="baton_save" value="1" />';
-		if ( $post_id > 0 ) {
-			echo '<input type="hidden" name="workflow_id" value="' . esc_attr( (string) $post_id ) . '" />';
-		}
-
-		echo '<table class="form-table" role="presentation">';
-		echo '<tr><th scope="row"><label for="workflow_title">' . esc_html__( 'Title', 'baton' ) . '</label></th>';
-		echo '<td><input type="text" class="regular-text" id="workflow_title" name="workflow_title" value="' . esc_attr( $post ? $post->post_title : '' ) . '" required /></td></tr>';
-		echo '<tr><th scope="row"><label for="workflow_excerpt">' . esc_html__( 'Description', 'baton' ) . '</label></th>';
-		echo '<td><textarea class="large-text" rows="2" id="workflow_excerpt" name="workflow_excerpt">' . esc_textarea( $post ? $post->post_excerpt : '' ) . '</textarea></td></tr>';
-		echo '</table>';
-
-		if ( $post_id > 0 && 'publish' === get_post_status( $post_id ) ) {
-			self::render_ability_slug_panel( $post_id );
-		}
-
-		echo '<h2>' . esc_html__( 'Workflow', 'baton' ) . '</h2>';
-		echo '<p class="description">' . esc_html__( 'Chain ability steps in order. Data filter nodes between steps define run-time data flow; input/output on each step shows that ability’s schema (its contract), not your mappings.', 'baton' ) . '</p>';
 		echo '<div id="baton-editor-root"></div>';
-
-		echo '<input type="hidden" name="workflow_definition" id="workflow_definition" value="' . esc_attr( (string) wp_json_encode( $definition ) ) . '" />';
-		// Seed with the stored layout so a save from the stack view (where
-		// NodeView is unmounted) keeps existing node positions.
-		echo '<input type="hidden" name="baton_editor_layout" id="baton_editor_layout" value="' . esc_attr( (string) wp_json_encode( Baton_Workflow_CPT::get_layout( (int) $post_id ) ) ) . '" />';
-		// Seed the external-execution surface map (B2/B3/B4); the React shell
-		// keeps it in sync whenever the "Expose externally" toggles change.
-		echo '<input type="hidden" name="baton_external_surfaces" id="baton_external_surfaces" value="' . esc_attr( (string) wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) ) ) . '" />';
-
-		echo '<p class="submit">';
-		submit_button( __( 'Save Workflow', 'baton' ), 'primary', 'submit', false );
-		if ( $post_id > 0 ) {
-			$delete_url = wp_nonce_url(
-				add_query_arg(
-					array(
-						'page'        => self::PAGE_SLUG,
-						'action'      => 'delete',
-						'workflow_id' => $post_id,
-					),
-					admin_url( 'tools.php' )
-				),
-				'delete_workflow_' . $post_id
-			);
-			echo ' <a class="button button-link-delete" href="' . esc_url( $delete_url ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete this workflow?', 'baton' ) ) . '\');">' . esc_html__( 'Delete', 'baton' ) . '</a>';
-		}
-		echo '</p>';
-		echo '</form>';
-
-		if ( $post_id > 0 ) {
-			self::render_run_panel( $post_id, $definition );
-			self::render_saved_values_panel( $post_id );
-		}
-
+		echo '<noscript><div class="notice notice-warning"><p>' . esc_html__( 'JavaScript is required to use the Baton workflow editor.', 'baton' ) . '</p></div></noscript>';
 		echo '</div>';
-	}
-
-	/**
-	 * Show the registered ability slug for this workflow.
-	 *
-	 * @param int $post_id Workflow post ID.
-	 */
-	private static function render_ability_slug_panel( int $post_id ): void {
-		$ability_name = Baton_Workflow_Abilities::get_ability_name( $post_id );
-
-		echo '<div class="baton-ability-slug-panel postbox" style="margin-top:16px;">';
-		echo '<div class="inside">';
-		echo '<h2 style="margin-top:0;">' . esc_html__( 'Workflow ability', 'baton' ) . '</h2>';
-		echo '<p class="description">' . esc_html__( 'This workflow is registered as an ability. Use this name in other workflows, the REST API, or tooling that discovers abilities.', 'baton' ) . '</p>';
-		echo '<p><code id="baton-ability-slug" class="baton-ability-slug">' . esc_html( $ability_name ) . '</code> ';
-		echo '<button type="button" class="button button-small" id="baton-copy-ability-slug">' . esc_html__( 'Copy', 'baton' ) . '</button></p>';
-		echo '</div></div>';
-	}
-
-	/**
-	 * Run panel markup.
-	 *
-	 * @param int                  $post_id    Workflow post ID.
-	 * @param array<string, mixed> $definition Workflow definition.
-	 */
-	private static function render_run_panel( int $post_id, array $definition ): void {
-		$initial_json = wp_json_encode( $definition['initial_input'] ?? array(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
-
-		echo '<div id="aw-run-panel" class="aw-run-panel">';
-		echo '<h2>' . esc_html__( 'Run Workflow', 'baton' ) . '</h2>';
-		echo '<p class="description">' . esc_html__( 'Optional workflow-level input is merged into the first step only.', 'baton' ) . '</p>';
-		echo '<label for="aw-run-initial-input"><strong>' . esc_html__( 'Workflow input (JSON)', 'baton' ) . '</strong></label>';
-		echo '<textarea id="aw-run-initial-input" class="large-text code" rows="6">' . esc_textarea( (string) $initial_json ) . '</textarea>';
-		$run_label = __( 'Run Workflow', 'baton' );
-		echo '<p><button type="button" class="button button-primary" id="aw-run-workflow" data-workflow-id="' . esc_attr( (string) $post_id ) . '" data-label="' . esc_attr( $run_label ) . '">' . esc_html( $run_label ) . '</button></p>';
-		echo '<div id="aw-run-results" class="aw-run-results" hidden></div>';
-		echo '</div>';
-	}
-
-	/**
-	 * Saved values & logs panel below the run panel (viewer for Baton_Saved_Values).
-	 *
-	 * @param int $post_id Workflow post ID.
-	 */
-	private static function render_saved_values_panel( int $post_id ): void {
-		Baton_Run_Viewer::render( $post_id );
 	}
 
 	/**
@@ -417,8 +342,8 @@ final class Baton_Admin {
 			array( 'baton-admin' ),
 			BATON_VERSION
 		);
-		// Built editor CSS (wp-scripts emits style-index.css; includes the
-		// React Flow stylesheet). Enqueued only on edit/new screens.
+		// Built editor CSS (wp-scripts emits style-index.css from src/editor/style.css).
+		// Enqueued only on edit/new screens.
 		wp_register_style(
 			'baton-editor-build',
 			BATON_URL . 'build/style-index.css',
@@ -432,11 +357,6 @@ final class Baton_Admin {
 			self::enqueue_editor_assets();
 		} else {
 			wp_enqueue_style( 'baton-admin' );
-		}
-
-		$post_id = isset( $_GET['workflow_id'] ) ? absint( $_GET['workflow_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( $post_id > 0 && in_array( $action, array( 'edit', '' ), true ) ) {
-			self::enqueue_run_panel_assets( $post_id );
 		}
 	}
 
@@ -504,40 +424,6 @@ final class Baton_Admin {
 		if ( function_exists( 'wp_set_script_translations' ) ) {
 			wp_set_script_translations( 'baton-editor', 'baton', BATON_DIR . 'languages' );
 		}
-	}
-
-	/**
-	 * Enqueue run panel script on saved workflow edit screen.
-	 *
-	 * @param int $post_id Workflow post ID.
-	 */
-	private static function enqueue_run_panel_assets( int $post_id ): void {
-		wp_enqueue_script(
-			'baton-admin-run',
-			BATON_URL . 'assets/admin-run.js',
-			array(),
-			BATON_VERSION,
-			true
-		);
-
-		wp_localize_script(
-			'baton-admin-run',
-			'Baton',
-			array(
-				'runUrl'    => Baton_Rest_Controller::run_url( $post_id ),
-				'viewerUrl' => Baton_Rest_Controller::viewer_url( $post_id ),
-				'nonce'     => wp_create_nonce( 'wp_rest' ),
-				'strings'   => array(
-					'running'     => __( 'Running workflow…', 'baton' ),
-					'runSuccess'  => __( 'Workflow completed successfully.', 'baton' ),
-					'runFailed'   => __( 'Workflow failed.', 'baton' ),
-					'invalidJson' => __( 'Invalid JSON.', 'baton' ),
-					'noSteps'     => __( 'Add at least one step before running.', 'baton' ),
-				),
-			)
-		);
-
-		wp_enqueue_style( 'baton-admin' );
 	}
 
 	/**
@@ -661,9 +547,33 @@ final class Baton_Admin {
 		self::persist_workflow( $workflow_id, $definition, $layout_raw, $external_surfaces );
 
 		return array(
-			'post_id'  => $workflow_id,
-			'edit_url' => self::get_edit_url( $workflow_id ),
-			'message'  => __( 'Workflow saved.', 'baton' ),
+			'post_id'      => $workflow_id,
+			'edit_url'     => self::get_edit_url( $workflow_id ),
+			'run_url'      => Baton_Rest_Controller::run_url( $workflow_id ),
+			'viewer_url'   => Baton_Rest_Controller::viewer_url( $workflow_id ),
+			'delete_url'   => self::get_delete_url( $workflow_id ),
+			'ability_slug' => Baton_Workflow_Abilities::get_ability_name( $workflow_id ),
+			'message'      => __( 'Workflow saved.', 'baton' ),
+		);
+	}
+
+	/**
+	 * Nonced delete URL for a workflow.
+	 *
+	 * @param int $post_id Workflow post ID.
+	 * @return string
+	 */
+	public static function get_delete_url( int $post_id ): string {
+		return wp_nonce_url(
+			add_query_arg(
+				array(
+					'page'        => self::PAGE_SLUG,
+					'action'      => 'delete',
+					'workflow_id' => $post_id,
+				),
+				admin_url( 'tools.php' )
+			),
+			'delete_workflow_' . $post_id
 		);
 	}
 

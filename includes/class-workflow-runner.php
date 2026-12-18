@@ -331,7 +331,7 @@ final class Baton_Workflow_Runner {
 
 		if ( $has_mappings ) {
 			$mapped = Baton_Input_Mapper::apply_mappings(
-				array(),
+				$static_array,
 				$mappings,
 				$previous_output,
 				$initial_input
@@ -339,10 +339,6 @@ final class Baton_Workflow_Runner {
 
 			$input    = $mapped['input'];
 			$warnings = array_merge( $warnings, $mapped['warnings'] );
-
-			if ( ! empty( $static_array ) ) {
-				$input = array_merge( $input, $static_array );
-			}
 		} else {
 			$input = $static_array;
 		}

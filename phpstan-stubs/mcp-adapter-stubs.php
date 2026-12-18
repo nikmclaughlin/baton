@@ -26,6 +26,25 @@ namespace WP\MCP\Core {
 	 * nothing is executed here.
 	 */
 	final class McpAdapter {
+
+		/**
+		 * Singleton instance.
+		 *
+		 * @return self
+		 */
+		public static function instance(): self {
+			return new self();
+		}
+
+		/**
+		 * Retrieve a registered MCP server by ID.
+		 *
+		 * @param string $server_id Server ID.
+		 * @return object|null
+		 */
+		public function get_server( string $server_id ): ?object {
+			return null;
+		}
 	}
 }
 

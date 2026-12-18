@@ -108,6 +108,46 @@ final class Baton_Mcp_Integration {
 	}
 
 	/**
+	 * Detect the WordPress MCP Adapter default server HTTP endpoint URL.
+	 *
+	 * Inspects the registered default server when the adapter exposes
+	 * route accessors, falling back to the adapter's canonical default
+	 * REST route (`mcp/mcp-adapter-default-server`). Returns an empty
+	 * string while the adapter is inactive.
+	 *
+	 * @return string REST endpoint URL, or empty string when inactive.
+	 */
+	public static function get_default_endpoint_url(): string {
+		if ( ! self::is_adapter_active() ) {
+			return '';
+		}
+
+		$route = 'mcp/' . self::ADAPTER_SERVER_ID;
+
+		if ( class_exists( 'WP\MCP\Core\McpAdapter' ) ) {
+			$server = \WP\MCP\Core\McpAdapter::instance()->get_server( self::ADAPTER_SERVER_ID );
+			if (
+				is_object( $server ) &&
+				method_exists( $server, 'get_server_route_namespace' ) &&
+				method_exists( $server, 'get_server_route' )
+			) {
+				$ns   = trim( (string) $server->get_server_route_namespace(), '/' );
+				$path = ltrim( (string) $server->get_server_route(), '/' );
+				if ( '' !== $ns && '' !== $path ) {
+					$route = $ns . '/' . $path;
+				}
+			}
+		}
+
+		/**
+		 * Filter the detected WordPress MCP Adapter default server endpoint URL.
+		 *
+		 * @param string $url Detected REST endpoint URL for the default MCP server.
+		 */
+		return (string) apply_filters( 'baton_mcp_endpoint_url', rest_url( $route ) );
+	}
+
+	/**
 	 * Add one MCP tool per exposed workflow to the default server config.
 	 *
 	 * Adapter extension point (filter mcp_adapter_default_server_config).
@@ -295,9 +335,13 @@ final class Baton_Mcp_Integration {
 				'permission'  => static function (): bool {
 					return current_user_can( 'manage_options' );
 				},
+				// Until step-level annotation derivation lands, workflows can chain
+				// arbitrary mutating/deleting abilities, so default destructiveHint
+				// to true (matching MCP's fail-safe default) so clients prompt
+				// before executing them.
 				'annotations' => array(
 					'readOnlyHint'    => false,
-					'destructiveHint' => false,
+					'destructiveHint' => true,
 					'idempotentHint'  => false,
 				),
 			)

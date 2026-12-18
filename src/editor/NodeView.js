@@ -1,13 +1,17 @@
 /**
- * Node-canvas view (Phase 2): full editing on the canvas.
+ * Freeform node-canvas view powered by @ui-sdk/core headless primitives
+ * and rendered with @wordpress/element + @wordpress/components.
  *
- * The definition (steps + initial_input) stays the source of truth and is
- * owned by the shell; NodeView derives nodes/edges from it and edits it
- * through callbacks. Node positions live in a local layout map synced to
- * the #baton_editor_layout hidden field. Editing the chain (ability,
- * static input, loop) reuses the same components as the stack view;
- * data filters are edited through the mapping edges.
+ * Compact scannable canvas nodes pair with the Studio's contextual right
+ * Inspector:
+ * - Pan/zoom/pinch/fit via createViewport (wheel, Space+drag, middle-click)
+ * - Freeform single & multi-node drag + snap guides + Alt+Arrows via createMove
+ * - Freeform non-linear port-to-port wiring (+ keyboard wiring) via createConnect
+ * - Marquee multi-selection via createLasso (Select tool or Shift+drag)
+ * - Drag-to-canvas ability library via bindDrag + bindDragPreview
+ * - Canvas undo/redo via createUndoStack + matchesShortcut
  */
+
 import {
 	useCallback,
 	useEffect,
@@ -15,29 +19,135 @@ import {
 	useRef,
 	useState,
 } from '@wordpress/element';
-import { Button } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import {
-	Background,
-	BaseEdge,
-	Controls,
-	EdgeLabelRenderer,
-	Handle,
-	Position,
-	ReactFlow,
-	getSmoothStepPath,
-} from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
+	announce,
+	bindDrag,
+	bindDragPreview,
+	createUndoStack,
+	dragThreshold,
+	matchesShortcut,
+} from '@ui-sdk/core';
 import {
-	DataFilterPanel,
-	InitialInputPanel,
-	IoChip,
-	IoDetailPanel,
-	LoopPanel,
-	AbilitySelect,
-} from './components';
-import { applyAbilityChange, connectorSummary, getAbility } from './utils';
-import { resolveLayout, runStepForIndex, stepsToGraph } from './graph';
+	applyAbilityChange,
+	connectorSummary,
+	defaultStep,
+	defaultStepId,
+	getAbility,
+	groupAbilitiesByCategory,
+} from './utils';
+import { resolveLayout, runStepForIndex, sanitizeStepId } from './graph';
+import {
+	DEFAULT_NODE_HEIGHT,
+	DEFAULT_NODE_WIDTH,
+	GRID_STEP,
+	INPUT_NODE_HEIGHT,
+	INPUT_NODE_WIDTH,
+	autoArrangeGraph,
+	computeBezierEdge,
+	createCanvasEngine,
+	defaultLinearEdges,
+	isNonLinearGraph,
+	normalizeConnection,
+	parsePortKey,
+} from './canvas-engine';
+
+const INTERACTIVE_SELECTOR =
+	'button, input, select, textarea, label, a[href], [data-port], [data-no-drag]';
+
+function isTypingTarget( target ) {
+	if ( ! target || ! target.closest ) {
+		return false;
+	}
+	return Boolean(
+		target.closest(
+			'input, textarea, select, [contenteditable="true"], [contenteditable=""]'
+		)
+	);
+}
+
+/**
+ * Derive stable, unique node ids for the current steps array.
+ *
+ * @param {Object[]} steps Definition steps.
+ * @return {string[]} Ordered node ids matching each step index.
+ */
+function resolveStepNodeIds( steps ) {
+	const used = new Set( [ 'input' ] );
+	return steps.map( ( step, index ) => {
+		const stable = sanitizeStepId( step?.id );
+		const id = stable && ! used.has( stable ) ? stable : `step-${ index }`;
+		used.add( id );
+		return id;
+	} );
+}
+
+function edgeStorageKey( postId ) {
+	return `batonFreeformEdges:${ postId > 0 ? postId : 'draft' }`;
+}
+
+function readStoredEdges( postId, validNodeIds ) {
+	try {
+		const raw = window.localStorage.getItem( edgeStorageKey( postId ) );
+		if ( ! raw ) {
+			return null;
+		}
+		const parsed = JSON.parse( raw );
+		if ( ! Array.isArray( parsed ) ) {
+			return null;
+		}
+		const valid = new Set( validNodeIds );
+		return parsed.filter(
+			( edge ) =>
+				edge &&
+				typeof edge.id === 'string' &&
+				valid.has( edge.source ) &&
+				valid.has( edge.target ) &&
+				edge.source !== edge.target
+		);
+	} catch {
+		return null;
+	}
+}
+
+function writeStoredEdges( postId, edges ) {
+	try {
+		window.localStorage.setItem(
+			edgeStorageKey( postId ),
+			JSON.stringify( edges )
+		);
+	} catch {
+		// Unwritable storage; keep edges in memory only.
+	}
+}
+
+function hasStaticInput( input ) {
+	if ( input === null || input === undefined || input === '' ) {
+		return false;
+	}
+	if ( typeof input === 'object' ) {
+		return Object.keys( input ).length > 0;
+	}
+	return true;
+}
+
+function initialInputSummary( initialInput ) {
+	if ( ! initialInput || typeof initialInput !== 'object' ) {
+		return '{}';
+	}
+	const keys = Object.keys( initialInput );
+	if ( ! keys.length ) {
+		return '{}';
+	}
+	if ( keys.length <= 2 ) {
+		return `{ ${ keys.join( ', ' ) } }`;
+	}
+	return sprintf(
+		/* translators: %d: number of keys in initial_input */
+		__( '%d keys', 'baton' ),
+		keys.length
+	);
+}
 
 function RunBadge( { runStep } ) {
 	const warnings = Array.isArray( runStep.warnings ) ? runStep.warnings : [];
@@ -61,365 +171,1884 @@ function RunBadge( { runStep } ) {
 	);
 }
 
-function InputNode( { data } ) {
+function PortHandle( {
+	portKey,
+	side,
+	label,
+	roleState,
+	registerPort,
+	onPointerDown,
+	onKeyDown,
+	onClick,
+} ) {
+	const refCallback = useCallback(
+		( el ) => registerPort( portKey, el ),
+		[ portKey, registerPort ]
+	);
+
 	return (
-		<div className="baton-node baton-node--input">
-			<Handle type="source" position={ Position.Bottom } />
-			<strong>{ __( 'Workflow input', 'baton' ) }</strong>
-			<code>{ 'initial_input' }</code>
-			<div className="baton-node__body nodrag nowheel">
-				<button
-					type="button"
-					className="baton-node__edit-input"
-					onClick={ data.onEditInput }
-				>
-					{ __( 'Edit initial input', 'baton' ) }
-				</button>
-			</div>
-		</div>
+		<button
+			ref={ refCallback }
+			type="button"
+			className={ `baton-canvas-port baton-canvas-port--${ side }` }
+			data-port={ portKey }
+			data-connect={ roleState || undefined }
+			aria-label={ label }
+			title={ label }
+			onPointerDown={ ( event ) => onPointerDown( event, portKey ) }
+			onKeyDown={ ( event ) => onKeyDown( event, portKey ) }
+			onClick={ ( event ) => onClick( event, portKey ) }
+		>
+			<span className="baton-canvas-port__dot" aria-hidden="true" />
+		</button>
 	);
 }
 
-function AbilityNode( { data } ) {
-	const { step, ability, stepIndex } = data;
-	const inputSummary =
-		ability?.input_summary?.summary || __( 'No input', 'baton' );
-	const outputSummary =
-		ability?.output_summary?.summary || __( 'Unknown', 'baton' );
+function AbilityPalette( {
+	abilities,
+	onDragAbilityStart,
+	onQuickAddAbility,
+	onQuickAddBlank,
+	onClose,
+} ) {
+	const [ query, setQuery ] = useState( '' );
+	const [ openGroups, setOpenGroups ] = useState( () => ( {} ) );
+
+	const needle = query.trim().toLowerCase();
+
+	const filtered = useMemo( () => {
+		if ( ! needle ) {
+			return abilities;
+		}
+		return abilities.filter(
+			( ability ) =>
+				ability.label?.toLowerCase().includes( needle ) ||
+				ability.slug?.toLowerCase().includes( needle ) ||
+				ability.category?.toLowerCase().includes( needle )
+		);
+	}, [ abilities, needle ] );
+
+	const groups = useMemo(
+		() => groupAbilitiesByCategory( filtered, __( 'Other', 'baton' ) ),
+		[ filtered ]
+	);
+
+	const allExpanded =
+		groups.length > 0 &&
+		groups.every( ( group ) => Boolean( openGroups[ group.label ] ) );
+
+	const toggleGroup = ( label ) => {
+		setOpenGroups( ( prev ) => ( {
+			...prev,
+			[ label ]: ! prev[ label ],
+		} ) );
+	};
+
+	const toggleAllGroups = () => {
+		if ( allExpanded ) {
+			setOpenGroups( {} );
+			return;
+		}
+		const next = {};
+		groups.forEach( ( group ) => {
+			next[ group.label ] = true;
+		} );
+		setOpenGroups( next );
+	};
 
 	return (
-		<div className="baton-node baton-node--ability">
-			<Handle type="target" position={ Position.Top } />
-			<div className="baton-node__header">
-				<span className="baton-node__kind">
-					{ __( 'Ability step', 'baton' ) }
-				</span>
-				<strong>
-					{ `${ __( 'Step', 'baton' ) } ${ stepIndex + 1 }` }
-					{ data.runStep && <RunBadge runStep={ data.runStep } /> }
-				</strong>
+		<aside
+			className="baton-canvas-palette"
+			aria-label={ __( 'Ability inserter', 'baton' ) }
+		>
+			<div className="baton-canvas-palette__header">
+				<div className="baton-canvas-palette__heading">
+					<strong className="baton-canvas-palette__title">
+						{ __( 'Abilities', 'baton' ) }
+					</strong>
+					<span className="baton-canvas-palette__count">
+						{ filtered.length }
+					</span>
+				</div>
 				<button
 					type="button"
-					className="baton-node__remove"
-					onClick={ data.onRemove }
+					className="baton-canvas-palette__close"
+					aria-label={ __( 'Close abilities panel', 'baton' ) }
+					onClick={ onClose }
 				>
-					{ __( 'Remove', 'baton' ) }
+					×
 				</button>
 			</div>
-			<div className="baton-node__body nodrag nowheel">
-				<AbilitySelect
-					value={ step.ability }
-					abilities={ data.abilities }
-					onChange={ data.onAbilityChange }
+			<div className="baton-canvas-palette__search">
+				<input
+					type="search"
+					className="baton-canvas-palette__search-input"
+					value={ query }
+					onChange={ ( event ) => setQuery( event.target.value ) }
+					placeholder={ __( 'Filter abilities…', 'baton' ) }
+					aria-label={ __( 'Filter abilities', 'baton' ) }
 				/>
-				<div className="baton-io-row">
-					<IoChip
-						label={ __( 'Input schema', 'baton' ) }
-						sublabel={ __( 'declared input', 'baton' ) }
-						summary={ inputSummary }
-						isSingleValue={
-							ability?.input_summary?.kind === 'single_value'
-						}
-						onClick={ () => data.onIoClick( 'input' ) }
-					/>
-					<IoChip
-						label={ __( 'Output schema', 'baton' ) }
-						sublabel={ __( 'declared output', 'baton' ) }
-						summary={ outputSummary }
-						isSingleValue={
-							ability?.output_summary?.kind === 'single_value'
-						}
-						onClick={ () => data.onIoClick( 'output' ) }
-					/>
-				</div>
-				{ ability && (
-					<LoopPanel
-						step={ step }
-						ability={ ability }
-						onToggle={ data.onLoopToggle }
-						onFieldChange={ data.onLoopFieldChange }
-					/>
+			</div>
+			<div className="baton-canvas-palette__subbar">
+				<span className="baton-canvas-palette__hint">
+					{ __( 'Drag or click to add', 'baton' ) }
+				</span>
+				{ ! needle && groups.length > 1 && (
+					<button
+						type="button"
+						className="baton-canvas-palette__expand-all"
+						onClick={ toggleAllGroups }
+					>
+						{ allExpanded
+							? __( 'Collapse all', 'baton' )
+							: __( 'Expand all', 'baton' ) }
+					</button>
 				) }
 			</div>
-			<Handle type="source" position={ Position.Bottom } />
-		</div>
-	);
-}
-
-const nodeTypes = {
-	inputNode: InputNode,
-	abilityNode: AbilityNode,
-};
-
-function MappingEdge( {
-	id,
-	sourceX,
-	sourceY,
-	targetX,
-	targetY,
-	sourcePosition,
-	targetPosition,
-	markerEnd,
-	data,
-} ) {
-	const [ path, labelX, labelY ] = getSmoothStepPath( {
-		sourceX,
-		sourceY,
-		sourcePosition,
-		targetX,
-		targetY,
-		targetPosition,
-	} );
-
-	return (
-		<>
-			<BaseEdge id={ id } path={ path } markerEnd={ markerEnd } />
-			<EdgeLabelRenderer>
+			<div className="baton-canvas-palette__list">
 				<button
 					type="button"
-					className={ `baton-edge-chip${
-						data?.summary ? '' : ' baton-edge-chip--empty'
-					}` }
-					style={ {
-						transform: `translate(-50%, -50%) translate(${ labelX }px, ${ labelY }px)`,
-					} }
-					onClick={ data?.onConfigure }
+					className="baton-palette-item baton-palette-item--blank"
+					onPointerDown={ ( event ) =>
+						onDragAbilityStart( event, null )
+					}
+					onClick={ onQuickAddBlank }
+					title={ __(
+						'Add an empty step and pick an ability in the Inspector',
+						'baton'
+					) }
 				>
-					{ data?.summary || __( '+ Data filter', 'baton' ) }
+					<span
+						className="baton-palette-item__grip"
+						aria-hidden="true"
+					>
+						⋮⋮
+					</span>
+					<span className="baton-palette-item__label">
+						{ __( 'Blank step', 'baton' ) }
+					</span>
 				</button>
-			</EdgeLabelRenderer>
-		</>
+
+				{ groups.map( ( group ) => {
+					const isOpen =
+						Boolean( needle ) ||
+						Boolean( openGroups[ group.label ] );
+
+					return (
+						<div
+							key={ group.label }
+							className={ `baton-canvas-palette__group${
+								isOpen ? ' is-open' : ''
+							}` }
+						>
+							<button
+								type="button"
+								className="baton-canvas-palette__group-toggle"
+								aria-expanded={ isOpen }
+								onClick={ () => toggleGroup( group.label ) }
+							>
+								<span
+									className="baton-canvas-palette__chevron"
+									aria-hidden="true"
+								>
+									{ isOpen ? '▾' : '▸' }
+								</span>
+								<span className="baton-canvas-palette__group-name">
+									{ group.label }
+								</span>
+								<span className="baton-canvas-palette__group-count">
+									{ group.abilities.length }
+								</span>
+							</button>
+
+							{ isOpen && (
+								<div className="baton-canvas-palette__group-items">
+									{ group.abilities.map( ( ability ) => {
+										const tooltip = ability.description
+											? `${ ability.label } (${ ability.slug }) — ${ ability.description }`
+											: `${ ability.label } (${ ability.slug })`;
+
+										return (
+											<button
+												key={ ability.slug }
+												type="button"
+												className="baton-palette-item"
+												title={ tooltip }
+												onPointerDown={ ( event ) =>
+													onDragAbilityStart(
+														event,
+														ability
+													)
+												}
+												onClick={ () =>
+													onQuickAddAbility( ability )
+												}
+											>
+												<span
+													className="baton-palette-item__grip"
+													aria-hidden="true"
+												>
+													⋮⋮
+												</span>
+												<span className="baton-palette-item__label">
+													{ ability.label }
+												</span>
+											</button>
+										);
+									} ) }
+								</div>
+							) }
+						</div>
+					);
+				} ) }
+
+				{ ! groups.length && (
+					<p className="baton-canvas-palette__empty">
+						{ __( 'No matching abilities.', 'baton' ) }
+					</p>
+				) }
+			</div>
+		</aside>
 	);
-}
-
-const edgeTypes = {
-	mappingEdge: MappingEdge,
-};
-
-/**
- * Drop target resolution: insertion index = number of step nodes above
- * the drop position (vertical-chain convention). 0 inserts before the
- * first step, steps.length appends.
- *
- * @param {{x: number, y: number}} flowPos Drop point in flow coordinates.
- * @param {object[]}               nodes   Canvas nodes.
- * @return {number} Insertion index.
- */
-function insertionIndexForDrop( flowPos, nodes ) {
-	return nodes.filter(
-		( node ) => 'abilityNode' === node.type && flowPos.y > node.position.y
-	).length;
 }
 
 export default function NodeView( {
+	postId = 0,
 	abilities,
 	steps,
+	setSteps,
 	savedLayout,
 	initialInput,
 	runReport,
-	onUpdateStep,
-	onAddStep,
-	onInsertStep,
-	onRemoveStep,
-	onInitialInputChange,
-	onSave,
-	saving,
+	inserterOpen = false,
+	toolMode = 'pan',
+	snapEnabled = true,
+	onCloseInserter,
+	onSelectionChange,
+	onRequestInspector,
+	onLayoutChange,
+	onMetaChange,
+	canvasActionsRef,
 } ) {
-	const [ positions, setPositions ] = useState( () =>
-		resolveLayout( steps, savedLayout )
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const allNodeIds = useMemo(
+		() => [ 'input', ...stepNodeIds ],
+		[ stepNodeIds ]
 	);
-	const [ filterIndex, setFilterIndex ] = useState( null );
-	const [ ioPanel, setIoPanel ] = useState( null );
-	const [ inputPanelOpen, setInputPanelOpen ] = useState( false );
-	const [ rfInstance, setRfInstance ] = useState( null );
-	const hiddenLayoutRef = useRef( null );
 
-	const { nodes, edges } = useMemo( () => {
-		const graph = stepsToGraph( steps, abilities, positions );
-		graph.nodes = graph.nodes.map( ( node ) => {
-			if ( 'abilityNode' !== node.type ) {
-				return {
-					...node,
-					data: { onEditInput: () => setInputPanelOpen( true ) },
-				};
-			}
-			const stepIndex = node.data.stepIndex;
-			const step = steps[ stepIndex ];
-			const ability = getAbility( abilities, step.ability );
-			return {
-				...node,
-				data: {
-					...node.data,
-					step,
-					ability,
-					abilities,
-					runStep: runStepForIndex( runReport, stepIndex ),
-					onAbilityChange: ( slug ) =>
-						onUpdateStep(
-							stepIndex,
-							applyAbilityChange( step, slug, abilities )
-						),
-					onRemove: () => {
-						setFilterIndex( null );
-						setIoPanel( null );
-						onRemoveStep( stepIndex );
-					},
-					onIoClick: ( kind ) => setIoPanel( { stepIndex, kind } ),
-					onLoopToggle: ( enabled ) =>
-						onUpdateStep( stepIndex, {
-							loop: enabled ? { field: '' } : null,
-						} ),
-					onLoopFieldChange: ( field ) =>
-						onUpdateStep( stepIndex, { loop: { field } } ),
-				},
-			};
-		} );
-		graph.edges = graph.edges.map( ( edge ) => ( {
-			...edge,
-			data: {
-				...edge.data,
-				summary: connectorSummary(
-					steps[ edge.data.downstreamIndex ]?.input_mappings,
-					getAbility(
-						abilities,
-						steps[ edge.data.downstreamIndex ]?.ability
-					)
-				),
-				onConfigure: () => setFilterIndex( edge.data.downstreamIndex ),
-			},
-		} ) );
-		return graph;
-	}, [ steps, abilities, positions, runReport, onUpdateStep, onRemoveStep ] );
+	const [ edges, setEdges ] = useState( () => {
+		const stored = readStoredEdges( postId, [ 'input', ...stepNodeIds ] );
+		return stored !== null ? stored : defaultLinearEdges( stepNodeIds );
+	} );
 
-	// Position changes (dragging) update the layout map only; the hidden
-	// field is serialized from the rendered nodes so ids stay valid.
-	const onNodesChange = useCallback( ( changes ) => {
-		const positionChanges = changes.filter(
-			( change ) => 'position' === change.type && change.position
+	const [ positions, setPositions ] = useState( () => {
+		const hasSaved =
+			savedLayout &&
+			typeof savedLayout === 'object' &&
+			Object.keys( savedLayout ).length > 0;
+		if ( hasSaved ) {
+			return resolveLayout( steps, savedLayout );
+		}
+		const initialEdges =
+			readStoredEdges( postId, [ 'input', ...stepNodeIds ] ) ??
+			defaultLinearEdges( stepNodeIds );
+		return autoArrangeGraph(
+			[ 'input', ...stepNodeIds ],
+			initialEdges,
+			{}
 		);
-		if ( ! positionChanges.length ) {
+	} );
+
+	const [ nodeSizes, setNodeSizes ] = useState( {} );
+	const [ selectedIds, setSelectedIds ] = useState( [] );
+	const [ selectedEdgeId, setSelectedEdgeId ] = useState( null );
+	const [ paletteGhost, setPaletteGhost ] = useState( null );
+	const [ undoMeta, setUndoMeta ] = useState( {
+		canUndo: false,
+		canRedo: false,
+	} );
+
+	const surfaceRef = useRef( null );
+	const resizeObserverRef = useRef( null );
+	const observedNodesRef = useRef( new Map() );
+	const nodeRefCallbacksRef = useRef( new Map() );
+	const lastEmittedLayoutRef = useRef( '' );
+	const lastEmittedSelRef = useRef( '' );
+	const paletteDragCleanupRef = useRef( null );
+	const hasFittedRef = useRef( false );
+
+	const latestRef = useRef( {} );
+	latestRef.current = {
+		steps,
+		stepNodeIds,
+		allNodeIds,
+		positions,
+		edges,
+		nodeSizes,
+		selectedIds,
+		snapEnabled,
+		abilities,
+		postId,
+	};
+
+	const undoStackRef = useRef( null );
+	if ( ! undoStackRef.current ) {
+		undoStackRef.current = createUndoStack(
+			{ steps, positions, edges },
+			{ limit: 60 }
+		);
+	}
+
+	const syncUndoMeta = useCallback( () => {
+		const stack = undoStackRef.current;
+		if ( ! stack ) {
 			return;
 		}
-		setPositions( ( prev ) => {
-			const next = { ...prev };
-			positionChanges.forEach( ( change ) => {
-				next[ change.id ] = {
-					x: change.position.x,
-					y: change.position.y,
-				};
-			} );
-			return next;
+		setUndoMeta( {
+			canUndo: stack.canUndo(),
+			canRedo: stack.canRedo(),
 		} );
 	}, [] );
 
-	useEffect( () => {
-		if ( ! hiddenLayoutRef.current ) {
-			hiddenLayoutRef.current = document.getElementById(
-				'baton_editor_layout'
-			);
-		}
-		if ( hiddenLayoutRef.current ) {
-			hiddenLayoutRef.current.value = JSON.stringify( positions );
-		}
-	}, [ positions ] );
+	const recordHistory = useCallback(
+		( snapshot, group ) => {
+			const stack = undoStackRef.current;
+			if ( ! stack ) {
+				return;
+			}
+			stack.record( snapshot, group ? { group } : undefined );
+			syncUndoMeta();
+		},
+		[ syncUndoMeta ]
+	);
 
-	const onDragOver = useCallback( ( event ) => {
-		event.preventDefault();
-		event.dataTransfer.dropEffect = 'move';
+	// Emit normalized selection to the Studio Shell only when selection changes.
+	useEffect( () => {
+		if ( ! onSelectionChange ) {
+			return;
+		}
+		let next = null;
+		if ( selectedEdgeId ) {
+			const edge = edges.find( ( e ) => e.id === selectedEdgeId );
+			if ( edge ) {
+				next = {
+					type: 'edge',
+					edgeId: edge.id,
+					source: edge.source,
+					target: edge.target,
+					targetStepIndex: stepNodeIds.indexOf( edge.target ),
+				};
+			}
+		} else if ( selectedIds.length === 1 ) {
+			const id = selectedIds[ 0 ];
+			if ( 'input' === id ) {
+				next = { type: 'input', nodeId: 'input' };
+			} else {
+				const stepIndex = stepNodeIds.indexOf( id );
+				if ( stepIndex >= 0 ) {
+					next = { type: 'step', nodeId: id, stepIndex };
+				}
+			}
+		}
+		const key = next ? JSON.stringify( next ) : 'null';
+		if ( key === lastEmittedSelRef.current ) {
+			return;
+		}
+		lastEmittedSelRef.current = key;
+		onSelectionChange( next );
+	}, [ selectedIds, selectedEdgeId, edges, stepNodeIds, onSelectionChange ] );
+
+	const engineRef = useRef( null );
+	if ( ! engineRef.current ) {
+		engineRef.current = createCanvasEngine( {
+			initialViewport: { x: 48, y: 32, zoom: 1 },
+			initialPositions: positions,
+			getSurface: () => surfaceRef.current,
+			getSizes: () => latestRef.current.nodeSizes,
+			getSnapEnabled: () => latestRef.current.snapEnabled,
+			getSelectedIds: () => latestRef.current.selectedIds,
+			getMoveGroup: ( key ) => {
+				const sel = latestRef.current.selectedIds;
+				return sel.includes( key ) ? sel : [ key ];
+			},
+			getNodeLabel: ( key ) => {
+				if ( 'input' === key ) {
+					return __( 'Workflow input', 'baton' );
+				}
+				const idx = latestRef.current.stepNodeIds.indexOf( key );
+				if ( idx < 0 ) {
+					return key;
+				}
+				const step = latestRef.current.steps[ idx ];
+				const ability = getAbility(
+					latestRef.current.abilities,
+					step?.ability
+				);
+				return (
+					ability?.label ||
+					sprintf(
+						/* translators: %d: 1-based step number */
+						__( 'Step %d', 'baton' ),
+						idx + 1
+					)
+				);
+			},
+			getPortLabel: ( portKey ) => {
+				const parsed = parsePortKey( portKey );
+				if ( ! parsed ) {
+					return portKey;
+				}
+				const sideLabel =
+					'in' === parsed.side
+						? __( 'input port', 'baton' )
+						: __( 'output port', 'baton' );
+				if ( 'input' === parsed.nodeId ) {
+					return `${ __(
+						'Workflow input',
+						'baton'
+					) } ${ sideLabel }`;
+				}
+				const idx = latestRef.current.stepNodeIds.indexOf(
+					parsed.nodeId
+				);
+				const stepLabel =
+					idx >= 0
+						? sprintf(
+								/* translators: %d: 1-based step number */
+								__( 'Step %d', 'baton' ),
+								idx + 1
+						  )
+						: parsed.nodeId;
+				return `${ stepLabel } ${ sideLabel }`;
+			},
+			canConnectPorts: ( fromKey, toKey ) => {
+				const normalized = normalizeConnection( fromKey, toKey );
+				if ( ! normalized ) {
+					return false;
+				}
+				return ! latestRef.current.edges.some(
+					( edge ) =>
+						edge.source === normalized.source &&
+						edge.target === normalized.target
+				);
+			},
+			onConnectPorts: ( fromKey, toKey ) => {
+				const normalized = normalizeConnection( fromKey, toKey );
+				if ( ! normalized ) {
+					return false;
+				}
+				const exists = latestRef.current.edges.some(
+					( edge ) =>
+						edge.source === normalized.source &&
+						edge.target === normalized.target
+				);
+				if ( exists ) {
+					return false;
+				}
+				const newEdge = {
+					id: `edge-${ normalized.source }-to-${
+						normalized.target
+					}-${ Date.now().toString( 36 ) }`,
+					source: normalized.source,
+					target: normalized.target,
+				};
+				const nextEdges = [ ...latestRef.current.edges, newEdge ];
+				setEdges( nextEdges );
+				setSelectedEdgeId( newEdge.id );
+				setSelectedIds( [] );
+				recordHistory( {
+					steps: latestRef.current.steps,
+					positions: latestRef.current.positions,
+					edges: nextEdges,
+				} );
+				return true;
+			},
+			onPositionsCommit: ( nextPositions, details ) => {
+				setPositions( nextPositions );
+				recordHistory(
+					{
+						steps: latestRef.current.steps,
+						positions: nextPositions,
+						edges: latestRef.current.edges,
+					},
+					'move-key' === details?.reason ? 'nudge' : undefined
+				);
+			},
+			onSelectionChange: ( keys ) => {
+				setSelectedIds( keys );
+				setSelectedEdgeId( null );
+			},
+		} );
+	}
+
+	const engine = engineRef.current;
+	const [ engineState, setEngineState ] = useState( () =>
+		engine.store.get()
+	);
+
+	useEffect( () => {
+		const unsubscribe = engine.store.subscribe( ( next ) => {
+			setEngineState( next );
+		} );
+		return () => {
+			unsubscribe();
+			engine.destroy();
+			paletteDragCleanupRef.current?.();
+		};
+	}, [ engine ] );
+
+	useEffect( () => {
+		engine.syncPositions( positions );
+	}, [ engine, positions ] );
+
+	// Ensure newly-added steps get a position and prune stale edges/selection.
+	useEffect( () => {
+		setPositions( ( prev ) => {
+			let changed = false;
+			const next = { ...prev };
+			if ( ! next.input ) {
+				next.input = { x: 320, y: 48 };
+				changed = true;
+			}
+			let maxY = next.input.y + INPUT_NODE_HEIGHT;
+			Object.keys( next ).forEach( ( id ) => {
+				const sz = nodeSizes[ id ]?.height || DEFAULT_NODE_HEIGHT;
+				maxY = Math.max( maxY, next[ id ].y + sz );
+			} );
+			stepNodeIds.forEach( ( id ) => {
+				if ( ! next[ id ] ) {
+					next[ id ] = {
+						x: next.input.x - 10,
+						y: Math.round( ( maxY + 64 ) / GRID_STEP ) * GRID_STEP,
+					};
+					maxY = next[ id ].y + DEFAULT_NODE_HEIGHT;
+					changed = true;
+				}
+			} );
+			return changed ? next : prev;
+		} );
+
+		const validSet = new Set( allNodeIds );
+		setEdges( ( prev ) => {
+			const pruned = prev.filter(
+				( edge ) =>
+					validSet.has( edge.source ) && validSet.has( edge.target )
+			);
+			return pruned.length === prev.length ? prev : pruned;
+		} );
+		setSelectedIds( ( prev ) => {
+			const kept = prev.filter( ( id ) => validSet.has( id ) );
+			return kept.length === prev.length ? prev : kept;
+		} );
+	}, [ allNodeIds, stepNodeIds, nodeSizes ] );
+
+	// Sync clean layout map up to Shell state only when coordinates change.
+	useEffect( () => {
+		const clean = {};
+		allNodeIds.forEach( ( id ) => {
+			const pos = positions[ id ];
+			if ( pos && Number.isFinite( pos.x ) && Number.isFinite( pos.y ) ) {
+				clean[ id ] = {
+					x: Math.round( pos.x * 100 ) / 100,
+					y: Math.round( pos.y * 100 ) / 100,
+				};
+			}
+		} );
+		const serialized = JSON.stringify( clean );
+		if ( serialized === lastEmittedLayoutRef.current ) {
+			return;
+		}
+		lastEmittedLayoutRef.current = serialized;
+		onLayoutChange?.( clean );
+	}, [ positions, allNodeIds, onLayoutChange ] );
+
+	useEffect( () => {
+		writeStoredEdges( postId, edges );
+	}, [ postId, edges ] );
+
+	// Bind non-passive wheel listener + Space/middle-click pan.
+	useEffect( () => {
+		const surface = surfaceRef.current;
+		if ( ! surface ) {
+			return undefined;
+		}
+		const handleWheel = ( event ) => engine.viewport.wheel( event );
+		surface.addEventListener( 'wheel', handleWheel, { passive: false } );
+		const unbindPan = engine.viewport.bindPan( surface );
+		return () => {
+			surface.removeEventListener( 'wheel', handleWheel );
+			unbindPan();
+		};
+	}, [ engine ] );
+
+	// Track live node dimensions in unscaled canvas units.
+	useEffect( () => {
+		if ( typeof window.ResizeObserver === 'undefined' ) {
+			return undefined;
+		}
+		const observer = new window.ResizeObserver( ( entries ) => {
+			setNodeSizes( ( prev ) => {
+				let changed = false;
+				const next = { ...prev };
+				entries.forEach( ( entry ) => {
+					const el = entry.target;
+					const id = el.getAttribute( 'data-node-id' );
+					if ( ! id ) {
+						return;
+					}
+					const width = el.offsetWidth;
+					const height = el.offsetHeight;
+					if (
+						width > 0 &&
+						height > 0 &&
+						( prev[ id ]?.width !== width ||
+							prev[ id ]?.height !== height )
+					) {
+						next[ id ] = { width, height };
+						changed = true;
+					}
+				} );
+				return changed ? next : prev;
+			} );
+		} );
+		resizeObserverRef.current = observer;
+		observedNodesRef.current.forEach( ( el ) => observer.observe( el ) );
+		return () => {
+			observer.disconnect();
+			resizeObserverRef.current = null;
+		};
 	}, [] );
 
-	const onDrop = useCallback(
+	const fitCanvas = useCallback( () => {
+		const curPositions = latestRef.current.positions;
+		const curSizes = latestRef.current.nodeSizes;
+		const ids = latestRef.current.allNodeIds;
+		if ( ! ids.length ) {
+			return;
+		}
+		let left = Infinity;
+		let top = Infinity;
+		let right = -Infinity;
+		let bottom = -Infinity;
+
+		ids.forEach( ( id ) => {
+			const pos = curPositions[ id ];
+			if ( ! pos ) {
+				return;
+			}
+			const sz =
+				curSizes[ id ] ||
+				( 'input' === id
+					? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
+					: {
+							width: DEFAULT_NODE_WIDTH,
+							height: DEFAULT_NODE_HEIGHT,
+					  } );
+			left = Math.min( left, pos.x );
+			top = Math.min( top, pos.y );
+			right = Math.max( right, pos.x + sz.width );
+			bottom = Math.max( bottom, pos.y + sz.height );
+		} );
+
+		if ( Number.isFinite( left ) ) {
+			engine.viewport.fit(
+				{ left, top, right, bottom },
+				{ padding: 56, maxZoom: 1 }
+			);
+		}
+	}, [ engine ] );
+
+	useEffect( () => {
+		if ( hasFittedRef.current ) {
+			return undefined;
+		}
+		const raf = window.requestAnimationFrame( () => {
+			hasFittedRef.current = true;
+			fitCanvas();
+		} );
+		return () => window.cancelAnimationFrame( raf );
+	}, [ fitCanvas ] );
+
+	const registerNodeRef = useCallback(
+		( nodeId, el ) => {
+			engine.registerPart( 'node', nodeId, el );
+			const prevEl = observedNodesRef.current.get( nodeId );
+			if ( prevEl && prevEl !== el ) {
+				resizeObserverRef.current?.unobserve( prevEl );
+				observedNodesRef.current.delete( nodeId );
+			}
+			if ( el ) {
+				observedNodesRef.current.set( nodeId, el );
+				resizeObserverRef.current?.observe( el );
+			}
+		},
+		[ engine ]
+	);
+
+	// Return a stable ref callback per nodeId so React never detaches and
+	// re-attaches DOM refs across re-renders.
+	const getNodeRef = useCallback(
+		( nodeId ) => {
+			let fn = nodeRefCallbacksRef.current.get( nodeId );
+			if ( ! fn ) {
+				fn = ( el ) => registerNodeRef( nodeId, el );
+				nodeRefCallbacksRef.current.set( nodeId, fn );
+			}
+			return fn;
+		},
+		[ registerNodeRef ]
+	);
+
+	const registerPortRef = useCallback(
+		( portKey, el ) => {
+			engine.registerPart( 'port', portKey, el );
+		},
+		[ engine ]
+	);
+
+	const applyUndoSnapshot = useCallback(
+		( snapshot ) => {
+			if ( ! snapshot ) {
+				return;
+			}
+			setSteps( snapshot.steps );
+			setPositions( snapshot.positions );
+			setEdges( snapshot.edges );
+			setSelectedEdgeId( null );
+			syncUndoMeta();
+		},
+		[ setSteps, syncUndoMeta ]
+	);
+
+	const handleUndo = useCallback( () => {
+		const prev = undoStackRef.current?.undo();
+		if ( prev ) {
+			applyUndoSnapshot( prev );
+			announce( __( 'Undid canvas change.', 'baton' ) );
+		}
+	}, [ applyUndoSnapshot ] );
+
+	const handleRedo = useCallback( () => {
+		const next = undoStackRef.current?.redo();
+		if ( next ) {
+			applyUndoSnapshot( next );
+			announce( __( 'Redid canvas change.', 'baton' ) );
+		}
+	}, [ applyUndoSnapshot ] );
+
+	const addStepAtPosition = useCallback(
+		( ability, point, autoConnectFrom ) => {
+			const base = defaultStep();
+			const newStep = ability
+				? applyAbilityChange( base, ability.slug, abilities )
+				: base;
+			const snap = latestRef.current.snapEnabled;
+			const placed = {
+				x: snap
+					? Math.round( point.x / GRID_STEP ) * GRID_STEP
+					: Math.round( point.x ),
+				y: snap
+					? Math.round( point.y / GRID_STEP ) * GRID_STEP
+					: Math.round( point.y ),
+			};
+			const nextSteps = [ ...latestRef.current.steps, newStep ];
+			const nextPositions = {
+				...latestRef.current.positions,
+				[ newStep.id ]: placed,
+			};
+			let nextEdges = latestRef.current.edges;
+			if ( autoConnectFrom ) {
+				nextEdges = [
+					...nextEdges,
+					{
+						id: `edge-${ autoConnectFrom }-to-${
+							newStep.id
+						}-${ Date.now().toString( 36 ) }`,
+						source: autoConnectFrom,
+						target: newStep.id,
+					},
+				];
+			}
+			setSteps( nextSteps );
+			setPositions( nextPositions );
+			setEdges( nextEdges );
+			setSelectedIds( [ newStep.id ] );
+			setSelectedEdgeId( null );
+			recordHistory( {
+				steps: nextSteps,
+				positions: nextPositions,
+				edges: nextEdges,
+			} );
+			announce(
+				ability
+					? sprintf(
+							/* translators: %s: ability label */
+							__( 'Added %s step to canvas.', 'baton' ),
+							ability.label
+					  )
+					: __( 'Added blank step to canvas.', 'baton' )
+			);
+		},
+		[ abilities, setSteps, recordHistory ]
+	);
+
+	const handleQuickAdd = useCallback(
+		( ability ) => {
+			const sel = latestRef.current.selectedIds;
+			const curPositions = latestRef.current.positions;
+			const curSizes = latestRef.current.nodeSizes;
+			const ids = latestRef.current.allNodeIds;
+
+			let anchorId = sel.length === 1 ? sel[ 0 ] : null;
+			if ( ! anchorId ) {
+				let lowestY = -Infinity;
+				ids.forEach( ( id ) => {
+					const pos = curPositions[ id ];
+					if ( pos && pos.y >= lowestY ) {
+						lowestY = pos.y;
+						anchorId = id;
+					}
+				} );
+			}
+			const anchorPos = curPositions[ anchorId ] || { x: 280, y: 64 };
+			const anchorSize =
+				curSizes[ anchorId ] ||
+				( 'input' === anchorId
+					? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
+					: {
+							width: DEFAULT_NODE_WIDTH,
+							height: DEFAULT_NODE_HEIGHT,
+					  } );
+
+			const siblingCount = latestRef.current.edges.filter(
+				( edge ) => edge.source === anchorId
+			).length;
+
+			const point = {
+				x:
+					anchorPos.x +
+					( anchorSize.width - DEFAULT_NODE_WIDTH ) / 2 +
+					siblingCount * 48,
+				y: anchorPos.y + anchorSize.height + 72,
+			};
+
+			addStepAtPosition(
+				ability,
+				point,
+				sel.length === 1 ? anchorId : null
+			);
+		},
+		[ addStepAtPosition ]
+	);
+
+	const handleDuplicateStep = useCallback(
+		( stepIndex ) => {
+			const sourceStep = latestRef.current.steps[ stepIndex ];
+			const sourceId = latestRef.current.stepNodeIds[ stepIndex ];
+			if ( ! sourceStep || ! sourceId ) {
+				return;
+			}
+			const clone = {
+				...sourceStep,
+				id: defaultStepId(),
+				input_mappings: ( sourceStep.input_mappings || [] ).map(
+					( row ) => ( { ...row } )
+				),
+				loop: sourceStep.loop ? { ...sourceStep.loop } : null,
+			};
+			const sourcePos = latestRef.current.positions[ sourceId ] || {
+				x: 160,
+				y: 160,
+			};
+			const nextSteps = [ ...latestRef.current.steps, clone ];
+			const nextPositions = {
+				...latestRef.current.positions,
+				[ clone.id ]: {
+					x: sourcePos.x + 48,
+					y: sourcePos.y + 48,
+				},
+			};
+			setSteps( nextSteps );
+			setPositions( nextPositions );
+			setSelectedIds( [ clone.id ] );
+			setSelectedEdgeId( null );
+			recordHistory( {
+				steps: nextSteps,
+				positions: nextPositions,
+				edges: latestRef.current.edges,
+			} );
+		},
+		[ setSteps, recordHistory ]
+	);
+
+	const handleRemoveStepIds = useCallback(
+		( idsToRemove ) => {
+			const removable = idsToRemove.filter( ( id ) => 'input' !== id );
+			if ( ! removable.length ) {
+				return;
+			}
+			const removeSet = new Set( removable );
+			const curSteps = latestRef.current.steps;
+			const curStepIds = latestRef.current.stepNodeIds;
+			const keptSteps = curSteps.filter(
+				( _, idx ) => ! removeSet.has( curStepIds[ idx ] )
+			);
+			const nextSteps = keptSteps.length ? keptSteps : [ defaultStep() ];
+			const nextEdges = latestRef.current.edges.filter(
+				( edge ) =>
+					! removeSet.has( edge.source ) &&
+					! removeSet.has( edge.target )
+			);
+			setSelectedIds( [] );
+			setSelectedEdgeId( null );
+			setSteps( nextSteps );
+			setEdges( nextEdges );
+			recordHistory( {
+				steps: nextSteps,
+				positions: latestRef.current.positions,
+				edges: nextEdges,
+			} );
+		},
+		[ setSteps, recordHistory ]
+	);
+
+	const handleDeleteEdge = useCallback(
+		( edgeId ) => {
+			const nextEdges = latestRef.current.edges.filter(
+				( edge ) => edge.id !== edgeId
+			);
+			if ( nextEdges.length === latestRef.current.edges.length ) {
+				return;
+			}
+			setEdges( nextEdges );
+			if ( selectedEdgeId === edgeId ) {
+				setSelectedEdgeId( null );
+			}
+			recordHistory( {
+				steps: latestRef.current.steps,
+				positions: latestRef.current.positions,
+				edges: nextEdges,
+			} );
+		},
+		[ selectedEdgeId, recordHistory ]
+	);
+
+	const handleAutoArrange = useCallback( () => {
+		const arranged = autoArrangeGraph(
+			latestRef.current.allNodeIds,
+			latestRef.current.edges,
+			latestRef.current.nodeSizes
+		);
+		setPositions( arranged );
+		recordHistory( {
+			steps: latestRef.current.steps,
+			positions: arranged,
+			edges: latestRef.current.edges,
+		} );
+		window.requestAnimationFrame( () => fitCanvas() );
+	}, [ recordHistory, fitCanvas ] );
+
+	const selectStepIndex = useCallback(
+		( idx ) => {
+			const id = latestRef.current.stepNodeIds[ idx ];
+			if ( ! id ) {
+				return;
+			}
+			setSelectedIds( [ id ] );
+			setSelectedEdgeId( null );
+			onRequestInspector?.();
+		},
+		[ onRequestInspector ]
+	);
+
+	// Expose imperative canvas actions to the Studio Shell, Inspector, and Console.
+	useEffect( () => {
+		if ( ! canvasActionsRef ) {
+			return;
+		}
+		canvasActionsRef.current = {
+			duplicateStep: handleDuplicateStep,
+			disconnectEdge: handleDeleteEdge,
+			selectStepIndex,
+			undo: handleUndo,
+			redo: handleRedo,
+			autoArrange: handleAutoArrange,
+			addBlankStep: () => handleQuickAdd( null ),
+			zoomIn: () => engine.viewport.zoomBy( 1.18 ),
+			zoomOut: () => engine.viewport.zoomBy( 0.85 ),
+			zoomReset: () => engine.viewport.zoomTo( 1 ),
+			fit: fitCanvas,
+		};
+	}, [
+		canvasActionsRef,
+		handleDuplicateStep,
+		handleDeleteEdge,
+		selectStepIndex,
+		handleUndo,
+		handleRedo,
+		handleAutoArrange,
+		handleQuickAdd,
+		engine,
+		fitCanvas,
+	] );
+
+	// Drag an ability from the left Inserter onto any (x, y) on the canvas.
+	const handlePaletteDragStart = useCallback(
+		( event, ability ) => {
+			if ( event.button !== 0 ) {
+				return;
+			}
+			const itemEl = event.currentTarget;
+			const startX = event.clientX;
+			const startY = event.clientY;
+			let preview = null;
+
+			paletteDragCleanupRef.current?.();
+			paletteDragCleanupRef.current = bindDrag(
+				itemEl,
+				event.nativeEvent,
+				{
+					threshold: dragThreshold,
+					cancelOnEscape: true,
+					onStart: () => {
+						preview = bindDragPreview( itemEl, {
+							x: startX,
+							y: startY,
+						} );
+						preview.el.classList.add(
+							'baton-palette-drag-preview'
+						);
+					},
+					onMove: ( { x, y } ) => {
+						preview?.move( x, y );
+						const surface = surfaceRef.current;
+						if ( ! surface ) {
+							return;
+						}
+						const box = surface.getBoundingClientRect();
+						const inside =
+							x >= box.left &&
+							x <= box.right &&
+							y >= box.top &&
+							y <= box.bottom;
+						if ( inside ) {
+							const canvasPt = engine.viewport.toCanvas( x, y );
+							const snap = latestRef.current.snapEnabled;
+							const rawX = canvasPt.x - DEFAULT_NODE_WIDTH / 2;
+							const rawY = canvasPt.y - DEFAULT_NODE_HEIGHT / 2;
+							setPaletteGhost( {
+								x: snap
+									? Math.round( rawX / GRID_STEP ) * GRID_STEP
+									: rawX,
+								y: snap
+									? Math.round( rawY / GRID_STEP ) * GRID_STEP
+									: rawY,
+								label:
+									ability?.label ||
+									__( 'Blank step', 'baton' ),
+							} );
+						} else {
+							setPaletteGhost( null );
+						}
+					},
+					onEnd: ( endEvent, canceled ) => {
+						preview?.remove();
+						preview = null;
+						setPaletteGhost( null );
+						paletteDragCleanupRef.current = null;
+						if ( canceled ) {
+							return;
+						}
+						const surface = surfaceRef.current;
+						if ( ! surface ) {
+							return;
+						}
+						const box = surface.getBoundingClientRect();
+						const x = endEvent.clientX;
+						const y = endEvent.clientY;
+						const inside =
+							x >= box.left &&
+							x <= box.right &&
+							y >= box.top &&
+							y <= box.bottom;
+						if ( ! inside ) {
+							return;
+						}
+						const canvasPt = engine.viewport.toCanvas( x, y );
+						addStepAtPosition(
+							ability,
+							{
+								x: canvasPt.x - DEFAULT_NODE_WIDTH / 2,
+								y: canvasPt.y - DEFAULT_NODE_HEIGHT / 2,
+							},
+							null
+						);
+					},
+				}
+			);
+		},
+		[ engine, addStepAtPosition ]
+	);
+
+	const handleSurfacePointerDown = useCallback(
 		( event ) => {
-			event.preventDefault();
 			if (
-				! rfInstance ||
-				! event.dataTransfer.getData( 'application/baton-step' )
+				event.target !== event.currentTarget &&
+				! event.target.hasAttribute( 'data-canvas-backdrop' )
 			) {
 				return;
 			}
-			const flowPosition = rfInstance.screenToFlowPosition( {
-				x: event.clientX,
-				y: event.clientY,
-			} );
-			onInsertStep( insertionIndexForDrop( flowPosition, nodes ) );
+			surfaceRef.current?.focus( { preventScroll: true } );
+			if ( event.shiftKey || 'select' === toolMode ) {
+				engine.lasso.pointerdown(
+					event.nativeEvent,
+					surfaceRef.current
+				);
+			} else {
+				engine.viewport.pointerdown( event.nativeEvent );
+			}
 		},
-		[ rfInstance, nodes, onInsertStep ]
+		[ engine, toolMode ]
 	);
 
-	return (
-		<div className="baton-editor__node-view">
-			<div className="baton-editor__toolbar">
-				<Button variant="primary" onClick={ onAddStep }>
-					{ __( 'Add step', 'baton' ) }
-				</Button>
-				<div
-					className="baton-editor__drag-chip"
-					draggable
-					onDragStart={ ( event ) =>
-						event.dataTransfer.setData(
-							'application/baton-step',
-							'step'
-						)
-					}
-				>
-					{ __( 'Drag to place a new step', 'baton' ) }
-				</div>
-			</div>
-			<div className="baton-editor__node-canvas">
-				<ReactFlow
-					nodes={ nodes }
-					edges={ edges }
-					nodeTypes={ nodeTypes }
-					edgeTypes={ edgeTypes }
-					onNodesChange={ onNodesChange }
-					onInit={ setRfInstance }
-					onDrop={ onDrop }
-					onDragOver={ onDragOver }
-					fitView
-					nodesConnectable={ false }
-					edgesFocusable={ false }
-					deleteKeyCode={ null }
-				>
-					<Background />
-					<Controls />
-				</ReactFlow>
-			</div>
+	const handleSurfaceClick = useCallback( ( event ) => {
+		if (
+			event.target === event.currentTarget ||
+			event.target.hasAttribute( 'data-canvas-backdrop' )
+		) {
+			setSelectedIds( [] );
+			setSelectedEdgeId( null );
+		}
+	}, [] );
 
-			{ filterIndex !== null && (
-				<DataFilterPanel
-					key={ `filter-panel-${ filterIndex }` }
-					stepIndex={ filterIndex }
-					steps={ steps }
+	const handleNodePointerDown = useCallback(
+		( event, nodeId ) => {
+			if ( event.button !== 0 ) {
+				return;
+			}
+			if ( event.target.closest( INTERACTIVE_SELECTOR ) ) {
+				return;
+			}
+			event.stopPropagation();
+
+			if ( event.shiftKey ) {
+				setSelectedIds( ( prev ) =>
+					prev.includes( nodeId )
+						? prev.filter( ( id ) => id !== nodeId )
+						: [ ...prev, nodeId ]
+				);
+			} else if ( ! latestRef.current.selectedIds.includes( nodeId ) ) {
+				setSelectedIds( [ nodeId ] );
+			}
+			setSelectedEdgeId( null );
+
+			engine.move.pointerdown(
+				event.nativeEvent,
+				nodeId,
+				event.currentTarget
+			);
+		},
+		[ engine ]
+	);
+
+	const handleNodeKeyDown = useCallback(
+		( event, nodeId ) => {
+			if ( isTypingTarget( event.target ) ) {
+				return;
+			}
+			if ( engine.connect.active() ) {
+				engine.connect.keydown( event.nativeEvent );
+				return;
+			}
+			if ( engine.move.keydown( event.nativeEvent, nodeId ) ) {
+				return;
+			}
+			if ( 'Enter' === event.key || ' ' === event.key ) {
+				if ( event.target === event.currentTarget ) {
+					event.preventDefault();
+					setSelectedIds( [ nodeId ] );
+					setSelectedEdgeId( null );
+					onRequestInspector?.();
+				}
+			}
+		},
+		[ engine, onRequestInspector ]
+	);
+
+	const handlePortPointerDown = useCallback(
+		( event, portKey ) => {
+			event.stopPropagation();
+			engine.connect.pointerdown(
+				event.nativeEvent,
+				portKey,
+				event.currentTarget
+			);
+		},
+		[ engine ]
+	);
+
+	const handlePortKeyDown = useCallback(
+		( event, portKey ) => {
+			if ( engine.connect.active() ) {
+				engine.connect.keydown( event.nativeEvent );
+				return;
+			}
+			if ( 'Enter' === event.key || ' ' === event.key ) {
+				event.preventDefault();
+				event.stopPropagation();
+				engine.connect.start( portKey );
+			}
+		},
+		[ engine ]
+	);
+
+	const handlePortClick = useCallback( ( event ) => {
+		event.stopPropagation();
+	}, [] );
+
+	const handleCanvasKeyDown = useCallback(
+		( event ) => {
+			if ( isTypingTarget( event.target ) ) {
+				return;
+			}
+			if ( engine.connect.active() ) {
+				if ( engine.connect.keydown( event.nativeEvent ) ) {
+					return;
+				}
+			}
+			if (
+				matchesShortcut( event.nativeEvent, 'mod+shift+z' ) ||
+				matchesShortcut( event.nativeEvent, 'ctrl+y' )
+			) {
+				event.preventDefault();
+				handleRedo();
+				return;
+			}
+			if ( matchesShortcut( event.nativeEvent, 'mod+z' ) ) {
+				event.preventDefault();
+				handleUndo();
+				return;
+			}
+			if ( 'Escape' === event.key ) {
+				setSelectedIds( [] );
+				setSelectedEdgeId( null );
+				return;
+			}
+			if ( 'Delete' === event.key || 'Backspace' === event.key ) {
+				if ( selectedEdgeId ) {
+					event.preventDefault();
+					handleDeleteEdge( selectedEdgeId );
+					return;
+				}
+				const deletable = latestRef.current.selectedIds.filter(
+					( id ) => 'input' !== id
+				);
+				if ( deletable.length ) {
+					event.preventDefault();
+					handleRemoveStepIds( deletable );
+					return;
+				}
+			}
+			engine.viewport.keydown( event.nativeEvent );
+		},
+		[
+			engine,
+			handleRedo,
+			handleUndo,
+			selectedEdgeId,
+			handleDeleteEdge,
+			handleRemoveStepIds,
+		]
+	);
+
+	const { viewport, moveDraft, connectDraft, lassoDraft } = engineState;
+
+	const getLivePosition = useCallback(
+		( nodeId ) => {
+			const base = positions[ nodeId ] || { x: 40, y: 40 };
+			if ( moveDraft && moveDraft.keys.includes( nodeId ) ) {
+				return {
+					x: base.x + moveDraft.dx,
+					y: base.y + moveDraft.dy,
+				};
+			}
+			return base;
+		},
+		[ positions, moveDraft ]
+	);
+
+	const getNodeDimensions = useCallback(
+		( nodeId ) =>
+			nodeSizes[ nodeId ] ||
+			( 'input' === nodeId
+				? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
+				: { width: DEFAULT_NODE_WIDTH, height: DEFAULT_NODE_HEIGHT } ),
+		[ nodeSizes ]
+	);
+
+	const getPortAnchor = useCallback(
+		( nodeId, side ) => {
+			const pos = getLivePosition( nodeId );
+			const sz = getNodeDimensions( nodeId );
+			return {
+				x: pos.x + sz.width / 2,
+				y: 'in' === side ? pos.y : pos.y + sz.height,
+			};
+		},
+		[ getLivePosition, getNodeDimensions ]
+	);
+
+	const renderedEdges = useMemo( () => {
+		const stepIndexByNodeId = new Map();
+		stepNodeIds.forEach( ( id, idx ) => stepIndexByNodeId.set( id, idx ) );
+
+		return edges.map( ( edge ) => {
+			const start = getPortAnchor( edge.source, 'out' );
+			const end = getPortAnchor( edge.target, 'in' );
+			const { path, labelX, labelY } = computeBezierEdge(
+				start,
+				end,
+				'down'
+			);
+			const targetStepIndex = stepIndexByNodeId.has( edge.target )
+				? stepIndexByNodeId.get( edge.target )
+				: -1;
+			const targetStep =
+				targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
+			const targetAbility = targetStep
+				? getAbility( abilities, targetStep.ability )
+				: null;
+			const summary = targetStep
+				? connectorSummary( targetStep.input_mappings, targetAbility )
+				: '';
+
+			return {
+				...edge,
+				path,
+				labelX,
+				labelY,
+				targetStepIndex,
+				summary,
+			};
+		} );
+	}, [ edges, stepNodeIds, steps, abilities, getPortAnchor ] );
+
+	const draftWire = useMemo( () => {
+		if ( ! connectDraft ) {
+			return null;
+		}
+		const fromParsed = parsePortKey( connectDraft.from );
+		if ( ! fromParsed ) {
+			return null;
+		}
+		const start = getPortAnchor( fromParsed.nodeId, fromParsed.side );
+		const end = { x: connectDraft.x, y: connectDraft.y };
+		const dir = 'in' === fromParsed.side ? 'up' : 'down';
+		const { path } = computeBezierEdge( start, end, dir );
+		return {
+			path,
+			snapped: Boolean( connectDraft.to ),
+		};
+	}, [ connectDraft, getPortAnchor ] );
+
+	const nonLinear = useMemo(
+		() => isNonLinearGraph( stepNodeIds, edges ),
+		[ stepNodeIds, edges ]
+	);
+
+	const zoomPercent = Math.round( viewport.zoom * 100 );
+
+	useEffect( () => {
+		onMetaChange?.( {
+			edgeCount: edges.length,
+			nonLinear,
+			selectedCount: selectedIds.length,
+			zoomPercent,
+			canUndo: undoMeta.canUndo,
+			canRedo: undoMeta.canRedo,
+		} );
+	}, [
+		edges.length,
+		nonLinear,
+		selectedIds.length,
+		zoomPercent,
+		undoMeta.canUndo,
+		undoMeta.canRedo,
+		onMetaChange,
+	] );
+
+	const gridSize = Math.max( 8, 20 * viewport.zoom );
+	const surfaceStyle = {
+		backgroundPosition: `${ viewport.x }px ${ viewport.y }px`,
+		backgroundSize: `${ gridSize }px ${ gridSize }px`,
+	};
+	const worldStyle = {
+		transform: `translate(${ viewport.x }px, ${ viewport.y }px) scale(${ viewport.zoom })`,
+	};
+
+	const lassoStyle = lassoDraft
+		? {
+				left: `${ lassoDraft.left }px`,
+				top: `${ lassoDraft.top }px`,
+				width: `${ lassoDraft.right - lassoDraft.left }px`,
+				height: `${ lassoDraft.bottom - lassoDraft.top }px`,
+		  }
+		: null;
+
+	return (
+		<div className="baton-studio-canvas-wrap">
+			{ inserterOpen && (
+				<AbilityPalette
 					abilities={ abilities }
-					onClose={ () => setFilterIndex( null ) }
-					onChangeMappings={ ( stepIndex, mappings ) =>
-						onUpdateStep( stepIndex, { input_mappings: mappings } )
+					onDragAbilityStart={ handlePaletteDragStart }
+					onQuickAddAbility={ ( ability ) =>
+						handleQuickAdd( ability )
 					}
-					onSave={ onSave }
-					saving={ saving }
+					onQuickAddBlank={ () => handleQuickAdd( null ) }
+					onClose={ onCloseInserter }
 				/>
 			) }
 
-			<IoDetailPanel
-				panel={ ioPanel }
-				abilities={ abilities }
-				steps={ steps }
-				onClose={ () => setIoPanel( null ) }
-				onInputChange={ ( stepIndex, input ) =>
-					onUpdateStep( stepIndex, { input } )
-				}
-				onSave={ onSave }
-				saving={ saving }
-			/>
+			<div className="baton-studio-canvas-stage">
+				{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Canvas surface takes pointer/keyboard pan, zoom, and marquee selection */ }
+				<div
+					ref={ surfaceRef }
+					className={ `baton-freeform__surface baton-freeform__surface--${ toolMode }${
+						paletteGhost ? ' is-drop-active' : ''
+					}` }
+					style={ surfaceStyle }
+					tabIndex={ 0 }
+					role="application"
+					aria-label={ __( 'Freeform workflow canvas', 'baton' ) }
+					onPointerDown={ handleSurfacePointerDown }
+					onClick={ handleSurfaceClick }
+					onKeyDown={ handleCanvasKeyDown }
+				>
+					<div
+						className="baton-freeform__world"
+						style={ worldStyle }
+						data-canvas-backdrop="1"
+					>
+						<svg
+							className="baton-freeform__edges"
+							aria-hidden="true"
+						>
+							<defs>
+								<marker
+									id="baton-arrow"
+									viewBox="0 0 10 10"
+									refX="8"
+									refY="5"
+									markerWidth="6"
+									markerHeight="6"
+									orient="auto-start-reverse"
+								>
+									<path
+										d="M 0 1.5 L 8.5 5 L 0 8.5 z"
+										fill="#8c8f94"
+									/>
+								</marker>
+								<marker
+									id="baton-arrow-active"
+									viewBox="0 0 10 10"
+									refX="8"
+									refY="5"
+									markerWidth="6"
+									markerHeight="6"
+									orient="auto-start-reverse"
+								>
+									<path
+										d="M 0 1.5 L 8.5 5 L 0 8.5 z"
+										fill="#2271b1"
+									/>
+								</marker>
+							</defs>
 
-			<InitialInputPanel
-				open={ inputPanelOpen }
-				initialInput={ initialInput }
-				onClose={ () => setInputPanelOpen( false ) }
-				onChange={ onInitialInputChange }
-				onSave={ onSave }
-				saving={ saving }
-			/>
+							{ renderedEdges.map( ( edge ) => {
+								const isSelected = selectedEdgeId === edge.id;
+								return (
+									<g
+										key={ edge.id }
+										className={ `baton-freeform__edge${
+											isSelected ? ' is-selected' : ''
+										}` }
+									>
+										<path
+											d={ edge.path }
+											className="baton-freeform__edge-hit"
+											onClick={ ( event ) => {
+												event.stopPropagation();
+												setSelectedEdgeId( edge.id );
+												setSelectedIds( [] );
+												onRequestInspector?.();
+											} }
+										/>
+										<path
+											d={ edge.path }
+											className="baton-freeform__edge-path"
+											markerEnd={
+												isSelected
+													? 'url(#baton-arrow-active)'
+													: 'url(#baton-arrow)'
+											}
+										/>
+									</g>
+								);
+							} ) }
+
+							{ draftWire && (
+								<path
+									d={ draftWire.path }
+									className={ `baton-freeform__edge-draft${
+										draftWire.snapped ? ' is-snapped' : ''
+									}` }
+									markerEnd="url(#baton-arrow-active)"
+								/>
+							) }
+
+							{ ( moveDraft?.guides || [] ).map(
+								( guide, idx ) => (
+									<line
+										key={ `guide-${ idx }` }
+										x1={ guide.x1 }
+										y1={ guide.y1 }
+										x2={ guide.x2 }
+										y2={ guide.y2 }
+										className="baton-freeform__guide"
+									/>
+								)
+							) }
+						</svg>
+
+						<div className="baton-freeform__edge-labels">
+							{ renderedEdges.map( ( edge ) => {
+								const isSelected = selectedEdgeId === edge.id;
+								return (
+									<div
+										key={ `label-${ edge.id }` }
+										className={ `baton-freeform__edge-chip-wrap${
+											isSelected ? ' is-selected' : ''
+										}` }
+										style={ {
+											transform: `translate(-50%, -50%) translate(${ edge.labelX }px, ${ edge.labelY }px)`,
+										} }
+									>
+										<button
+											type="button"
+											className={ `baton-edge-chip${
+												edge.summary
+													? ''
+													: ' baton-edge-chip--empty'
+											}` }
+											onClick={ ( event ) => {
+												event.stopPropagation();
+												setSelectedEdgeId( edge.id );
+												setSelectedIds( [] );
+												onRequestInspector?.();
+											} }
+										>
+											{ edge.summary ||
+												__( '+ Data filter', 'baton' ) }
+										</button>
+										<button
+											type="button"
+											className="baton-freeform__edge-delete"
+											aria-label={ __(
+												'Disconnect edge',
+												'baton'
+											) }
+											title={ __(
+												'Disconnect wire',
+												'baton'
+											) }
+											onClick={ ( event ) => {
+												event.stopPropagation();
+												handleDeleteEdge( edge.id );
+											} }
+										>
+											×
+										</button>
+									</div>
+								);
+							} ) }
+						</div>
+
+						{ paletteGhost && (
+							<div
+								className="baton-freeform__drop-ghost"
+								style={ {
+									left: `${ paletteGhost.x }px`,
+									top: `${ paletteGhost.y }px`,
+									width: `${ DEFAULT_NODE_WIDTH }px`,
+									height: `${ DEFAULT_NODE_HEIGHT }px`,
+								} }
+								aria-hidden="true"
+							>
+								<span>{ paletteGhost.label }</span>
+							</div>
+						) }
+
+						{ /* Compact Workflow input node */ }
+						{ ( () => {
+							const inputPos = getLivePosition( 'input' );
+							const isSelected =
+								selectedIds.includes( 'input' ) ||
+								engine.lasso.touches( engineState, 'input' );
+							const isDragging = engine.move.dragging(
+								engineState,
+								'input'
+							);
+							const outRole = engine.connect.role(
+								engineState,
+								'input:out'
+							);
+
+							return (
+								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
+								<div
+									ref={ getNodeRef( 'input' ) }
+									data-node-id="input"
+									tabIndex={ 0 }
+									role="group"
+									aria-label={ __(
+										'Workflow input node',
+										'baton'
+									) }
+									className={ `baton-compact-node baton-compact-node--input${
+										isSelected ? ' is-selected' : ''
+									}${ isDragging ? ' is-dragging' : '' }` }
+									style={ {
+										left: `${ inputPos.x }px`,
+										top: `${ inputPos.y }px`,
+										width: `${ INPUT_NODE_WIDTH }px`,
+									} }
+									onPointerDown={ ( event ) =>
+										handleNodePointerDown( event, 'input' )
+									}
+									onDoubleClick={ () =>
+										onRequestInspector?.()
+									}
+									onKeyDown={ ( event ) =>
+										handleNodeKeyDown( event, 'input' )
+									}
+								>
+									<div className="baton-compact-node__top">
+										<span className="baton-compact-node__kicker">
+											{ __( 'Trigger / Input', 'baton' ) }
+										</span>
+									</div>
+									<div className="baton-compact-node__title">
+										{ __( 'Workflow input', 'baton' ) }
+									</div>
+									<code className="baton-compact-node__slug">
+										{ `initial_input · ${ initialInputSummary(
+											initialInput
+										) }` }
+									</code>
+									<PortHandle
+										portKey="input:out"
+										side="out"
+										label={ __(
+											'Connect from Workflow input output port',
+											'baton'
+										) }
+										roleState={ outRole }
+										registerPort={ registerPortRef }
+										onPointerDown={ handlePortPointerDown }
+										onKeyDown={ handlePortKeyDown }
+										onClick={ handlePortClick }
+									/>
+								</div>
+							);
+						} )() }
+
+						{ /* Compact Ability step nodes */ }
+						{ steps.map( ( step, stepIndex ) => {
+							const nodeId = stepNodeIds[ stepIndex ];
+							const pos = getLivePosition( nodeId );
+							const ability = getAbility(
+								abilities,
+								step.ability
+							);
+							const runStep = runStepForIndex(
+								runReport,
+								stepIndex
+							);
+							const isSelected =
+								selectedIds.includes( nodeId ) ||
+								engine.lasso.touches( engineState, nodeId );
+							const isDragging = engine.move.dragging(
+								engineState,
+								nodeId
+							);
+							const inRole = engine.connect.role(
+								engineState,
+								`${ nodeId }:in`
+							);
+							const outRole = engine.connect.role(
+								engineState,
+								`${ nodeId }:out`
+							);
+							const hasInput = hasStaticInput( step.input );
+							const hasLoop = Boolean( step.loop?.field );
+							const filterCount = ( step.input_mappings || [] )
+								.length;
+
+							return (
+								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
+								<div
+									key={ nodeId }
+									ref={ getNodeRef( nodeId ) }
+									data-node-id={ nodeId }
+									tabIndex={ 0 }
+									role="group"
+									aria-label={
+										ability?.label ||
+										sprintf(
+											/* translators: %d: 1-based step number */
+											__( 'Step %d', 'baton' ),
+											stepIndex + 1
+										)
+									}
+									className={ `baton-compact-node baton-compact-node--ability${
+										isSelected ? ' is-selected' : ''
+									}${ isDragging ? ' is-dragging' : '' }` }
+									style={ {
+										left: `${ pos.x }px`,
+										top: `${ pos.y }px`,
+										width: `${ DEFAULT_NODE_WIDTH }px`,
+									} }
+									onPointerDown={ ( event ) =>
+										handleNodePointerDown( event, nodeId )
+									}
+									onDoubleClick={ () =>
+										onRequestInspector?.()
+									}
+									onKeyDown={ ( event ) =>
+										handleNodeKeyDown( event, nodeId )
+									}
+								>
+									<PortHandle
+										portKey={ `${ nodeId }:in` }
+										side="in"
+										label={ sprintf(
+											/* translators: %d: 1-based step number */
+											__( 'Step %d input port', 'baton' ),
+											stepIndex + 1
+										) }
+										roleState={ inRole }
+										registerPort={ registerPortRef }
+										onPointerDown={ handlePortPointerDown }
+										onKeyDown={ handlePortKeyDown }
+										onClick={ handlePortClick }
+									/>
+
+									<div className="baton-compact-node__top">
+										<span className="baton-compact-node__kicker">
+											<span
+												className="baton-freeform-node__grip"
+												aria-hidden="true"
+											>
+												⋮⋮
+											</span>
+											{ sprintf(
+												/* translators: %d: 1-based step number */
+												__( 'Step %d', 'baton' ),
+												stepIndex + 1
+											) }
+										</span>
+										{ runStep && (
+											<RunBadge runStep={ runStep } />
+										) }
+									</div>
+
+									<div
+										className={ `baton-compact-node__title${
+											ability ? '' : ' is-unset'
+										}` }
+									>
+										{ ability?.label ||
+											__(
+												'Select an ability…',
+												'baton'
+											) }
+									</div>
+
+									{ step.ability && (
+										<code className="baton-compact-node__slug">
+											{ step.ability }
+										</code>
+									) }
+
+									{ ( hasLoop ||
+										hasInput ||
+										filterCount > 0 ) && (
+										<div className="baton-compact-node__meta">
+											{ hasLoop && (
+												<span className="baton-compact-node__chip baton-compact-node__chip--loop">
+													{ __( '↻ Loop', 'baton' ) }
+												</span>
+											) }
+											{ hasInput && (
+												<span className="baton-compact-node__chip">
+													{ __( 'Input', 'baton' ) }
+												</span>
+											) }
+											{ filterCount > 0 && (
+												<span className="baton-compact-node__chip baton-compact-node__chip--filter">
+													{ sprintf(
+														/* translators: %d: number of data filter mappings */
+														__(
+															'%d mapped',
+															'baton'
+														),
+														filterCount
+													) }
+												</span>
+											) }
+										</div>
+									) }
+
+									<PortHandle
+										portKey={ `${ nodeId }:out` }
+										side="out"
+										label={ sprintf(
+											/* translators: %d: 1-based step number */
+											__(
+												'Step %d output port',
+												'baton'
+											),
+											stepIndex + 1
+										) }
+										roleState={ outRole }
+										registerPort={ registerPortRef }
+										onPointerDown={ handlePortPointerDown }
+										onKeyDown={ handlePortKeyDown }
+										onClick={ handlePortClick }
+									/>
+								</div>
+							);
+						} ) }
+					</div>
+
+					{ lassoStyle && (
+						<div
+							className="baton-freeform__lasso"
+							style={ lassoStyle }
+							aria-hidden="true"
+						/>
+					) }
+
+					{ nonLinear && (
+						<div className="baton-freeform__floating-note">
+							{ __(
+								'Freeform prototype: non-linear wires are visual-only; runner executes steps sequentially.',
+								'baton'
+							) }
+						</div>
+					) }
+				</div>
+			</div>
 		</div>
 	);
 }

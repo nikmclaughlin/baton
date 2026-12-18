@@ -1,110 +1,114 @@
 /**
- * Editor shell: owns the definition state (steps + initial_input) and the
- * node|stack view toggle. Both views render from the same state, so
- * switching is lossless. The chosen view is remembered per browser via
- * localStorage, overriding the server-provided default.
+ * Baton Edit Workflow Studio Shell.
  *
- * Also owns workflow saving: modal "Save" buttons and the bottom form
- * submit both funnel into saveWorkflow(), which syncs the hidden fields,
- * POSTs to the REST endpoint, and shows feedback without a page reload.
+ * WordPress-native authoring workspace following the Block/Site Editor spatial
+ * grammar (sticky Top Bar, collapsible left Ability Inserter, center Freeform
+ * Canvas or Stack View, collapsible contextual right Inspector, collapsed-by-
+ * default bottom Dev Console drawer), wrapped in SlotFillProvider with named
+ * extension points for future Free/Pro modularity.
  */
-import { useCallback, useEffect, useRef, useState } from '@wordpress/element';
+
 import {
-	__experimentalToggleGroupControl as ToggleGroupControl,
-	__experimentalToggleGroupControlOption as ToggleGroupControlOption,
-	CheckboxControl,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from '@wordpress/element';
+import {
+	Button,
+	DropdownMenu,
+	MenuGroup,
+	MenuItem,
+	MenuItemsChoice,
+	SlotFillProvider,
 	Snackbar,
+	Tooltip,
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
+import { matchesShortcut } from '@ui-sdk/core';
 import WorkflowEditor from './App';
 import NodeView from './NodeView';
+import Inspector from './Inspector';
+import ConsoleDrawer from './ConsoleDrawer';
+import {
+	BackIcon,
+	CheckIcon,
+	MoreVerticalIcon,
+	PlayIcon,
+	PlusIcon,
+	RedoIcon,
+	SidebarIcon,
+	UndoIcon,
+} from './icons';
+import {
+	DataFilterPanel,
+	InitialInputPanel,
+	IoDetailPanel,
+} from './components';
+import {
+	HeaderActionsSlot,
+	exposeStudioGlobals,
+	useChannels,
+} from './extensions';
+import { registerBuiltInChannels } from './channels';
+import { registerSavedValuesTab } from './modules/saved-values-tab';
 import { defaultStep, definitionFromSteps } from './utils';
+import './style.css';
 
-// Per-surface external-exposure options rendered as checkboxes. REST is
-// B2's core abilities run route; B3 adds the WP-CLI channel (`wp baton`);
-// B4 adds the MCP channel via the WordPress MCP Adapter (the adapter owns
-// the MCP endpoint, transport, and handshake — Baton only lists the tools).
-const SURFACE_CONTROLS = [
-	{
-		slug: 'rest',
-		className: 'baton-editor__expose-rest',
-		label: __( 'Expose externally (REST)', 'baton' ),
-		help: __(
-			'Serve this workflow over the core Abilities REST API for external tooling. Running requires admin authentication (application passwords supported) and runs are logged below; while exposed, the workflow name and its schemas are visible to all logged-in users.',
-			'baton'
-		),
-	},
-	{
-		slug: 'cli',
-		className: 'baton-editor__expose-cli',
-		label: __( 'Expose externally (WP-CLI)', 'baton' ),
-		help: __(
-			'Allow running this workflow with the wp baton WP-CLI commands. CLI runs execute in admin context and every run is logged below.',
-			'baton'
-		),
-	},
-	{
-		slug: 'mcp',
-		className: 'baton-editor__expose-mcp',
-		label: __( 'Expose externally (MCP)', 'baton' ),
-		help: __(
-			'Expose this workflow as an MCP tool on the WordPress MCP Adapter default server. Both listing and execution require admin permissions, and every run is logged below.',
-			'baton'
-		),
-	},
-];
+// Register built-in modular Studio capabilities once at module load.
+exposeStudioGlobals();
+registerBuiltInChannels();
+registerSavedValuesTab();
 
-function getSurfaceHelp( surface, { mcpAdapterActive, mcpToolName } ) {
-	if ( 'mcp' !== surface.slug ) {
-		return surface.help;
-	}
-
-	if ( ! mcpAdapterActive ) {
-		return __(
-			"WordPress MCP Adapter is not currently active — this setting will take effect once the plugin is activated. When active, exposes this workflow as an MCP tool on the adapter's default server (admin-only listing and execution; runs are logged below).",
-			'baton'
-		);
-	}
-
-	if ( mcpToolName ) {
-		return sprintf(
-			/* translators: %s: MCP tool name (e.g. baton_run_workflow_42) */
-			__(
-				'Expose this workflow as the MCP tool %s on the WordPress MCP Adapter default server. Both listing and execution require admin permissions, and every run is logged below.',
-				'baton'
-			),
-			mcpToolName
-		);
-	}
-
-	return surface.help;
-}
-
-function readInputValue( id ) {
-	const el = document.getElementById( id );
-	return el && 'value' in el ? el.value : '';
-}
-
-// Per-browser editor-view preference. Falls back to the server-provided
-// default (the baton_editor_mode filter) when nothing is stored yet or
-// storage is unavailable (privacy modes may throw on access).
 const VIEW_STORAGE_KEY = 'batonEditorView';
+const INSERTER_STORAGE_KEY = 'batonInserterOpen';
+const INSPECTOR_STORAGE_KEY = 'batonInspectorOpen';
 
-function readStoredView() {
+function readStorage( key ) {
 	try {
-		const stored = window.localStorage.getItem( VIEW_STORAGE_KEY );
-		return 'node' === stored || 'stack' === stored ? stored : null;
+		return window.localStorage.getItem( key );
 	} catch {
 		return null;
 	}
 }
 
-function writeStoredView( value ) {
+function writeStorage( key, value ) {
 	try {
-		window.localStorage.setItem( VIEW_STORAGE_KEY, value );
+		window.localStorage.setItem( key, String( value ) );
 	} catch {
-		// Unwritable storage: the preference just won't persist.
+		// Unwritable storage (private browsing): preference stays in memory.
 	}
+}
+
+function resolveInitialView( initialMode ) {
+	const params = new URLSearchParams( window.location.search );
+	const queryView = params.get( 'view' );
+	if ( 'stack' === queryView || 'node' === queryView ) {
+		return queryView;
+	}
+	const stored = readStorage( VIEW_STORAGE_KEY );
+	if ( 'stack' === stored || 'node' === stored ) {
+		return stored;
+	}
+	return 'stack' === initialMode ? 'stack' : 'node';
+}
+
+function serializeWorkflowState( {
+	title,
+	excerpt,
+	steps,
+	initialInput,
+	surfaces,
+	layout,
+} ) {
+	return JSON.stringify( {
+		title: ( title || '' ).trim(),
+		excerpt: excerpt || '',
+		definition: definitionFromSteps( steps, initialInput ),
+		surfaces: [ ...( surfaces || [] ) ].sort(),
+		layout: layout || {},
+	} );
 }
 
 export default function EditorShell( {
@@ -115,9 +119,31 @@ export default function EditorShell( {
 	initialMode = 'node',
 } ) {
 	const editorConfig = window.BatonEditor || {};
+
 	const [ postId, setPostId ] = useState(
 		() => parseInt( editorConfig.postId, 10 ) || 0
 	);
+	const [ title, setTitle ] = useState( () =>
+		typeof editorConfig.title === 'string' ? editorConfig.title : ''
+	);
+	const [ excerpt, setExcerpt ] = useState( () =>
+		typeof editorConfig.excerpt === 'string' ? editorConfig.excerpt : ''
+	);
+	const [ abilitySlug, setAbilitySlug ] = useState( () =>
+		typeof editorConfig.abilitySlug === 'string'
+			? editorConfig.abilitySlug
+			: ''
+	);
+	const [ deleteUrl, setDeleteUrl ] = useState( () =>
+		typeof editorConfig.deleteUrl === 'string' ? editorConfig.deleteUrl : ''
+	);
+	const [ runUrl, setRunUrl ] = useState( () =>
+		typeof editorConfig.runUrl === 'string' ? editorConfig.runUrl : ''
+	);
+	const [ viewerUrl, setViewerUrl ] = useState( () =>
+		typeof editorConfig.viewerUrl === 'string' ? editorConfig.viewerUrl : ''
+	);
+
 	const mcpAdapterActive = Boolean( editorConfig.mcpAdapterActive );
 	const mcpToolPrefix =
 		typeof editorConfig.mcpToolPrefix === 'string' &&
@@ -125,91 +151,197 @@ export default function EditorShell( {
 			? editorConfig.mcpToolPrefix
 			: 'baton_run_workflow_';
 	const mcpToolName = postId > 0 ? `${ mcpToolPrefix }${ postId }` : '';
-	const [ view, setView ] = useState( () => {
-		const stored = readStoredView();
-		if ( stored ) {
-			return stored;
-		}
-		return 'stack' === initialMode ? 'stack' : 'node';
-	} );
+	const mcpEndpointUrl =
+		typeof editorConfig.mcpEndpointUrl === 'string'
+			? editorConfig.mcpEndpointUrl
+			: '';
+	const listUrl = editorConfig.listUrl || '';
+	const abilitiesRestBase = editorConfig.abilitiesRestBase || '';
+	const restRoot = editorConfig.restRoot || '';
+	const restNonce = editorConfig.restNonce || '';
+
+	const [ view, setView ] = useState( () =>
+		resolveInitialView( initialMode )
+	);
 	const [ steps, setSteps ] = useState( () => {
 		const s = initialDefinition?.steps;
 		return s?.length
 			? s.map( ( step ) => ( { ...step } ) )
 			: [ defaultStep() ];
 	} );
-	const [ initialInput, setInitialInput ] = useState(
+	const [ initialInput, setInitialInput ] = useState( () =>
 		initialDefinition?.initial_input &&
-			typeof initialDefinition.initial_input === 'object'
+		typeof initialDefinition.initial_input === 'object'
 			? initialDefinition.initial_input
 			: {}
 	);
-	// Per-workflow opt-in external-execution surface map (B2/B3/B4): slugs
-	// of the surfaces this workflow is exposed on (rest, cli, mcp).
 	const [ surfaces, setSurfaces ] = useState( () =>
 		Array.isArray( initialSurfaces )
 			? initialSurfaces.filter( ( slug ) => typeof slug === 'string' )
 			: []
 	);
+	const [ layout, setLayout ] = useState( () =>
+		initialLayout && typeof initialLayout === 'object' ? initialLayout : {}
+	);
+
+	// Collapsible studio chrome states.
+	const [ inserterOpen, setInserterOpen ] = useState( () => {
+		const stored = readStorage( INSERTER_STORAGE_KEY );
+		if ( stored === 'true' || stored === 'false' ) {
+			return stored === 'true';
+		}
+		const hasPopulatedSteps =
+			Array.isArray( initialDefinition?.steps ) &&
+			initialDefinition.steps.some( ( s ) => Boolean( s?.ability ) );
+		return Boolean( editorConfig.isNew ) || ! hasPopulatedSteps;
+	} );
+	const [ inspectorOpen, setInspectorOpen ] = useState( () => {
+		const stored = readStorage( INSPECTOR_STORAGE_KEY );
+		if ( stored === 'true' || stored === 'false' ) {
+			return stored === 'true';
+		}
+		return window.innerWidth >= 1024;
+	} );
+	const [ inspectorTab, setInspectorTab ] = useState( 'workflow' );
+	const [ channelsExpanded, setChannelsExpanded ] = useState( false );
+	const [ toolMode, setToolMode ] = useState( 'pan' );
+	const [ snapEnabled, setSnapEnabled ] = useState( true );
+	const [ selection, setSelection ] = useState( null );
+
+	// Console drawer + execution state.
+	const [ consoleOpen, setConsoleOpen ] = useState( () => {
+		const params = new URLSearchParams( window.location.search );
+		return (
+			params.get( 'baton_run' ) === 'palette' ||
+			params.has( 'value_deleted' ) ||
+			params.has( 'run_deleted' ) ||
+			window.location.hash === '#aw-run-panel'
+		);
+	} );
+	const [ consoleTab, setConsoleTab ] = useState( () => {
+		const params = new URLSearchParams( window.location.search );
+		if ( params.has( 'value_deleted' ) || params.has( 'run_deleted' ) ) {
+			return 'saved-values';
+		}
+		return 'run';
+	} );
+	const [ running, setRunning ] = useState( false );
+	const [ runReport, setRunReport ] = useState( null );
+	const [ runError, setRunError ] = useState( '' );
+	const [ runVersion, setRunVersion ] = useState( 0 );
+
+	// Optional "Expand" modal escape hatches for complex JSON or filter tables.
+	const [ expandFilterIndex, setExpandFilterIndex ] = useState( null );
+	const [ expandIoPanel, setExpandIoPanel ] = useState( null );
+	const [ expandInputOpen, setExpandInputOpen ] = useState( false );
+
 	const [ saving, setSaving ] = useState( false );
 	const [ snackbar, setSnackbar ] = useState( null );
-	const savedLayout =
-		initialLayout && typeof initialLayout === 'object' ? initialLayout : {};
+	const [ canvasMeta, setCanvasMeta ] = useState( {
+		edgeCount: 0,
+		nonLinear: false,
+		selectedCount: 0,
+		zoomPercent: 100,
+		canUndo: false,
+		canRedo: false,
+	} );
 
-	// Last run report, delivered by the run panel (assets/admin-run.js
-	// re-dispatches results as a window event so the bundled editor can
-	// react without a shared build system). Held in the shell — not the
-	// canvas — so badges survive view toggles.
-	const [ runReport, setRunReport ] = useState( null );
+	const canvasActionsRef = useRef( null );
+	const titleInputRef = useRef( null );
+	const savingRef = useRef( false );
+	const paletteAutoRunFiredRef = useRef( false );
 
-	useEffect( () => {
-		const handleRunReport = ( event ) =>
-			setRunReport( event.detail || null );
-		window.addEventListener( 'baton:run-report', handleRunReport );
-		return () =>
-			window.removeEventListener( 'baton:run-report', handleRunReport );
+	// Dirty state compares current state against the last-saved fingerprint.
+	const [ savedFingerprint, setSavedFingerprint ] = useState( () =>
+		serializeWorkflowState( {
+			title:
+				typeof editorConfig.title === 'string'
+					? editorConfig.title
+					: '',
+			excerpt:
+				typeof editorConfig.excerpt === 'string'
+					? editorConfig.excerpt
+					: '',
+			steps: initialDefinition?.steps?.length
+				? initialDefinition.steps
+				: [ defaultStep() ],
+			initialInput:
+				initialDefinition?.initial_input &&
+				typeof initialDefinition.initial_input === 'object'
+					? initialDefinition.initial_input
+					: {},
+			surfaces: Array.isArray( initialSurfaces ) ? initialSurfaces : [],
+			layout:
+				initialLayout && typeof initialLayout === 'object'
+					? initialLayout
+					: {},
+		} )
+	);
+
+	const currentFingerprint = useMemo(
+		() =>
+			serializeWorkflowState( {
+				title,
+				excerpt,
+				steps,
+				initialInput,
+				surfaces,
+				layout,
+			} ),
+		[ title, excerpt, steps, initialInput, surfaces, layout ]
+	);
+
+	const isDirty = postId <= 0 || currentFingerprint !== savedFingerprint;
+
+	const registeredChannels = useChannels();
+
+	// Keep the latest state in a ref for async save/run actions.
+	const latestRef = useRef( {} );
+	latestRef.current = {
+		postId,
+		title,
+		excerpt,
+		steps,
+		initialInput,
+		surfaces,
+		layout,
+		isDirty,
+		runUrl,
+		currentFingerprint,
+	};
+
+	// Auto-switch Inspector tab when canvas selection changes.
+	const handleSelectionChange = useCallback( ( next ) => {
+		setSelection( next );
+		if ( next ) {
+			setInspectorTab( 'selection' );
+		} else {
+			setInspectorTab( 'workflow' );
+		}
 	}, [] );
 
-	// The run endpoint executes the saved definition, so any step edit
-	// after a run invalidates the badge positions.
+	// Clear stale run badges when step structure changes.
 	useEffect( () => {
 		setRunReport( null );
 	}, [ steps ] );
 
-	const savingRef = useRef( false );
-	const pendingSaveRef = useRef( null );
-
-	const syncHiddenField = useCallback( () => {
-		const hidden = document.getElementById( 'workflow_definition' );
-		if ( ! hidden ) {
-			return;
-		}
-		hidden.value = JSON.stringify(
-			definitionFromSteps( steps, initialInput )
-		);
-	}, [ steps, initialInput ] );
-
-	// B2: the surface map rides the save contract as its own hidden field,
-	// seeded server-side and kept in sync so both save paths see it.
-	const syncSurfacesField = useCallback( () => {
-		const hidden = document.getElementById( 'baton_external_surfaces' );
-		if ( ! hidden ) {
-			return;
-		}
-		hidden.value = JSON.stringify( surfaces );
-	}, [ surfaces ] );
-
+	// Lock outer wp-admin body scroll while the full-viewport Studio is mounted.
 	useEffect( () => {
-		syncHiddenField();
-		window.BatonEditorSync = syncHiddenField;
+		const prev = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
 		return () => {
-			delete window.BatonEditorSync;
+			document.body.style.overflow = prev;
 		};
-	}, [ syncHiddenField ] );
+	}, [] );
 
+	// Auto-dismiss success snackbars.
 	useEffect( () => {
-		syncSurfacesField();
-	}, [ syncSurfacesField ] );
+		if ( ! snackbar || 'error' === snackbar.kind ) {
+			return undefined;
+		}
+		const timeout = window.setTimeout( () => setSnackbar( null ), 4500 );
+		return () => window.clearTimeout( timeout );
+	}, [ snackbar ] );
 
 	const toggleSurface = useCallback( ( slug, checked ) => {
 		setSurfaces( ( prev ) => {
@@ -221,309 +353,908 @@ export default function EditorShell( {
 		} );
 	}, [] );
 
-	/**
-	 * Save the workflow via the REST endpoint. When a modal is committing
-	 * changes, pass closeModal; it runs after the modal's state update has
-	 * flushed, so the serialized definition includes it.
-	 *
-	 * @param {{closeModal?: Function}} [options]
-	 * @return {Promise<boolean>} Resolves true when saved.
-	 */
-	const saveWorkflow = useCallback(
-		( { closeModal } = {} ) => {
-			return new Promise( ( resolve ) => {
-				if ( closeModal ) {
-					pendingSaveRef.current = closeModal;
-				}
-				if ( savingRef.current ) {
-					resolve( false );
-					return;
-				}
+	const toggleInserter = useCallback( () => {
+		setInserterOpen( ( prev ) => {
+			const next = ! prev;
+			writeStorage( INSERTER_STORAGE_KEY, next );
+			return next;
+		} );
+	}, [] );
 
-				const restRoot = editorConfig.restRoot;
-				const restNonce = editorConfig.restNonce;
-				if ( ! restRoot || ! restNonce ) {
-					setSnackbar( {
-						kind: 'error',
-						text: __(
-							'Save is unavailable in this editor session.',
-							'baton'
-						),
-					} );
-					resolve( false );
-					return;
-				}
+	const toggleInspector = useCallback( () => {
+		setInspectorOpen( ( prev ) => {
+			const next = ! prev;
+			writeStorage( INSPECTOR_STORAGE_KEY, next );
+			return next;
+		} );
+	}, [] );
 
-				savingRef.current = true;
-				setSaving( true );
-				setSnackbar( null );
-
-				// Modal commits are React state updates; yield a tick so they
-				// (and the hidden-field sync effects) land before serializing.
-				window.setTimeout( () => {
-					const submitButton = document.getElementById( 'submit' );
-					if ( submitButton ) {
-						submitButton.classList.add( 'is-busy' );
-						submitButton.disabled = true;
-					}
-
-					const title = readInputValue( 'workflow_title' ).trim();
-
-					const finish = () => {
-						savingRef.current = false;
-						setSaving( false );
-						if ( submitButton ) {
-							submitButton.classList.remove( 'is-busy' );
-							submitButton.disabled = false;
-						}
-					};
-
-					if ( ! title ) {
-						finish();
-						setSnackbar( {
-							kind: 'error',
-							text: __(
-								'Title is required — add one at the top, then save.',
-								'baton'
-							),
-						} );
-						resolve( false );
-						return;
-					}
-
-					const definition = readInputValue( 'workflow_definition' );
-					const layout = readInputValue( 'baton_editor_layout' );
-					const surfacesJson = readInputValue(
-						'baton_external_surfaces'
-					);
-					const excerpt = readInputValue( 'workflow_excerpt' );
-					const workflowIdInput =
-						document.getElementById( 'workflow_id' );
-					const workflowId = workflowIdInput
-						? parseInt( workflowIdInput.value, 10 ) || 0
-						: parseInt( editorConfig.postId, 10 ) || 0;
-
-					const payload = {
-						workflow_title: title,
-						workflow_excerpt: excerpt,
-						// The hidden fields hold serialized JSON; the endpoint
-						// accepts both the string and a decoded object.
-						workflow_definition: definition,
-						baton_editor_layout: layout,
-						// B2: the (JSON) surface map; absence would keep the
-						// stored map, and the field is always synced here.
-						external_surfaces: surfacesJson,
-						workflow_id: workflowId,
-					};
-
-					window
-						.fetch( restRoot, {
-							method: 'POST',
-							headers: {
-								'Content-Type': 'application/json',
-								'X-WP-Nonce': restNonce,
-							},
-							body: JSON.stringify( payload ),
-							credentials: 'same-origin',
-						} )
-						.then( ( response ) =>
-							response.json().then( ( result ) => ( {
-								ok: response.ok,
-								result,
-							} ) )
-						)
-						.then( ( { ok, result } ) => {
-							finish();
-							if ( ok ) {
-								const newId = parseInt( result?.post_id, 10 );
-								if ( newId > 0 ) {
-									setPostId( newId );
-									if ( workflowIdInput ) {
-										workflowIdInput.value = String( newId );
-									}
-								}
-								setSnackbar( {
-									kind: 'success',
-									text:
-										result?.message ||
-										__( 'Workflow saved.', 'baton' ),
-								} );
-								resolve( true );
-							} else {
-								setSnackbar( {
-									kind: 'error',
-									text:
-										result?.message ||
-										result?.data?.message ||
-										__( 'Save failed.', 'baton' ),
-								} );
-								resolve( false );
-							}
-						} )
-						.catch( () => {
-							finish();
-							setSnackbar( {
-								kind: 'error',
-								text: __( 'Save failed.', 'baton' ),
-							} );
-							resolve( false );
-						} );
-				}, 0 );
-			} );
-		},
-		[ editorConfig.restRoot, editorConfig.restNonce, editorConfig.postId ]
-	);
-
-	const finishModalSave = useCallback( ( saved ) => {
-		if ( ! saved ) {
-			return;
-		}
-		const closeModal = pendingSaveRef.current;
-		pendingSaveRef.current = null;
-		if ( closeModal ) {
-			window.requestAnimationFrame( () => closeModal() );
+	const openInspectorToWorkflow = useCallback( ( expandChannels = false ) => {
+		setInspectorOpen( true );
+		writeStorage( INSPECTOR_STORAGE_KEY, true );
+		setInspectorTab( 'workflow' );
+		if ( expandChannels ) {
+			setChannelsExpanded( true );
 		}
 	}, [] );
 
+	const handleRequestInspector = useCallback( () => {
+		setInspectorOpen( true );
+		writeStorage( INSPECTOR_STORAGE_KEY, true );
+	}, [] );
+
+	/**
+	 * Persist the workflow via POST /baton/v1/workflows.
+	 *
+	 * @return {Promise<Object|null>} Resolved save response payload, or null on failure.
+	 */
+	const saveWorkflow = useCallback( async () => {
+		if ( savingRef.current ) {
+			return null;
+		}
+		if ( ! restRoot || ! restNonce ) {
+			setSnackbar( {
+				kind: 'error',
+				text: __(
+					'Save is unavailable in this editor session.',
+					'baton'
+				),
+			} );
+			return null;
+		}
+
+		const snap = latestRef.current;
+		const trimmedTitle = ( snap.title || '' ).trim();
+		if ( ! trimmedTitle ) {
+			setSnackbar( {
+				kind: 'error',
+				text: __(
+					'Title is required — enter a workflow name at the top, then save.',
+					'baton'
+				),
+			} );
+			titleInputRef.current?.focus();
+			return null;
+		}
+
+		savingRef.current = true;
+		setSaving( true );
+		setSnackbar( null );
+
+		const payload = {
+			workflow_title: trimmedTitle,
+			workflow_excerpt: snap.excerpt || '',
+			workflow_definition: definitionFromSteps(
+				snap.steps,
+				snap.initialInput
+			),
+			baton_editor_layout: JSON.stringify( snap.layout || {} ),
+			external_surfaces: snap.surfaces || [],
+			workflow_id: snap.postId,
+		};
+
+		try {
+			const response = await window.fetch( restRoot, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-WP-Nonce': restNonce,
+				},
+				body: JSON.stringify( payload ),
+				credentials: 'same-origin',
+			} );
+			const result = await response.json();
+
+			if ( ! response.ok ) {
+				setSnackbar( {
+					kind: 'error',
+					text:
+						result?.message ||
+						result?.data?.message ||
+						__( 'Save failed.', 'baton' ),
+				} );
+				return null;
+			}
+
+			const savedId = parseInt( result?.post_id, 10 ) || snap.postId;
+			if ( savedId > 0 ) {
+				setPostId( savedId );
+			}
+			if ( typeof result?.run_url === 'string' && result.run_url ) {
+				setRunUrl( result.run_url );
+			}
+			if ( typeof result?.viewer_url === 'string' && result.viewer_url ) {
+				setViewerUrl( result.viewer_url );
+			}
+			if ( typeof result?.delete_url === 'string' && result.delete_url ) {
+				setDeleteUrl( result.delete_url );
+			}
+			if (
+				typeof result?.ability_slug === 'string' &&
+				result.ability_slug
+			) {
+				setAbilitySlug( result.ability_slug );
+			}
+			if (
+				snap.postId <= 0 &&
+				typeof result?.edit_url === 'string' &&
+				result.edit_url &&
+				window.history?.replaceState
+			) {
+				window.history.replaceState( null, '', result.edit_url );
+			}
+
+			setSavedFingerprint( snap.currentFingerprint );
+			setSnackbar( {
+				kind: 'success',
+				text: result?.message || __( 'Workflow saved.', 'baton' ),
+			} );
+			return result;
+		} catch {
+			setSnackbar( {
+				kind: 'error',
+				text: __( 'Save failed.', 'baton' ),
+			} );
+			return null;
+		} finally {
+			savingRef.current = false;
+			setSaving( false );
+		}
+	}, [ restRoot, restNonce ] );
+
 	const handleModalSave = useCallback(
 		( closeModal ) => {
-			saveWorkflow( { closeModal } ).then( finishModalSave );
+			// Yield a tick so modal state commits before serializing.
+			window.setTimeout( () => {
+				saveWorkflow().then( ( saved ) => {
+					if ( saved && typeof closeModal === 'function' ) {
+						window.requestAnimationFrame( () => closeModal() );
+					}
+				} );
+			}, 0 );
 		},
-		[ saveWorkflow, finishModalSave ]
+		[ saveWorkflow ]
 	);
 
+	/**
+	 * Execute the workflow via POST /baton/v1/workflows/{id}/run.
+	 * Saves first when dirty (unless skipAutoSave is set, e.g. Command Palette).
+	 *
+	 * @param {Object} [options] Run options.
+	 */
+	const runWorkflow = useCallback(
+		async ( {
+			initialInputOverride,
+			trigger,
+			skipAutoSave = false,
+		} = {} ) => {
+			setConsoleOpen( true );
+			setConsoleTab( 'run' );
+			setRunError( '' );
+
+			let targetRunUrl = latestRef.current.runUrl;
+
+			if (
+				! skipAutoSave &&
+				( latestRef.current.isDirty || ! targetRunUrl )
+			) {
+				const saved = await saveWorkflow();
+				if ( ! saved ) {
+					return;
+				}
+				targetRunUrl = saved.run_url || latestRef.current.runUrl;
+			}
+
+			if ( ! targetRunUrl || ! restNonce ) {
+				setRunError(
+					__( 'Save this workflow first before running it.', 'baton' )
+				);
+				return;
+			}
+
+			const validSteps = latestRef.current.steps.filter( ( s ) =>
+				Boolean( s?.ability )
+			);
+			if ( ! validSteps.length && ! trigger ) {
+				setRunError(
+					__(
+						'Select an ability for at least one step before running.',
+						'baton'
+					)
+				);
+				return;
+			}
+
+			setRunning( true );
+			setRunReport( null );
+
+			const body = {};
+			if ( initialInputOverride !== undefined ) {
+				body.initial_input = initialInputOverride;
+			}
+			if ( trigger ) {
+				body.trigger = trigger;
+			}
+
+			try {
+				const response = await window.fetch( targetRunUrl, {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'X-WP-Nonce': restNonce,
+					},
+					body: JSON.stringify( body ),
+					credentials: 'same-origin',
+				} );
+				const data = await response.json();
+
+				if ( ! response.ok ) {
+					setRunError(
+						data?.message ||
+							data?.data?.message ||
+							__( 'Workflow run failed.', 'baton' )
+					);
+					return;
+				}
+
+				setRunReport( data );
+				setRunVersion( ( v ) => v + 1 );
+			} catch {
+				setRunError(
+					__( 'Network error while running workflow.', 'baton' )
+				);
+			} finally {
+				setRunning( false );
+			}
+		},
+		[ saveWorkflow, restNonce ]
+	);
+
+	// Preserve Command Palette ?baton_run=palette auto-run contract.
 	useEffect( () => {
-		window.BatonEditorSave = saveWorkflow;
-		return () => {
-			delete window.BatonEditorSave;
+		if ( paletteAutoRunFiredRef.current ) {
+			return;
+		}
+		const url = new URL( window.location.href );
+		if ( url.searchParams.get( 'baton_run' ) !== 'palette' ) {
+			return;
+		}
+		paletteAutoRunFiredRef.current = true;
+		url.searchParams.delete( 'baton_run' );
+		if ( window.history?.replaceState ) {
+			window.history.replaceState( null, '', url.toString() );
+		}
+		runWorkflow( { trigger: 'palette', skipAutoSave: true } );
+	}, [ runWorkflow ] );
+
+	// Global Studio shortcuts: Cmd/Ctrl+S to save, Ctrl+` to toggle Console.
+	useEffect( () => {
+		const handleKeyDown = ( event ) => {
+			if ( matchesShortcut( event, 'mod+s' ) ) {
+				event.preventDefault();
+				saveWorkflow();
+				return;
+			}
+			if ( event.ctrlKey && '`' === event.key ) {
+				event.preventDefault();
+				setConsoleOpen( ( open ) => ! open );
+			}
 		};
+		window.addEventListener( 'keydown', handleKeyDown );
+		return () => window.removeEventListener( 'keydown', handleKeyDown );
 	}, [ saveWorkflow ] );
 
-	// Intercept the classic form POST so saving happens over AJAX with no
-	// page reload; the form POST remains the non-JS fallback.
-	useEffect( () => {
-		const form = document.getElementById( 'baton-form' );
-		if ( ! form ) {
-			return undefined;
-		}
-		const handleSubmit = ( event ) => {
-			event.preventDefault();
-			saveWorkflow();
-		};
-		form.addEventListener( 'submit', handleSubmit );
-		return () => form.removeEventListener( 'submit', handleSubmit );
-	}, [ saveWorkflow ] );
+	const handleUpdateStep = useCallback( ( index, patch ) => {
+		setSteps( ( prev ) =>
+			prev.map( ( s, i ) => ( i === index ? { ...s, ...patch } : s ) )
+		);
+	}, [] );
 
-	useEffect( () => {
-		if ( ! snackbar ) {
-			return undefined;
-		}
-		const timeout = window.setTimeout( () => setSnackbar( null ), 6000 );
-		return () => window.clearTimeout( timeout );
-	}, [ snackbar ] );
+	const handleRemoveStep = useCallback( ( index ) => {
+		setSelection( null );
+		setSteps( ( prev ) => {
+			if ( prev.length <= 1 ) {
+				return [ defaultStep() ];
+			}
+			return prev.filter( ( _, i ) => i !== index );
+		} );
+	}, [] );
+
+	const handleDuplicateStep = useCallback( ( index ) => {
+		canvasActionsRef.current?.duplicateStep( index );
+	}, [] );
+
+	const handleDisconnectEdge = useCallback( ( edgeId ) => {
+		canvasActionsRef.current?.disconnectEdge( edgeId );
+		setSelection( null );
+	}, [] );
+
+	const handleSelectStepFromConsole = useCallback(
+		( stepIdx ) => {
+			if ( 'node' === view ) {
+				canvasActionsRef.current?.selectStepIndex( stepIdx );
+			} else {
+				setSelection( { type: 'step', stepIndex: stepIdx } );
+				setInspectorOpen( true );
+				setInspectorTab( 'selection' );
+			}
+		},
+		[ view ]
+	);
+
+	const activeChannelBadges = useMemo(
+		() =>
+			registeredChannels.filter( ( ch ) => surfaces.includes( ch.slug ) ),
+		[ registeredChannels, surfaces ]
+	);
+
+	const headerFillProps = useMemo(
+		() => ( {
+			postId,
+			title,
+			isDirty,
+			saveWorkflow,
+		} ),
+		[ postId, title, isDirty, saveWorkflow ]
+	);
+
+	const consoleStatusLeft = (
+		<span className="baton-console__stats">
+			{ 'node' === view
+				? sprintf(
+						/* translators: 1: number of steps, 2: number of connections */
+						__( '%1$d steps · %2$d connections', 'baton' ),
+						steps.length,
+						canvasMeta.edgeCount
+				  )
+				: sprintf(
+						/* translators: %d: number of steps */
+						__( '%d steps', 'baton' ),
+						steps.length
+				  ) }
+			{ 'node' === view &&
+				canvasMeta.selectedCount > 0 &&
+				` · ${ sprintf(
+					/* translators: %d: selected node count */
+					__( '%d selected', 'baton' ),
+					canvasMeta.selectedCount
+				) }` }
+		</span>
+	);
+
+	const consoleStatusRight =
+		'node' === view ? (
+			<div className="baton-console__zoom-group">
+				<div
+					className="baton-freeform__zoom"
+					role="group"
+					aria-label={ __( 'Canvas zoom', 'baton' ) }
+				>
+					<button
+						type="button"
+						className="baton-freeform__zoom-btn"
+						aria-label={ __( 'Zoom out', 'baton' ) }
+						onClick={ () => canvasActionsRef.current?.zoomOut() }
+					>
+						−
+					</button>
+					<button
+						type="button"
+						className="baton-freeform__zoom-readout"
+						onClick={ () => canvasActionsRef.current?.zoomReset() }
+						title={ __( 'Reset zoom to 100%', 'baton' ) }
+					>
+						{ `${ canvasMeta.zoomPercent }%` }
+					</button>
+					<button
+						type="button"
+						className="baton-freeform__zoom-btn"
+						aria-label={ __( 'Zoom in', 'baton' ) }
+						onClick={ () => canvasActionsRef.current?.zoomIn() }
+					>
+						+
+					</button>
+				</div>
+				<Button
+					variant="secondary"
+					size="compact"
+					onClick={ () => canvasActionsRef.current?.fit() }
+				>
+					{ __( 'Fit', 'baton' ) }
+				</Button>
+			</div>
+		) : null;
 
 	return (
-		<div className="baton-editor baton-editor--shell">
-			<div className="baton-editor__toolbar baton-editor__toolbar--view">
-				{ SURFACE_CONTROLS.map( ( surface ) => (
-					<CheckboxControl
-						key={ surface.slug }
-						className={ surface.className }
-						label={ surface.label }
-						help={ getSurfaceHelp( surface, {
-							mcpAdapterActive,
-							mcpToolName,
-						} ) }
-						checked={ surfaces.includes( surface.slug ) }
-						onChange={ ( checked ) =>
-							toggleSurface( surface.slug, checked )
-						}
-					/>
-				) ) }
-				<ToggleGroupControl
-					label={ __( 'Editor view', 'baton' ) }
-					hideLabelFromVision
-					value={ view }
-					onChange={ ( next ) => {
-						setView( next );
-						writeStoredView( next );
-					} }
-					className="baton-editor__view-toggle"
-				>
-					<ToggleGroupControlOption
-						value="node"
-						label={ __( 'Node canvas', 'baton' ) }
-					/>
-					<ToggleGroupControlOption
-						value="stack"
-						label={ __( 'Stack', 'baton' ) }
-					/>
-				</ToggleGroupControl>
-			</div>
+		<SlotFillProvider>
+			<div className={ `baton-studio baton-studio--${ view }` }>
+				{ /* Sticky Top Studio Header — single Gutenberg-style bar */ }
+				<header className="baton-studio__header">
+					<div className="baton-studio__header-left">
+						{ listUrl && (
+							<Tooltip
+								text={ __( 'Back to workflows', 'baton' ) }
+							>
+								<a
+									href={ listUrl }
+									className="baton-studio__back"
+									aria-label={ __(
+										'Back to workflows',
+										'baton'
+									) }
+								>
+									{ BackIcon }
+								</a>
+							</Tooltip>
+						) }
 
-			{ 'node' === view ? (
-				<NodeView
-					abilities={ abilities }
-					steps={ steps }
-					savedLayout={ savedLayout }
-					initialInput={ initialInput }
-					saving={ saving }
-					runReport={ runReport }
-					onSave={ handleModalSave }
-					onUpdateStep={ ( index, step ) =>
-						setSteps( ( prev ) =>
-							prev.map( ( s, i ) =>
-								i === index ? { ...s, ...step } : s
-							)
-						)
-					}
-					onAddStep={ () =>
-						setSteps( ( prev ) => [ ...prev, defaultStep() ] )
-					}
-					onInsertStep={ ( index ) =>
-						setSteps( ( prev ) => [
-							...prev.slice( 0, index ),
-							defaultStep(),
-							...prev.slice( index ),
-						] )
-					}
-					onRemoveStep={ ( index ) =>
-						setSteps( ( prev ) => {
-							if ( prev.length <= 1 ) {
-								return [ defaultStep() ];
+						{ 'node' === view && (
+							<>
+								<Button
+									className="baton-studio__inserter-btn"
+									variant={
+										inserterOpen ? 'primary' : 'secondary'
+									}
+									icon={ PlusIcon }
+									label={
+										inserterOpen
+											? __(
+													'Close abilities inserter',
+													'baton'
+											  )
+											: __(
+													'Toggle abilities inserter',
+													'baton'
+											  )
+									}
+									showTooltip
+									isPressed={ inserterOpen }
+									onClick={ toggleInserter }
+								/>
+								<Button
+									className="baton-studio__icon-btn"
+									icon={ UndoIcon }
+									label={ __(
+										'Undo (⌘Z / Ctrl+Z)',
+										'baton'
+									) }
+									showTooltip
+									disabled={ ! canvasMeta.canUndo }
+									onClick={ () =>
+										canvasActionsRef.current?.undo()
+									}
+								/>
+								<Button
+									className="baton-studio__icon-btn"
+									icon={ RedoIcon }
+									label={ __(
+										'Redo (⇧⌘Z / Ctrl+Y)',
+										'baton'
+									) }
+									showTooltip
+									disabled={ ! canvasMeta.canRedo }
+									onClick={ () =>
+										canvasActionsRef.current?.redo()
+									}
+								/>
+							</>
+						) }
+
+						<span
+							className="baton-studio__divider"
+							aria-hidden="true"
+						/>
+
+						<input
+							ref={ titleInputRef }
+							type="text"
+							id="workflow_title"
+							className="baton-studio__title-input"
+							value={ title }
+							onChange={ ( event ) =>
+								setTitle( event.target.value )
 							}
-							return prev.filter( ( _, i ) => i !== index );
-						} )
-					}
-					onInitialInputChange={ setInitialInput }
+							placeholder={ __( 'Untitled workflow…', 'baton' ) }
+							aria-label={ __( 'Workflow title', 'baton' ) }
+						/>
+
+						{ activeChannelBadges.length > 0 && (
+							<div className="baton-studio__channel-pills">
+								{ activeChannelBadges.map( ( ch ) => (
+									<Tooltip
+										key={ ch.slug }
+										text={ sprintf(
+											/* translators: %s: channel name */
+											__(
+												'%s channel enabled — click to configure',
+												'baton'
+											),
+											ch.label
+										) }
+									>
+										<button
+											type="button"
+											className="baton-studio__channel-pill"
+											onClick={ () =>
+												openInspectorToWorkflow( true )
+											}
+										>
+											{ ch.badgeLabel || ch.label }
+										</button>
+									</Tooltip>
+								) ) }
+							</div>
+						) }
+					</div>
+
+					<div className="baton-studio__header-right">
+						<HeaderActionsSlot fillProps={ headerFillProps } />
+
+						{ isDirty && (
+							<Tooltip text={ __( 'Unsaved changes', 'baton' ) }>
+								<span
+									className="baton-studio__dirty-indicator"
+									aria-label={ __(
+										'Unsaved changes',
+										'baton'
+									) }
+								/>
+							</Tooltip>
+						) }
+
+						<Button
+							className="baton-studio__run-btn"
+							variant="secondary"
+							size="compact"
+							icon={ PlayIcon }
+							disabled={ running || saving }
+							onClick={ () => runWorkflow() }
+						>
+							{ running && __( 'Running…', 'baton' ) }
+							{ ! running &&
+								isDirty &&
+								__( 'Save & Run', 'baton' ) }
+							{ ! running && ! isDirty && __( 'Run', 'baton' ) }
+						</Button>
+
+						<Button
+							variant="primary"
+							size="compact"
+							isBusy={ saving }
+							disabled={ saving }
+							onClick={ () => saveWorkflow() }
+						>
+							{ saving
+								? __( 'Saving…', 'baton' )
+								: __( 'Save', 'baton' ) }
+						</Button>
+
+						<span
+							className="baton-studio__divider"
+							aria-hidden="true"
+						/>
+
+						<Button
+							className="baton-studio__icon-btn"
+							icon={ SidebarIcon }
+							label={
+								inspectorOpen
+									? __( 'Close Inspector', 'baton' )
+									: __( 'Open Inspector', 'baton' )
+							}
+							showTooltip
+							isPressed={ inspectorOpen }
+							onClick={ toggleInspector }
+						/>
+
+						<DropdownMenu
+							className="baton-studio__options-menu"
+							icon={ MoreVerticalIcon }
+							label={ __( 'View & canvas options', 'baton' ) }
+							toggleProps={ {
+								className: 'baton-studio__icon-btn',
+								showTooltip: true,
+							} }
+						>
+							{ ( { onClose } ) => (
+								<>
+									<MenuGroup label={ __( 'View', 'baton' ) }>
+										<MenuItemsChoice
+											choices={ [
+												{
+													value: 'node',
+													label: __(
+														'Node canvas',
+														'baton'
+													),
+												},
+												{
+													value: 'stack',
+													label: __(
+														'Stack view',
+														'baton'
+													),
+												},
+											] }
+											value={ view }
+											onSelect={ ( next ) => {
+												setView( next );
+												writeStorage(
+													VIEW_STORAGE_KEY,
+													next
+												);
+												onClose();
+											} }
+										/>
+									</MenuGroup>
+
+									{ 'node' === view && (
+										<>
+											<MenuGroup
+												label={ __(
+													'Pointer tool',
+													'baton'
+												) }
+											>
+												<MenuItemsChoice
+													choices={ [
+														{
+															value: 'pan',
+															label: __(
+																'Pan canvas',
+																'baton'
+															),
+															info: __(
+																'Hold Shift to select',
+																'baton'
+															),
+														},
+														{
+															value: 'select',
+															label: __(
+																'Marquee select',
+																'baton'
+															),
+															info: __(
+																'Hold Space to pan',
+																'baton'
+															),
+														},
+													] }
+													value={ toolMode }
+													onSelect={ ( next ) => {
+														setToolMode( next );
+														onClose();
+													} }
+												/>
+											</MenuGroup>
+
+											<MenuGroup
+												label={ __(
+													'Canvas',
+													'baton'
+												) }
+											>
+												<MenuItem
+													icon={
+														snapEnabled
+															? CheckIcon
+															: undefined
+													}
+													isSelected={ snapEnabled }
+													role="menuitemcheckbox"
+													info={ __(
+														'Hold Alt while dragging to place freely',
+														'baton'
+													) }
+													onClick={ () =>
+														setSnapEnabled(
+															( on ) => ! on
+														)
+													}
+												>
+													{ __(
+														'Snap to grid & guides',
+														'baton'
+													) }
+												</MenuItem>
+												<MenuItem
+													onClick={ () => {
+														canvasActionsRef.current?.autoArrange();
+														onClose();
+													} }
+												>
+													{ __(
+														'Auto-arrange nodes',
+														'baton'
+													) }
+												</MenuItem>
+												<MenuItem
+													onClick={ () => {
+														canvasActionsRef.current?.addBlankStep();
+														onClose();
+													} }
+												>
+													{ __(
+														'Add blank step',
+														'baton'
+													) }
+												</MenuItem>
+											</MenuGroup>
+										</>
+									) }
+								</>
+							) }
+						</DropdownMenu>
+					</div>
+				</header>
+
+				{ /* Main Workspace: Center Canvas/Stack + Right Contextual Inspector */ }
+				<div className="baton-studio__body">
+					<main className="baton-studio__center">
+						{ 'node' === view ? (
+							<NodeView
+								postId={ postId }
+								abilities={ abilities }
+								steps={ steps }
+								setSteps={ setSteps }
+								savedLayout={ layout }
+								initialInput={ initialInput }
+								runReport={ runReport }
+								inserterOpen={ inserterOpen }
+								toolMode={ toolMode }
+								snapEnabled={ snapEnabled }
+								onCloseInserter={ () => {
+									setInserterOpen( false );
+									writeStorage( INSERTER_STORAGE_KEY, false );
+								} }
+								onSelectionChange={ handleSelectionChange }
+								onRequestInspector={ handleRequestInspector }
+								onLayoutChange={ setLayout }
+								onMetaChange={ setCanvasMeta }
+								canvasActionsRef={ canvasActionsRef }
+							/>
+						) : (
+							<div className="baton-studio__stack-scroll">
+								<WorkflowEditor
+									abilities={ abilities }
+									steps={ steps }
+									setSteps={ setSteps }
+									initialInput={ initialInput }
+									saving={ saving }
+									onSave={ handleModalSave }
+									onInitialInputChange={ setInitialInput }
+								/>
+							</div>
+						) }
+					</main>
+
+					{ inspectorOpen && (
+						<Inspector
+							activeTab={ inspectorTab }
+							onTabChange={ setInspectorTab }
+							onClose={ () => {
+								setInspectorOpen( false );
+								writeStorage( INSPECTOR_STORAGE_KEY, false );
+							} }
+							selection={ selection }
+							postId={ postId }
+							excerpt={ excerpt }
+							onExcerptChange={ setExcerpt }
+							abilitySlug={ abilitySlug }
+							surfaces={ surfaces }
+							onToggleSurface={ toggleSurface }
+							abilitiesRestBase={ abilitiesRestBase }
+							mcpAdapterActive={ mcpAdapterActive }
+							mcpToolName={ mcpToolName }
+							mcpEndpointUrl={ mcpEndpointUrl }
+							deleteUrl={ deleteUrl }
+							channelsExpanded={ channelsExpanded }
+							onToggleChannels={ () =>
+								setChannelsExpanded( ( open ) => ! open )
+							}
+							steps={ steps }
+							abilities={ abilities }
+							initialInput={ initialInput }
+							runReport={ runReport }
+							onInitialInputChange={ setInitialInput }
+							onUpdateStep={ handleUpdateStep }
+							onDuplicateStep={ handleDuplicateStep }
+							onRemoveStep={ handleRemoveStep }
+							onDisconnectEdge={ handleDisconnectEdge }
+							onExpandInputModal={ () =>
+								setExpandInputOpen( true )
+							}
+							onExpandIoModal={ ( stepIndex, kind ) =>
+								setExpandIoPanel( { stepIndex, kind } )
+							}
+							onExpandFilterModal={ ( stepIndex ) =>
+								setExpandFilterIndex( stepIndex )
+							}
+						/>
+					) }
+				</div>
+
+				{ /* Bottom Dev Console Drawer */ }
+				<ConsoleDrawer
+					open={ consoleOpen }
+					onToggleOpen={ () => setConsoleOpen( ( o ) => ! o ) }
+					activeTab={ consoleTab }
+					onTabChange={ setConsoleTab }
+					postId={ postId }
+					isDirty={ isDirty }
+					initialInput={ initialInput }
+					viewerUrl={ viewerUrl }
+					restNonce={ restNonce }
+					running={ running }
+					runReport={ runReport }
+					runError={ runError }
+					runVersion={ runVersion }
+					onRun={ runWorkflow }
+					onClearRun={ () => {
+						setRunReport( null );
+						setRunError( '' );
+					} }
+					onSelectStepIndex={ handleSelectStepFromConsole }
+					statusLeft={ consoleStatusLeft }
+					statusRight={ consoleStatusRight }
 				/>
-			) : (
-				<WorkflowEditor
+
+				{ /* Optional Expand Modal Escape Hatches */ }
+				{ expandFilterIndex !== null && (
+					<DataFilterPanel
+						key={ `expand-filter-${ expandFilterIndex }` }
+						stepIndex={ expandFilterIndex }
+						steps={ steps }
+						abilities={ abilities }
+						onClose={ () => setExpandFilterIndex( null ) }
+						onChangeMappings={ ( stepIndex, mappings ) =>
+							handleUpdateStep( stepIndex, {
+								input_mappings: mappings,
+							} )
+						}
+						onSave={ handleModalSave }
+						saving={ saving }
+					/>
+				) }
+
+				<IoDetailPanel
+					panel={ expandIoPanel }
 					abilities={ abilities }
 					steps={ steps }
-					setSteps={ setSteps }
-					initialInput={ initialInput }
-					saving={ saving }
+					onClose={ () => setExpandIoPanel( null ) }
+					onInputChange={ ( stepIndex, input ) =>
+						handleUpdateStep( stepIndex, { input } )
+					}
 					onSave={ handleModalSave }
-					onInitialInputChange={ setInitialInput }
+					saving={ saving }
 				/>
-			) }
 
-			{ snackbar && (
-				<div className="baton-snackbar-zone">
-					<Snackbar
-						explicitDismiss={ 'error' === snackbar.kind }
-						onDismiss={ () => setSnackbar( null ) }
-						className={
-							'error' === snackbar.kind
-								? 'baton-snackbar--error'
-								: 'baton-snackbar--success'
-						}
-					>
-						{ snackbar.text }
-					</Snackbar>
-				</div>
-			) }
-		</div>
+				<InitialInputPanel
+					open={ expandInputOpen }
+					initialInput={ initialInput }
+					onClose={ () => setExpandInputOpen( false ) }
+					onChange={ setInitialInput }
+					onSave={ handleModalSave }
+					saving={ saving }
+				/>
+
+				{ snackbar && (
+					<div className="baton-snackbar-zone">
+						<Snackbar
+							explicitDismiss={ 'error' === snackbar.kind }
+							onDismiss={ () => setSnackbar( null ) }
+							className={
+								'error' === snackbar.kind
+									? 'baton-snackbar--error'
+									: 'baton-snackbar--success'
+							}
+						>
+							{ snackbar.text }
+						</Snackbar>
+					</div>
+				) }
+			</div>
+		</SlotFillProvider>
 	);
 }
