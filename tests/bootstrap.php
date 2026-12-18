@@ -9,6 +9,17 @@ declare( strict_types=1 );
 
 $baton_root = dirname( __DIR__ );
 
+/**
+ * Keep the test suite hermetic: never send real telemetry payloads from
+ * tests or CI. An empty BATON_TELEMETRY_ENDPOINT overrides the
+ * production ENDPOINT constant (an empty endpoint keeps telemetry fully
+ * inert); individual tests opt back in via the
+ * `baton_telemetry_endpoint` filter (see Test_Telemetry).
+ */
+if ( ! defined( 'BATON_TELEMETRY_ENDPOINT' ) ) {
+	define( 'BATON_TELEMETRY_ENDPOINT', '' );
+}
+
 $_tests_dir = getenv( 'WP_TESTS_DIR' );
 if ( ! $_tests_dir ) {
 	$_tests_dir = rtrim( sys_get_temp_dir(), '/\\' ) . '/wordpress-tests-lib';

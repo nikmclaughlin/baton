@@ -71,6 +71,7 @@ final class Baton_Plugin {
 		Baton_Rest_Controller::register();
 		add_action( 'plugins_loaded', array( 'Baton_Mcp_Integration', 'register' ), 20 );
 		Baton_External_Execution::register();
+		Baton_Telemetry::register();
 		add_action( 'cli_init', array( 'Baton_CLI', 'register' ) );
 	}
 
@@ -78,6 +79,8 @@ final class Baton_Plugin {
 	 * Plugin deactivation.
 	 */
 	public static function deactivate(): void {
+		Baton_Telemetry::on_deactivate();
+
 		flush_rewrite_rules();
 	}
 
@@ -99,6 +102,10 @@ final class Baton_Plugin {
 		if ( did_action( 'wp_abilities_api_init' ) ) {
 			Baton_Workflow_Abilities::register_all_workflows();
 		}
+
+		// Telemetry activation: weekly heartbeat cron + 'activated' milestone
+		// (no-ops while telemetry is disabled).
+		Baton_Telemetry::on_activate();
 	}
 
 	/**

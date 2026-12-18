@@ -38,6 +38,10 @@ final class Baton_Admin {
 		// Missing-table detection + one-click dbDelta migration (admin_init
 		// action, admin_notices render).
 		Baton_Migration_Notice::register();
+
+		// Telemetry consent card + persistent toggle, scoped to the Tools →
+		// Baton list screen (render hooks fired from render_list_page()).
+		Baton_Telemetry_Notice::register();
 	}
 
 	/**
@@ -95,6 +99,14 @@ final class Baton_Admin {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow deleted.', 'baton' ) . '</p></div>';
 		}
 
+		/**
+		 * Fires on the Tools → Baton list screen, before the workflow table.
+		 *
+		 * Telemetry renders the consent card here; site-wide admin_notices
+		 * is deliberately not used for Baton consent.
+		 */
+		do_action( 'baton_list_page_notices' );
+
 		echo '<form method="get" class="baton-list-form">';
 		echo '<input type="hidden" name="page" value="' . esc_attr( self::PAGE_SLUG ) . '" />';
 		echo '<div class="baton-list-toolbar">';
@@ -105,6 +117,14 @@ final class Baton_Admin {
 		echo '</div>';
 		$table->display();
 		echo '</form>';
+
+		/**
+		 * Fires on the Tools → Baton list screen, after the workflow table.
+		 *
+		 * Telemetry renders the persistent On/Off toggle here.
+		 */
+		do_action( 'baton_list_page_footer' );
+
 		echo '</div>';
 	}
 
@@ -169,24 +189,25 @@ final class Baton_Admin {
 		echo wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) );
 		echo '</script>';
 		$editor_config = array(
-			'editorMode'        => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
-			'restRoot'          => Baton_Rest_Controller::save_url(),
-			'runUrl'            => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
-			'viewerUrl'         => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
-			'abilitiesRestBase' => rest_url( 'wp-abilities/v1/abilities/' ),
-			'restNonce'         => wp_create_nonce( 'wp_rest' ),
-			'postId'            => (int) $post_id,
-			'isNew'             => (bool) ( $is_new || $post_id <= 0 ),
-			'postStatus'        => $post ? (string) $post->post_status : 'auto-draft',
-			'title'             => $post ? (string) $post->post_title : '',
-			'excerpt'           => $post ? (string) $post->post_excerpt : '',
-			'abilitySlug'       => $ability_key,
-			'listUrl'           => $list_url,
-			'deleteUrl'         => $delete_url,
-			'mcpAdapterActive'  => Baton_Mcp_Integration::is_adapter_active(),
-			'mcpToolPrefix'     => Baton_Mcp_Integration::TOOL_PREFIX,
-			'mcpEndpointUrl'    => Baton_Mcp_Integration::get_default_endpoint_url(),
-			'strings'           => array(
+			'editorMode'             => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
+			'restRoot'               => Baton_Rest_Controller::save_url(),
+			'runUrl'                 => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
+			'viewerUrl'              => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
+			'abilitiesRestBase'      => rest_url( 'wp-abilities/v1/abilities/' ),
+			'restNonce'              => wp_create_nonce( 'wp_rest' ),
+			'telemetryEditorModeUrl' => Baton_Rest_Controller::editor_mode_url(),
+			'postId'                 => (int) $post_id,
+			'isNew'                  => (bool) ( $is_new || $post_id <= 0 ),
+			'postStatus'             => $post ? (string) $post->post_status : 'auto-draft',
+			'title'                  => $post ? (string) $post->post_title : '',
+			'excerpt'                => $post ? (string) $post->post_excerpt : '',
+			'abilitySlug'            => $ability_key,
+			'listUrl'                => $list_url,
+			'deleteUrl'              => $delete_url,
+			'mcpAdapterActive'       => Baton_Mcp_Integration::is_adapter_active(),
+			'mcpToolPrefix'          => Baton_Mcp_Integration::TOOL_PREFIX,
+			'mcpEndpointUrl'         => Baton_Mcp_Integration::get_default_endpoint_url(),
+			'strings'                => array(
 				'saving'        => __( 'Saving…', 'baton' ),
 				'saved'         => __( 'Workflow saved.', 'baton' ),
 				'saveFailed'    => __( 'Save failed.', 'baton' ),
@@ -454,6 +475,14 @@ final class Baton_Admin {
 		if ( 'publish' === get_post_status( $post_id ) ) {
 			Baton_Workflow_Abilities::register_workflow_ability( $post_id );
 		}
+
+		// Telemetry: a null $external_surfaces means the caller left the
+		// stored surface map untouched, so hand telemetry the effective map.
+		Baton_Telemetry::on_workflow_saved(
+			$post_id,
+			$definition,
+			is_array( $external_surfaces ) ? $external_surfaces : Baton_Workflow_CPT::get_surfaces( $post_id )
+		);
 	}
 
 	/**

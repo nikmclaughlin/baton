@@ -147,6 +147,8 @@ final class Baton_External_Execution {
 	 */
 	public static function log_rest_run( int $post_id, $input, array $report ): void {
 		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_REST, __( 'External run', 'baton' ), $post_id, $input, $report );
+
+		Baton_Telemetry::on_workflow_run( 'rest', $report );
 	}
 
 	/**
@@ -164,6 +166,8 @@ final class Baton_External_Execution {
 	 */
 	public static function log_cli_run( int $post_id, $input, array $report ): void {
 		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_CLI, __( 'External run', 'baton' ), $post_id, $input, $report );
+
+		Baton_Telemetry::on_workflow_run( 'cli', $report );
 	}
 
 	/**
@@ -183,6 +187,8 @@ final class Baton_External_Execution {
 	 */
 	public static function log_mcp_run( int $post_id, $input, array $report ): void {
 		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_MCP, __( 'MCP run', 'baton' ), $post_id, $input, $report );
+
+		Baton_Telemetry::on_workflow_run( 'mcp', $report );
 	}
 
 	/**

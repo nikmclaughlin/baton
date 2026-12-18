@@ -81,6 +81,42 @@ function writeStorage( key, value ) {
 	}
 }
 
+/**
+ * Best-effort telemetry for a user-initiated Canvas/Stack view switch.
+ *
+ * POSTs the switched-to mode to Baton's editor-mode endpoint (nonce rides
+ * the same header the save/run calls use). Failures are swallowed: view
+ * switching must never depend on telemetry reaching the server. Initial
+ * loads resolve the view from storage/query params without calling this.
+ *
+ * @param {string} telemetryUrl Editor-mode telemetry endpoint URL ('' = skip).
+ * @param {string} nonce        REST nonce for the X-WP-Nonce header.
+ * @param {string} mode         View the user switched to ('node' | 'stack').
+ */
+function reportEditorModeSwitch( telemetryUrl, nonce, mode ) {
+	if ( ! telemetryUrl ) {
+		return;
+	}
+
+	try {
+		window
+			.fetch( telemetryUrl, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-WP-Nonce': nonce || '',
+				},
+				body: JSON.stringify( { mode } ),
+				credentials: 'same-origin',
+			} )
+			.catch( () => {
+				// Best-effort only; network failures are ignored.
+			} );
+	} catch {
+		// Telemetry must never break view switching.
+	}
+}
+
 function resolveInitialView( initialMode ) {
 	const params = new URLSearchParams( window.location.search );
 	const queryView = params.get( 'view' );
@@ -159,6 +195,10 @@ export default function EditorShell( {
 	const abilitiesRestBase = editorConfig.abilitiesRestBase || '';
 	const restRoot = editorConfig.restRoot || '';
 	const restNonce = editorConfig.restNonce || '';
+	const telemetryEditorModeUrl =
+		typeof editorConfig.telemetryEditorModeUrl === 'string'
+			? editorConfig.telemetryEditorModeUrl
+			: '';
 
 	const [ view, setView ] = useState( () =>
 		resolveInitialView( initialMode )
@@ -981,6 +1021,11 @@ export default function EditorShell( {
 												setView( next );
 												writeStorage(
 													VIEW_STORAGE_KEY,
+													next
+												);
+												reportEditorModeSwitch(
+													telemetryEditorModeUrl,
+													restNonce,
 													next
 												);
 												onClose();
