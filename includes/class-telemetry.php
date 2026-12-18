@@ -43,12 +43,14 @@ final class Baton_Telemetry {
 	public const DEFAULT_ENABLED = true;
 
 	/**
-	 * Telemetry ingest endpoint. Empty string until the Convex prod URL
-	 * exists — an empty endpoint keeps the whole class inert; it can be
-	 * supplied via the BATON_TELEMETRY_ENDPOINT constant or the
-	 * `baton_telemetry_endpoint` filter (tests use the filter).
+	 * Telemetry ingest endpoint: the production Convex HTTP action of the
+	 * baton-telemetry backend. An empty endpoint keeps the whole class
+	 * inert — the BATON_TELEMETRY_ENDPOINT constant or the
+	 * `baton_telemetry_endpoint` filter overrides it (the test bootstrap
+	 * forces '' so tests and CI never send real pings; Test_Telemetry
+	 * opts in per test via the filter).
 	 */
-	public const ENDPOINT = '';
+	public const ENDPOINT = 'https://determined-guineapig-379.convex.site/telemetry';
 
 	/**
 	 * Consent option: 'opted_in' | 'opted_out' | 'unset'.

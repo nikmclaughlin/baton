@@ -322,8 +322,9 @@ class Test_Telemetry extends WP_UnitTestCase {
 	}
 
 	/**
-	 * get_endpoint() resolves through the filter seam ('' by default since
-	 * the production constant is not deployed yet).
+	 * get_endpoint() resolves the constant then the filter seam ('' by
+	 * default here because the test bootstrap defines
+	 * BATON_TELEMETRY_ENDPOINT as '').
 	 */
 	public function test_get_endpoint_filter_roundtrip(): void {
 		$this->assertSame( '', Baton_Telemetry::get_endpoint() );
@@ -409,8 +410,8 @@ class Test_Telemetry extends WP_UnitTestCase {
 	}
 
 	/**
-	 * With no endpoint (the shipped default), everything is inert even
-	 * though consent is unset and DEFAULT_ENABLED is true.
+	 * With an empty endpoint (the test bootstrap default), everything is
+	 * inert even though consent is unset and DEFAULT_ENABLED is true.
 	 */
 	public function test_empty_endpoint_disables_telemetry(): void {
 		$this->capture_requests();
@@ -532,7 +533,7 @@ class Test_Telemetry extends WP_UnitTestCase {
 	}
 
 	/**
-	 * While telemetry is disabled (no endpoint), opting in stores consent
+	 * While telemetry is disabled (empty endpoint), opting in stores consent
 	 * but schedules no cron and records no milestone (inert means inert).
 	 */
 	public function test_set_consent_opted_in_is_inert_when_disabled(): void {

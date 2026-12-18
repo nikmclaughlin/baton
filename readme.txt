@@ -72,7 +72,7 @@ Reads are deliberately scoped to Baton's own memory (values written by `baton/sa
 
 Baton includes anonymous usage telemetry that reports how the plugin is used. It is never on without consent, and it never collects personal data — see below.
 
-Data is sent to Baton's own telemetry ingest service, a Convex-hosted HTTP endpoint (Convex, https://www.convex.dev). Endpoint: (set before release)
+Data is sent to Baton's own telemetry ingest service, a Convex-hosted HTTP endpoint (Convex, https://www.convex.dev). Endpoint: https://determined-guineapig-379.convex.site/telemetry
 
 * Sent fields (strict allow-list): schema version, a random anonymous site identifier, event name, environment class (local / staging / production / playground), Baton version, WordPress and PHP versions (major.minor only), count of registered abilities, ability namespace prefixes (the part before “/” in each ability name), whether a configured MCP adapter is active, workflow count, average steps per workflow, flags for loop steps, data filters, and nesting, the list of Baton Utility abilities used, counts of workflows exposed per external channel (REST, WP-CLI, MCP), counts of runs per channel (admin, palette, REST, WP-CLI, MCP), and the editor view last used (canvas or stack).
 * Never sent: site URLs, admin email addresses, workflow titles, workflow definitions, step inputs or outputs, or error messages.
