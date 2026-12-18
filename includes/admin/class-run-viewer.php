@@ -289,8 +289,8 @@ final class Baton_Run_Viewer {
 		$count   = count( $rows );
 		$display = $run_id ? $run_id : __( 'unknown run', 'baton' );
 
-		echo '<div class="baton-run">';
-		echo '<div class="baton-run__header">';
+		echo '<details class="baton-run">';
+		echo '<summary class="baton-run__header">';
 		echo '<span class="baton-run__id"><code>' . esc_html( $display ) . '</code></span>';
 		echo '<span class="baton-run__meta">';
 		/* translators: %d: number of stored rows for this run. */
@@ -300,9 +300,9 @@ final class Baton_Run_Viewer {
 		}
 		echo '</span>';
 		if ( $run_id ) {
-			echo '<a class="baton-run__delete" href="' . esc_url( self::delete_run_link( $workflow_id, $run_id ) ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
+			echo '<a class="baton-run__delete" href="' . esc_url( self::delete_run_link( $workflow_id, $run_id ) ) . '" onclick="event.stopPropagation(); return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
 		}
-		echo '</div>';
+		echo '</summary>';
 		echo '<ul class="baton-run__timeline">';
 		foreach ( $rows as $row ) {
 			if ( is_array( $row ) ) {
@@ -310,7 +310,7 @@ final class Baton_Run_Viewer {
 			}
 		}
 		echo '</ul>';
-		echo '</div>';
+		echo '</details>';
 	}
 
 	/**

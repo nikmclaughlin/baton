@@ -40,6 +40,26 @@ namespace WP\MCP\Core {
 	 */
 	if ( ! defined( 'WP_MCP_VERSION' ) && ! class_exists( 'WP\MCP\Core\McpAdapter', false ) ) {
 		final class McpAdapter {
+
+			/**
+			 * Singleton instance.
+			 *
+			 * @return self
+			 */
+			public static function instance(): self {
+				return new self();
+			}
+
+			/**
+			 * Retrieve a registered MCP server by ID.
+			 *
+			 * @param string $server_id Server ID.
+			 * @return object|null
+			 */
+			public function get_server( string $server_id ): ?object {
+				unset( $server_id );
+				return null;
+			}
 		}
 	}
 }

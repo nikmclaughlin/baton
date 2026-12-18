@@ -1,0 +1,596 @@
+/**
+ * Bottom Dev Console / Terminal drawer for the Baton Edit Workflow Studio.
+ *
+ * Collapsed by default to a slim status strip (toggled via click or Ctrl+`).
+ * Expands upward with a @ui-sdk/core bindDrag resize handle and a tab bar:
+ * - Built-in "Run" tab (Free): optional test-input JSON override + live
+ *   step-by-step trace synced with canvas run badges.
+ * - Registered tabs from extensions.js (e.g. modular "Saved Values & Logs"
+ *   tab), keeping persistence/o11y decoupled for future Free/Pro splits.
+ */
+
+import { useCallback, useEffect, useRef, useState } from '@wordpress/element';
+import { Button, Notice, Spinner } from '@wordpress/components';
+import { __, sprintf } from '@wordpress/i18n';
+import { bindDrag } from '@ui-sdk/core';
+import { useConsoleTabs } from './extensions';
+import { stringifyJson } from './utils';
+
+const MIN_DRAWER_HEIGHT = 180;
+const MAX_DRAWER_HEIGHT = 520;
+const DEFAULT_DRAWER_HEIGHT = 270;
+
+function RunConsoleTab( {
+	postId,
+	isDirty,
+	initialInput,
+	running,
+	runReport,
+	runError,
+	onRun,
+	onClearRun,
+	onSelectStepIndex,
+} ) {
+	const [ overrideText, setOverrideText ] = useState( () =>
+		stringifyJson( initialInput || {} )
+	);
+	const [ overrideDirty, setOverrideDirty ] = useState( false );
+	const [ jsonError, setJsonError ] = useState( '' );
+	const [ copiedOutput, setCopiedOutput ] = useState( false );
+	const copyTimerRef = useRef( null );
+
+	useEffect( () => {
+		return () => {
+			if ( copyTimerRef.current ) {
+				window.clearTimeout( copyTimerRef.current );
+			}
+		};
+	}, [] );
+
+	const handleCopyOutput = () => {
+		const payload = runReport
+			? stringifyJson( runReport )
+			: stringifyJson( { error: runError } );
+		if ( ! payload ) {
+			return;
+		}
+		const markCopied = () => {
+			setCopiedOutput( true );
+			if ( copyTimerRef.current ) {
+				window.clearTimeout( copyTimerRef.current );
+			}
+			copyTimerRef.current = window.setTimeout(
+				() => setCopiedOutput( false ),
+				1800
+			);
+		};
+		if ( navigator.clipboard?.writeText ) {
+			navigator.clipboard.writeText( payload ).then( markCopied );
+			return;
+		}
+		const area = document.createElement( 'textarea' );
+		area.value = payload;
+		area.setAttribute( 'readonly', '' );
+		area.style.position = 'fixed';
+		area.style.opacity = '0';
+		document.body.appendChild( area );
+		area.select();
+		try {
+			document.execCommand( 'copy' );
+			markCopied();
+		} finally {
+			document.body.removeChild( area );
+		}
+	};
+
+	// Keep the test input synced to workflow initialInput until the user types
+	// an explicit per-run override.
+	useEffect( () => {
+		if ( ! overrideDirty ) {
+			setOverrideText( stringifyJson( initialInput || {} ) );
+			setJsonError( '' );
+		}
+	}, [ initialInput, overrideDirty ] );
+
+	const handleRunClick = () => {
+		if ( ! overrideText.trim() ) {
+			setJsonError( '' );
+			onRun( { initialInputOverride: {} } );
+			return;
+		}
+		try {
+			const parsed = JSON.parse( overrideText );
+			setJsonError( '' );
+			onRun( { initialInputOverride: parsed } );
+		} catch {
+			setJsonError(
+				__( 'Test input must be valid JSON before running.', 'baton' )
+			);
+		}
+	};
+
+	const handleResetOverride = () => {
+		setOverrideDirty( false );
+		setOverrideText( stringifyJson( initialInput || {} ) );
+		setJsonError( '' );
+	};
+
+	const reportSteps = Array.isArray( runReport?.steps )
+		? runReport.steps
+		: [];
+
+	return (
+		<div className="baton-console__run-split">
+			<div className="baton-console__run-input">
+				<div className="baton-console__pane-head">
+					<span className="baton-console__pane-title">
+						{ __( 'Test Input Override (JSON)', 'baton' ) }
+					</span>
+					{ overrideDirty && (
+						<button
+							type="button"
+							className="baton-console__link-btn"
+							onClick={ handleResetOverride }
+						>
+							{ __( 'Reset to workflow input', 'baton' ) }
+						</button>
+					) }
+				</div>
+				<textarea
+					className="baton-console__textarea"
+					rows={ 5 }
+					value={ overrideText }
+					aria-label={ __( 'Test input JSON override', 'baton' ) }
+					onChange={ ( event ) => {
+						setOverrideText( event.target.value );
+						setOverrideDirty( true );
+						setJsonError( '' );
+					} }
+				/>
+				{ jsonError && (
+					<p className="baton-console__inline-err">{ jsonError }</p>
+				) }
+				<div className="baton-console__run-actions">
+					<Button
+						variant="primary"
+						size="compact"
+						disabled={ running }
+						onClick={ handleRunClick }
+					>
+						{ running && __( 'Running…', 'baton' ) }
+						{ ! running &&
+							( isDirty || ! postId ) &&
+							__( 'Save & Run', 'baton' ) }
+						{ ! running &&
+							! isDirty &&
+							postId > 0 &&
+							__( 'Run Workflow', 'baton' ) }
+					</Button>
+					<span className="baton-console__run-hint">
+						{ __(
+							'Overrides initial_input for this test run only.',
+							'baton'
+						) }
+					</span>
+				</div>
+			</div>
+
+			<div className="baton-console__run-output">
+				<div className="baton-console__pane-head">
+					<span className="baton-console__pane-title">
+						{ __( 'Execution Output', 'baton' ) }
+					</span>
+					{ ( runReport || runError ) && (
+						<div className="baton-console__pane-actions">
+							<button
+								type="button"
+								className="baton-console__link-btn"
+								onClick={ handleCopyOutput }
+							>
+								{ copiedOutput
+									? __( 'Copied', 'baton' )
+									: __( 'Copy output', 'baton' ) }
+							</button>
+							<button
+								type="button"
+								className="baton-console__link-btn"
+								onClick={ onClearRun }
+							>
+								{ __( 'Clear', 'baton' ) }
+							</button>
+						</div>
+					) }
+				</div>
+
+				{ running && (
+					<div className="baton-console__loading">
+						<Spinner />
+						<span>{ __( 'Running workflow…', 'baton' ) }</span>
+					</div>
+				) }
+
+				{ ! running && runError && (
+					<Notice status="error" isDismissible={ false }>
+						{ runError }
+					</Notice>
+				) }
+
+				{ ! running && ! runError && ! runReport && (
+					<p className="baton-console__placeholder">
+						{ __(
+							'Run the workflow to inspect step-by-step inputs, outputs, warnings, and canvas status badges.',
+							'baton'
+						) }
+					</p>
+				) }
+
+				{ ! running && runReport && (
+					<div className="baton-console__trace">
+						<div
+							className={ `baton-console__summary ${
+								runReport.success ? 'is-ok' : 'is-fail'
+							}` }
+						>
+							<strong>
+								{ runReport.success
+									? __(
+											'Workflow completed successfully.',
+											'baton'
+									  )
+									: __( 'Workflow failed.', 'baton' ) }
+							</strong>
+							{ runReport.run_id && (
+								<code className="baton-console__run-id">
+									{ runReport.run_id }
+								</code>
+							) }
+							{ runReport.error && (
+								<span className="baton-console__summary-err">
+									{ runReport.error }
+								</span>
+							) }
+						</div>
+
+						{ reportSteps.map( ( step, idx ) => {
+							const stepIdx = Number( step?.index ?? idx );
+							const warnings = Array.isArray( step?.warnings )
+								? step.warnings
+								: [];
+							return (
+								<details
+									key={ `trace-${ idx }` }
+									className={ `baton-console__step ${
+										step?.success ? 'is-ok' : 'is-fail'
+									}` }
+									open={ ! step?.success }
+								>
+									<summary className="baton-console__step-summary">
+										<span className="baton-console__step-dot">
+											{ step?.success ? '✓' : '✗' }
+										</span>
+										<strong>
+											{ sprintf(
+												/* translators: %d: 1-based step number */
+												__( 'Step %d', 'baton' ),
+												stepIdx + 1
+											) }
+										</strong>
+										<code>{ step?.ability || '' }</code>
+										{ step?.loop?.field && (
+											<span className="baton-console__loop-pill">
+												{ sprintf(
+													/* translators: 1: iteration count, 2: loop field */
+													__(
+														'Loop %1$d× (%2$s)',
+														'baton'
+													),
+													Number(
+														step.loop.iterations ??
+															0
+													),
+													step.loop.field
+												) }
+											</span>
+										) }
+										{ warnings.length > 0 && (
+											<span className="baton-console__warn-pill">
+												{ sprintf(
+													/* translators: %d: warning count */
+													__(
+														'%d warning(s)',
+														'baton'
+													),
+													warnings.length
+												) }
+											</span>
+										) }
+										<button
+											type="button"
+											className="baton-console__inspect-btn"
+											onClick={ ( event ) => {
+												event.preventDefault();
+												event.stopPropagation();
+												onSelectStepIndex( stepIdx );
+											} }
+										>
+											{ __( 'Inspect', 'baton' ) }
+										</button>
+									</summary>
+									<div className="baton-console__step-body">
+										{ step?.error && (
+											<p className="baton-console__inline-err">
+												{ step.error }
+											</p>
+										) }
+										{ warnings.map( ( msg, wIdx ) => (
+											<p
+												key={ `warn-${ wIdx }` }
+												className="baton-console__inline-warn"
+											>
+												{ msg }
+											</p>
+										) ) }
+										{ step?.input !== undefined && (
+											<>
+												<div className="baton-console__io-label">
+													{ __(
+														'Resolved input',
+														'baton'
+													) }
+												</div>
+												<pre className="baton-console__pre">
+													{ stringifyJson(
+														step.input
+													) }
+												</pre>
+											</>
+										) }
+										{ step?.output !== undefined && (
+											<>
+												<div className="baton-console__io-label">
+													{ __( 'Output', 'baton' ) }
+												</div>
+												<pre className="baton-console__pre">
+													{ stringifyJson(
+														step.output
+													) }
+												</pre>
+											</>
+										) }
+									</div>
+								</details>
+							);
+						} ) }
+					</div>
+				) }
+			</div>
+		</div>
+	);
+}
+
+export default function ConsoleDrawer( {
+	open,
+	onToggleOpen,
+	activeTab,
+	onTabChange,
+	postId,
+	isDirty,
+	initialInput,
+	viewerUrl,
+	restNonce,
+	running,
+	runReport,
+	runError,
+	runVersion,
+	onRun,
+	onClearRun,
+	onSelectStepIndex,
+	statusLeft,
+	statusRight,
+} ) {
+	const registeredTabs = useConsoleTabs();
+	const [ height, setHeight ] = useState( DEFAULT_DRAWER_HEIGHT );
+	const resizeCleanupRef = useRef( null );
+
+	useEffect( () => {
+		return () => {
+			resizeCleanupRef.current?.();
+		};
+	}, [] );
+
+	const handleResizePointerDown = useCallback(
+		( event ) => {
+			if ( event.button !== 0 ) {
+				return;
+			}
+			const startY = event.clientY;
+			const startHeight = height;
+			resizeCleanupRef.current?.();
+			resizeCleanupRef.current = bindDrag(
+				event.currentTarget,
+				event.nativeEvent,
+				{
+					threshold: 1,
+					onMove: ( { y } ) => {
+						const next = Math.min(
+							MAX_DRAWER_HEIGHT,
+							Math.max(
+								MIN_DRAWER_HEIGHT,
+								startHeight + ( startY - y )
+							)
+						);
+						setHeight( next );
+					},
+					onEnd: () => {
+						resizeCleanupRef.current = null;
+					},
+				}
+			);
+		},
+		[ height ]
+	);
+
+	const allTabs = [
+		{
+			id: 'run',
+			label: __( 'Run', 'baton' ),
+		},
+		...registeredTabs,
+	];
+
+	const resolvedTab = allTabs.some( ( tab ) => tab.id === activeTab )
+		? activeTab
+		: 'run';
+	const activeRegistered = registeredTabs.find(
+		( tab ) => tab.id === resolvedTab
+	);
+
+	let statusBadge = null;
+	if ( running ) {
+		statusBadge = (
+			<span className="baton-console__status-pill is-running">
+				{ __( 'Running…', 'baton' ) }
+			</span>
+		);
+	} else if ( runError ) {
+		statusBadge = (
+			<span className="baton-console__status-pill is-fail">
+				{ __( 'Run error', 'baton' ) }
+			</span>
+		);
+	} else if ( runReport ) {
+		statusBadge = (
+			<span
+				className={ `baton-console__status-pill ${
+					runReport.success ? 'is-ok' : 'is-fail'
+				}` }
+			>
+				{ runReport.success
+					? __( 'Last run passed', 'baton' )
+					: __( 'Last run failed', 'baton' ) }
+			</span>
+		);
+	}
+
+	const ActiveTabComponent =
+		activeRegistered && typeof activeRegistered.render === 'function'
+			? activeRegistered.render
+			: null;
+
+	const handleBarClick = ( event ) => {
+		if ( event.target.closest( 'button, a, input, select, textarea' ) ) {
+			return;
+		}
+		onToggleOpen();
+	};
+
+	return (
+		<section
+			id="aw-run-panel"
+			className={ `baton-console${ open ? ' is-open' : '' }` }
+			aria-label={ __( 'Workflow console', 'baton' ) }
+		>
+			{ open && (
+				<div
+					className="baton-console__resize-handle"
+					role="separator"
+					aria-orientation="horizontal"
+					aria-label={ __( 'Resize console drawer', 'baton' ) }
+					onPointerDown={ handleResizePointerDown }
+				/>
+			) }
+
+			{ /* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- Keyboard toggle is provided by the nested Console button and Ctrl+` shortcut */ }
+			<div className="baton-console__bar" onClick={ handleBarClick }>
+				<div className="baton-console__bar-left">
+					<button
+						type="button"
+						className="baton-console__toggle"
+						aria-expanded={ open }
+						onClick={ onToggleOpen }
+						title={ __( 'Toggle console (Ctrl+`)', 'baton' ) }
+					>
+						<span aria-hidden="true">{ open ? '▾' : '▸' }</span>
+						<span>{ __( 'Console', 'baton' ) }</span>
+					</button>
+
+					{ open ? (
+						<div
+							className="baton-console__tabs"
+							role="tablist"
+							aria-label={ __( 'Console tabs', 'baton' ) }
+						>
+							{ allTabs.map( ( tab ) => (
+								<button
+									key={ tab.id }
+									type="button"
+									role="tab"
+									aria-selected={ resolvedTab === tab.id }
+									className={ `baton-console__tab${
+										resolvedTab === tab.id
+											? ' is-active'
+											: ''
+									}` }
+									onClick={ () => onTabChange( tab.id ) }
+								>
+									{ tab.label }
+								</button>
+							) ) }
+						</div>
+					) : (
+						<>
+							{ statusBadge }
+							{ statusLeft }
+						</>
+					) }
+				</div>
+
+				<div className="baton-console__bar-right">
+					{ statusRight }
+					{ open && (
+						<button
+							type="button"
+							className="baton-console__close"
+							aria-label={ __( 'Collapse console', 'baton' ) }
+							onClick={ onToggleOpen }
+						>
+							×
+						</button>
+					) }
+				</div>
+			</div>
+
+			{ open && (
+				<div
+					className="baton-console__body"
+					style={ { height: `${ height }px` } }
+				>
+					{ 'run' === resolvedTab && (
+						<RunConsoleTab
+							postId={ postId }
+							isDirty={ isDirty }
+							initialInput={ initialInput }
+							running={ running }
+							runReport={ runReport }
+							runError={ runError }
+							onRun={ onRun }
+							onClearRun={ onClearRun }
+							onSelectStepIndex={ onSelectStepIndex }
+						/>
+					) }
+
+					{ ActiveTabComponent && (
+						<ActiveTabComponent
+							key={ activeRegistered.id }
+							postId={ postId }
+							viewerUrl={ viewerUrl }
+							restNonce={ restNonce }
+							runVersion={ runVersion }
+							runReport={ runReport }
+						/>
+					) }
+				</div>
+			) }
+		</section>
+	);
+}

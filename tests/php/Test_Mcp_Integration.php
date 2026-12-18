@@ -242,9 +242,11 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'properties', $passed['inputSchema'] );
 		$this->assertInstanceOf( 'stdClass', $passed['inputSchema']['properties'] );
 
-		// Title rides the workflow title; annotations are the non-mutating hints.
+		// Title rides the workflow title; annotations fail safe (potentially destructive).
 		$this->assertSame( 'Exposed workflow', $passed['title'] );
 		$this->assertFalse( $passed['annotations']['readOnlyHint'] );
+		$this->assertTrue( $passed['annotations']['destructiveHint'] );
+		$this->assertFalse( $passed['annotations']['idempotentHint'] );
 
 		// The tool is invocable through the adapter's component API and its
 		// permission callback is the workflow ability's manage_options gate.
@@ -472,6 +474,29 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertTrue( Baton_Workflow_CPT::has_surface( $post_id, 'mcp' ) );
 
 		wp_delete_post( $post_id, true );
+	}
+
+	/**
+	 * Endpoint detection returns the default REST route when the adapter is
+	 * active, honors the baton_mcp_endpoint_url filter, and returns empty when
+	 * inactive.
+	 */
+	public function test_get_default_endpoint_url_respects_active_gate_and_filter(): void {
+		$this->ensure_adapter_stub();
+
+		$active_url = Baton_Mcp_Integration::get_default_endpoint_url();
+		$this->assertStringContainsString( 'mcp/' . Baton_Mcp_Integration::ADAPTER_SERVER_ID, $active_url );
+
+		$override = static function (): string {
+			return 'https://example.test/custom-mcp';
+		};
+		add_filter( 'baton_mcp_endpoint_url', $override );
+		$this->assertSame( 'https://example.test/custom-mcp', Baton_Mcp_Integration::get_default_endpoint_url() );
+		remove_filter( 'baton_mcp_endpoint_url', $override );
+
+		add_filter( 'baton_mcp_adapter_active', '__return_false' );
+		$this->assertSame( '', Baton_Mcp_Integration::get_default_endpoint_url() );
+		remove_filter( 'baton_mcp_adapter_active', '__return_false' );
 	}
 
 	// ──────────────────────────────────────────────────────────────

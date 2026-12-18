@@ -161,7 +161,7 @@
 }
 
 .baton-run {
-	margin: 16px 0;
+	margin: 8px 0;
 	border: 1px solid #c3c4c7;
 	border-radius: 4px;
 	background: #fff;
@@ -170,11 +170,38 @@
 .baton-run__header {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	gap: 10px;
 	padding: 8px 12px;
 	background: #f6f7f7;
-	border-bottom: 1px solid #dcdcde;
+	border-bottom: 0;
 	flex-wrap: wrap;
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+}
+
+.baton-run__header::-webkit-details-marker {
+	display: none;
+}
+
+.baton-run__header::before {
+	content: "▸";
+	font-size: 11px;
+	line-height: 1;
+	color: #50575e;
+	transition: transform 0.12s ease;
+}
+
+.baton-run__header:hover {
+	background: #f0f0f1;
+}
+
+.baton-run[open] > .baton-run__header {
+	border-bottom: 1px solid #dcdcde;
+}
+
+.baton-run[open] > .baton-run__header::before {
+	transform: rotate(90deg);
 }
 
 .baton-run__header .baton-run__id code {

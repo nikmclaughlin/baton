@@ -172,9 +172,11 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		Baton_Run_Viewer::render( $this->workflow_id );
 		$html = (string) ob_get_clean();
 
+		$this->assertStringContainsString( '<details class="baton-run">', $html );
+		$this->assertStringContainsString( '<summary class="baton-run__header">', $html );
 		$this->assertStringContainsString( 'baton-run__value-inline', $html );
 		$this->assertStringContainsString( 'world', $html );
-		$this->assertStringNotContainsString( '<details', $html );
+		$this->assertStringNotContainsString( '<details class="baton-run__value">', $html );
 	}
 
 	/**

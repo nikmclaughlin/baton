@@ -25,6 +25,20 @@ The editor is a fiddly time-sink; do it once there are functional backend pieces
 - **W1 code snippet nodes** — engine-side, anytime, gated on security review.
 - **DAG** — deferred until designed as its own doc; linear chain = degenerate DAG, so boundary work survives a future engine.
 
+## Product thesis: absorbing data-shaping complexity
+
+Connecting two abilities in a simple demo shows Baton's promise quickly, but **getting the data shape exactly right between real-world abilities is where the rubber meets the road for usability and adoption.**
+
+As soon as a workflow hits real-world friction—nested required inputs (`where.type`), array-vs-scalar mismatches, combining static copy with dynamic fields (`"Customer {{user.id}} ordered #{{order.number}}"`), or pulling values from multiple upstream steps—forcing users to hand-edit raw JSON or fight schema errors breaks the no-code promise.
+
+**Baton's product job is to eat that integration complexity on behalf of its users.** Execution channels (Admin, Command Palette, REST, WP-CLI, MCP) make workflows *runnable*; effortless data wiring and shaping is what makes people actually *use* Baton instead of writing glue PHP.
+
+Key product investments this points to:
+
+1. **Schema-driven input forms & wire-aware validation** (#23) — render native WordPress controls from `input_schema` (enums, nested objects, required indicators, pre-run missing-field warnings) while keeping Raw JSON as a power-user escape hatch.
+2. **String templating & multi-step composition** — allow mixing static text with dynamic tokens from one or more upstream steps inside a single field (e.g. building log messages, email bodies, or prompts without an intermediate formatting step), rather than only 1-to-1 field swaps from the immediately preceding step.
+3. **Lightweight no-code transforms** — common glue operations (join array, fallback/default value, count, simple formatting) handled inline or via clean built-in utilities before a user ever needs a code snippet node (W1).
+
 ## Locked principles
 
 - Workflow definition is the single source of truth; the canvas is a view, not a format.

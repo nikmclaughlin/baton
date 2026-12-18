@@ -1005,6 +1005,45 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertSame( 2, $resolved['input']['factor'] );
 	}
 
+	public function test_resolve_step_input_mappings_override_static_placeholders(): void {
+		$mappings = array(
+			array(
+				'source' => 'previous',
+				'path'   => 'items.*.title.rendered',
+				'target' => 'message',
+			),
+		);
+		$previous = array(
+			'items' => array(
+				array( 'title' => array( 'rendered' => 'Hello world!' ) ),
+				array( 'title' => array( 'rendered' => 'Second post' ) ),
+			),
+		);
+
+		// Simulate editor auto-populated example_input placeholders alongside unmapped static fields.
+		$resolved = Baton_Workflow_Runner::resolve_step_input(
+			array(
+				'message' => '',
+				'context' => null,
+			),
+			false,
+			$previous,
+			array(),
+			$mappings,
+			array(
+				'type'       => 'object',
+				'properties' => array(
+					'message' => array( 'type' => 'string' ),
+					'context' => array( 'type' => array( 'string', 'null' ) ),
+				),
+			)
+		);
+
+		$this->assertSame( array( 'Hello world!', 'Second post' ), $resolved['input']['message'] );
+		$this->assertArrayHasKey( 'context', $resolved['input'] );
+		$this->assertNull( $resolved['input']['context'] );
+	}
+
 	public function test_resolve_step_input_static_only_no_mappings(): void {
 		$resolved = Baton_Workflow_Runner::resolve_step_input(
 			array( 'number' => 5, 'factor' => 3 ),
