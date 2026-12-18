@@ -194,6 +194,26 @@ Create `tests/php/Test_Telemetry.php` using WordPress's `pre_http_request` filte
 
 ---
 
+## 3a. Implementation Decisions (resolved before build-out — these override §2 where they differ)
+
+- **Branch:** `telemetry` was rebased onto `main` at `d20f17e` (canvas-overhaul already merged), so the editor-mode wiring targets the new Studio `src/editor/Shell.js`.
+- **Endpoint not yet deployed:** `ENDPOINT = ''` until the Convex prod URL exists. Per §2 the empty endpoint makes `is_enabled()` return false, so the plugin stays fully inert until the URL is filled in, or until `BATON_TELEMETRY_ENDPOINT` / the `baton_telemetry_endpoint` filter supplies one (tests use the filter).
+- **Default-enabled test seam:** `get_default_enabled()` returns `(bool) apply_filters( 'baton_telemetry_default_enabled', self::DEFAULT_ENABLED )`; `is_enabled()` uses that for `'unset'`.
+- **Inert means inert:** while `! is_enabled()`, no outbound requests, no site-ID generation, and no counter, milestone, or transient writes.
+- **Editor-mode vocabulary:** the code uses `'node' | 'stack'` (`baton_editor_mode`, `localStorage`, `?view=`). Telemetry reports `'canvas' | 'stack'`. The REST route accepts `node | canvas | stack` and normalizes `node` → `canvas`. Store the last-known mode in `OPTION_COUNTERS['editor_mode']`, defaulting to `'canvas'`.
+- **Error codes:** runner reports carry only translated messages, never codes, so `event_meta` sends `status` (`success | error`), `channel`, and `step_count` (`count( $report['steps'] )`), and **never** `error` text or `error_code`.
+- **Run channel counting:** `runs_by_channel` keys are exactly `admin, palette, rest, cli, mcp`. `Baton_Rest_Controller::handle_run()` calls `on_workflow_run( 'palette' === $trigger ? 'palette' : 'admin', $report )`. `Baton_External_Execution::log_rest_run/log_cli_run/log_mcp_run` call `on_workflow_run( 'rest'|'cli'|'mcp', $report )`. `log_palette_run()` does **not** call telemetry, to avoid double counting.
+- **Workflow shape signals** (computed across published + draft `baton_workflow` posts from `Baton_Workflow_CPT::get_definition()`):
+  - `uses_loops`: any step has a non-empty `loop.field`.
+  - `uses_filters`: any step has non-empty `input_mappings`.
+  - `uses_nesting`: any step ability starts with `baton/workflow-`.
+  - `uses_utilities`: sorted, unique list of step abilities in `baton/save-output | baton/save-state | baton/load-output | baton/log`.
+  - `exposed_by_channel`: counts of published workflows per surface from `_baton_external_surfaces`.
+- **Version fields:** `baton_version` = `BATON_VERSION`; `wp_version` = major.minor of `get_bloginfo( 'version' )`; `php_version` = `PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION`.
+- **Transport seam:** `queue( array $payload )` keeps one payload per request (a milestone beats a heartbeat). The public `flush()` (hooked on `shutdown`) sends via `wp_remote_post` exactly as in §2, then clears the queue. Tests call `flush()` directly and capture with `pre_http_request`. Add a public static `reset_for_tests()` that clears the in-memory queue.
+- **Notice scope:** render only on the Tools → Baton **list** screen (`tools.php?page=baton` without `action=edit`). The Studio edit screen is a full-viewport workspace, so no notices there. The persistent On/Off toggle also lives on the list screen. Action GET param: `baton_telemetry_action=opt_in|opt_out`, nonce action `baton_telemetry_consent`.
+- **Consent setter:** `Baton_Telemetry::set_consent( string $consent )` validates against the 3 states, updates the option, and runs the schedule/unschedule + `opted_in` milestone side effects from §2.
+
 ## 4. Quick Decisions Before Starting Tomorrow Morning
 
 1. **Branch order:** If `canvas-overhaul` merges to `main` first, rebase `telemetry` onto `main` before wiring the React editor-mode toggle (since `canvas-overhaul` refactors `src/editor/`).
