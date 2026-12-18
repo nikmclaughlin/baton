@@ -100,6 +100,26 @@ final class Baton_Rest_Controller {
 				),
 			)
 		);
+
+		register_rest_route(
+			self::ROUTE_NAMESPACE,
+			'/telemetry/editor-mode',
+			array(
+				'args' => array(
+					'mode' => array(
+						'description' => __( 'Editor view mode the user switched to.', 'baton' ),
+						'type'        => 'string',
+						'required'    => true,
+						'enum'        => array( 'node', 'canvas', 'stack' ),
+					),
+				),
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => array( self::class, 'handle_editor_mode' ),
+					'permission_callback' => array( self::class, 'check_permissions' ),
+				),
+			)
+		);
 	}
 
 	/**
@@ -163,6 +183,15 @@ final class Baton_Rest_Controller {
 	 */
 	public static function viewer_url( int $post_id ): string {
 		return rest_url( self::ROUTE_NAMESPACE . '/' . self::ROUTE_BASE . '/' . absint( $post_id ) . '/viewer' );
+	}
+
+	/**
+	 * URL of the editor-mode telemetry endpoint.
+	 *
+	 * @return string
+	 */
+	public static function editor_mode_url(): string {
+		return rest_url( self::ROUTE_NAMESPACE . '/telemetry/editor-mode' );
 	}
 
 	/**
@@ -339,6 +368,10 @@ final class Baton_Rest_Controller {
 			Baton_External_Execution::log_palette_run( $workflow_id, $definition['initial_input'] ?? array(), $report );
 		}
 
+		// Telemetry: palette auto-runs count as their own channel; every
+		// other run through this endpoint is an admin run.
+		Baton_Telemetry::on_workflow_run( 'palette' === $trigger ? 'palette' : 'admin', $report );
+
 		return rest_ensure_response( $report );
 	}
 
@@ -370,6 +403,24 @@ final class Baton_Rest_Controller {
 				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id ),
 			)
 		);
+	}
+
+	/**
+	 * Record an editor view-mode switch for telemetry.
+	 *
+	 * Accepts the editor's vocabulary ('node' | 'stack') and the telemetry
+	 * vocabulary's 'canvas'; Baton_Telemetry normalizes 'node' → 'canvas'.
+	 * Permission rides the shared check_permissions().
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public static function handle_editor_mode( WP_REST_Request $request ) {
+		$mode = is_string( $request->get_param( 'mode' ) ) ? (string) $request->get_param( 'mode' ) : '';
+
+		Baton_Telemetry::on_editor_mode( $mode );
+
+		return rest_ensure_response( array( 'ok' => true ) );
 	}
 
 	/**

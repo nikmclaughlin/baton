@@ -169,24 +169,25 @@ final class Baton_Admin {
 		echo wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) );
 		echo '</script>';
 		$editor_config = array(
-			'editorMode'        => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
-			'restRoot'          => Baton_Rest_Controller::save_url(),
-			'runUrl'            => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
-			'viewerUrl'         => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
-			'abilitiesRestBase' => rest_url( 'wp-abilities/v1/abilities/' ),
-			'restNonce'         => wp_create_nonce( 'wp_rest' ),
-			'postId'            => (int) $post_id,
-			'isNew'             => (bool) ( $is_new || $post_id <= 0 ),
-			'postStatus'        => $post ? (string) $post->post_status : 'auto-draft',
-			'title'             => $post ? (string) $post->post_title : '',
-			'excerpt'           => $post ? (string) $post->post_excerpt : '',
-			'abilitySlug'       => $ability_key,
-			'listUrl'           => $list_url,
-			'deleteUrl'         => $delete_url,
-			'mcpAdapterActive'  => Baton_Mcp_Integration::is_adapter_active(),
-			'mcpToolPrefix'     => Baton_Mcp_Integration::TOOL_PREFIX,
-			'mcpEndpointUrl'    => Baton_Mcp_Integration::get_default_endpoint_url(),
-			'strings'           => array(
+			'editorMode'             => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
+			'restRoot'               => Baton_Rest_Controller::save_url(),
+			'runUrl'                 => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
+			'viewerUrl'              => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
+			'abilitiesRestBase'      => rest_url( 'wp-abilities/v1/abilities/' ),
+			'restNonce'              => wp_create_nonce( 'wp_rest' ),
+			'telemetryEditorModeUrl' => Baton_Rest_Controller::editor_mode_url(),
+			'postId'                 => (int) $post_id,
+			'isNew'                  => (bool) ( $is_new || $post_id <= 0 ),
+			'postStatus'             => $post ? (string) $post->post_status : 'auto-draft',
+			'title'                  => $post ? (string) $post->post_title : '',
+			'excerpt'                => $post ? (string) $post->post_excerpt : '',
+			'abilitySlug'            => $ability_key,
+			'listUrl'                => $list_url,
+			'deleteUrl'              => $delete_url,
+			'mcpAdapterActive'       => Baton_Mcp_Integration::is_adapter_active(),
+			'mcpToolPrefix'          => Baton_Mcp_Integration::TOOL_PREFIX,
+			'mcpEndpointUrl'         => Baton_Mcp_Integration::get_default_endpoint_url(),
+			'strings'                => array(
 				'saving'        => __( 'Saving…', 'baton' ),
 				'saved'         => __( 'Workflow saved.', 'baton' ),
 				'saveFailed'    => __( 'Save failed.', 'baton' ),
@@ -454,6 +455,14 @@ final class Baton_Admin {
 		if ( 'publish' === get_post_status( $post_id ) ) {
 			Baton_Workflow_Abilities::register_workflow_ability( $post_id );
 		}
+
+		// Telemetry: a null $external_surfaces means the caller left the
+		// stored surface map untouched, so hand telemetry the effective map.
+		Baton_Telemetry::on_workflow_saved(
+			$post_id,
+			$definition,
+			is_array( $external_surfaces ) ? $external_surfaces : Baton_Workflow_CPT::get_surfaces( $post_id )
+		);
 	}
 
 	/**
