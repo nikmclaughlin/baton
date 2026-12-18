@@ -57,7 +57,7 @@ Use the **cursor pattern** with the Baton Utilities: a `baton/load-output` step 
 
 = What happens when I uninstall Baton? =
 
-Baton deletes all `baton_workflow` posts (and their definition meta) and drops the `baton_saved_values` table (saved values, state, and logs) when the plugin is removed via the Plugins screen.
+Baton deletes all `baton_workflow` posts (and their definition meta), drops the `baton_saved_values` table (saved values, state, and logs), and removes all telemetry state (consent, site identifier, milestones, counters, and the scheduled heartbeat) when the plugin is removed via the Plugins screen.
 
 = Why does load-output only read Baton-saved values? =
 
@@ -67,6 +67,20 @@ Reads are deliberately scoped to Baton's own memory (values written by `baton/sa
 
 1. Workflow list under Tools → Baton
 2. Visual workflow editor with ability steps and data filters
+
+== External Services ==
+
+Baton includes anonymous usage telemetry that reports how the plugin is used. It is never on without consent, and it never collects personal data — see below.
+
+Data is sent to Baton's own telemetry ingest service, a Convex-hosted HTTP endpoint (Convex, https://www.convex.dev). Endpoint: (set before release)
+
+* Sent fields (strict allow-list): schema version, a random anonymous site identifier, event name, environment class (local / staging / production / playground), Baton version, WordPress and PHP versions (major.minor only), count of registered abilities, ability namespace prefixes (the part before “/” in each ability name), whether a configured MCP adapter is active, workflow count, average steps per workflow, flags for loop steps, data filters, and nesting, the list of Baton Utility abilities used, counts of workflows exposed per external channel (REST, WP-CLI, MCP), counts of runs per channel (admin, palette, REST, WP-CLI, MCP), and the editor view last used (canvas or stack).
+* Never sent: site URLs, admin email addresses, workflow titles, workflow definitions, step inputs or outputs, or error messages.
+* When: one-time activation milestones (e.g. first workflow saved, first run completed, first external exposure), at most one activity heartbeat per 24 hours, and a weekly heartbeat scheduled in WP-Cron while telemetry is on.
+* Consent: in alpha builds telemetry is enabled by default with a notice on the Tools → Baton screen that includes a one-click opt-out. In beta and WordPress.org builds it is completely off until you explicitly opt in from that screen.
+* How to disable: use the Anonymous telemetry toggle on Tools → Baton, `define( 'BATON_DISABLE_TELEMETRY', true );`, or filter the `baton_telemetry_disabled` hook.
+
+This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privacy policy is https://www.convex.dev/legal/privacy.
 
 == Changelog ==
 

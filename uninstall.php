@@ -1,6 +1,7 @@
 <?php
 /**
- * Uninstall Baton — remove workflows, definition meta, and saved-value rows.
+ * Uninstall Baton — remove workflows, definition meta, saved-value rows, and
+ * telemetry state.
  *
  * @package Baton
  */
@@ -32,3 +33,17 @@ global $wpdb;
 
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Uninstall-time DDL; identifier built from $wpdb->prefix (plugin classes are not loaded here).
 $wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'baton_saved_values' );
+
+/**
+ * Telemetry state: consent, site ID, milestones, counters, the last-ping
+ * throttle, and the weekly heartbeat cron. Literal strings — plugin classes
+ * are not loaded during uninstall.
+ */
+delete_option( 'baton_telemetry_consent' );
+delete_option( 'baton_telemetry_id' );
+delete_option( 'baton_telemetry_milestones' );
+delete_option( 'baton_telemetry_counters' );
+
+delete_transient( 'baton_telemetry_last_ping' );
+
+wp_clear_scheduled_hook( 'baton_telemetry_heartbeat' );

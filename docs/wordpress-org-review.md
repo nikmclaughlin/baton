@@ -11,8 +11,8 @@ Use this document before requesting a plugin slug or uploading to SVN. Re-run af
 
 | Result | Count |
 |--------|-------|
-| PASS | 16 |
-| PASS with notes | 2 |
+| PASS | 15 |
+| PASS with notes | 3 |
 | FAIL | 0 |
 | N/A (pre-submission) | 2 |
 
@@ -51,9 +51,15 @@ Use this document before requesting a plugin slug or uploading to SVN. Re-run af
 
 - No required external SaaS account for core workflow features
 
-### Guideline 7: External Data Collection — **PASS**
+### Guideline 7: External Data Collection — **PASS with notes**
 
-- No telemetry or undisclosed data collection in plugin code
+- Baton ships anonymous product telemetry (`Baton_Telemetry`) behind explicit admin consent and **discloses** it in the `readme.txt` `== External Services ==` section: the Baton-operated Convex ingest endpoint, the exact collected fields, trigger cadence, consent behavior, opt-out controls, and privacy policy links (plugin: `https://batonwp.com/privacy`; Convex: `https://www.convex.dev/legal/privacy`)
+- **No PII:** the payload is a strict allow-list — schema version, random anonymous site ID, event name, environment class, Baton/WordPress/PHP versions (major.minor), registered-ability count, ability namespace *prefixes*, MCP adapter flag, workflow count and shape flags (loops, data filters, nesting, utilities), per-channel exposure and run counts, and last editor view. Never sent: site URLs, admin emails, workflow titles, definitions, step inputs/outputs, or error messages
+- **Notice scope:** the telemetry notice and opt-in/opt-out controls render only on **Tools → Baton** (list screen) — never site-wide `admin_notices`
+- **Consent:** alpha builds default on with a dismissible Tools → Baton notice and a one-click opt-out; Open Beta / WordPress.org builds are completely inert until explicit opt-in (`Baton_Telemetry::DEFAULT_ENABLED => false` — see the Pre-.org release checklist below)
+- **Kill switches:** `BATON_DISABLE_TELEMETRY` constant, the `baton_telemetry_disabled` filter, the Tools → Baton toggle, and an empty configured endpoint all block every send
+- **Transport:** non-blocking `wp_remote_post` (1s timeout, `blocking => false`), queued once per request and flushed on `shutdown` — telemetry never delays workflow saves or runs
+- **Uninstall cleanup:** `uninstall.php` deletes the four telemetry options (`baton_telemetry_consent`, `baton_telemetry_id`, `baton_telemetry_milestones`, `baton_telemetry_counters`), the `baton_telemetry_last_ping` transient, and clears the `baton_telemetry_heartbeat` cron hook (asserted in `tests/php/Test_Telemetry_Uninstall.php`)
 - **Note:** Individual abilities from other plugins may call external services; document in site-specific workflows as needed
 
 ### Guideline 8: No Remotely Loaded Executable Code — **PASS**
@@ -131,6 +137,13 @@ Copy these into the WordPress.org SVN `assets/` directory when the slug is appro
 
 - Workflow abilities use `show_in_rest => false` (admin-first; see readme FAQ)
 - Requires WordPress 6.9+ for Abilities API
+
+## Pre-.org release checklist
+
+In addition to the automated checks below, before any public Open Beta announcement or WordPress.org submission:
+
+- [ ] Flip `Baton_Telemetry::DEFAULT_ENABLED` to `false` and set the production `Baton_Telemetry::ENDPOINT` (telemetry must default off for the `.org` build; the alpha-only default-on behavior must never reach the directory).
+- [ ] Confirm the `readme.txt` `== External Services ==` section matches the shipping endpoint and collected-field list.
 
 ## Re-verify before tag
 
