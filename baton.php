@@ -40,6 +40,7 @@ require_once BATON_DIR . 'includes/class-save-output-ability.php';
 require_once BATON_DIR . 'includes/class-save-state-ability.php';
 require_once BATON_DIR . 'includes/class-load-output-ability.php';
 require_once BATON_DIR . 'includes/class-log-ability.php';
+require_once BATON_DIR . 'includes/class-telemetry.php';
 require_once BATON_DIR . 'includes/admin/class-workflow-list-table.php';
 require_once BATON_DIR . 'includes/admin/class-admin.php';
 require_once BATON_DIR . 'includes/admin/class-run-viewer.php';
