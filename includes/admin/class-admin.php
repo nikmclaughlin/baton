@@ -38,6 +38,10 @@ final class Baton_Admin {
 		// Missing-table detection + one-click dbDelta migration (admin_init
 		// action, admin_notices render).
 		Baton_Migration_Notice::register();
+
+		// Telemetry consent card + persistent toggle, scoped to the Tools →
+		// Baton list screen (render hooks fired from render_list_page()).
+		Baton_Telemetry_Notice::register();
 	}
 
 	/**
@@ -95,6 +99,14 @@ final class Baton_Admin {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow deleted.', 'baton' ) . '</p></div>';
 		}
 
+		/**
+		 * Fires on the Tools → Baton list screen, before the workflow table.
+		 *
+		 * Telemetry renders the consent card here; site-wide admin_notices
+		 * is deliberately not used for Baton consent.
+		 */
+		do_action( 'baton_list_page_notices' );
+
 		echo '<form method="get" class="baton-list-form">';
 		echo '<input type="hidden" name="page" value="' . esc_attr( self::PAGE_SLUG ) . '" />';
 		echo '<div class="baton-list-toolbar">';
@@ -105,6 +117,14 @@ final class Baton_Admin {
 		echo '</div>';
 		$table->display();
 		echo '</form>';
+
+		/**
+		 * Fires on the Tools → Baton list screen, after the workflow table.
+		 *
+		 * Telemetry renders the persistent On/Off toggle here.
+		 */
+		do_action( 'baton_list_page_footer' );
+
 		echo '</div>';
 	}
 
