@@ -2,9 +2,9 @@
 Contributors: nikskyverge
 Tags: workflow, abilities, automation, admin
 Requires at least: 6.9
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.1-alpha
+Stable tag: 0.6.0-alpha
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -84,9 +84,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 
 == Changelog ==
 
-= Unreleased =
-* Declare the `manage_options` requirement on all Baton abilities on WordPress 7.2+ (`required_capabilities`), so permission-aware discovery (`has_required_capabilities`) lists workflow and utility abilities correctly for the current user without running callbacks.
-* On WordPress 7.2+, MCP tool results keep the JSON shape the workflow's output schema declares (an empty object returns `{}`, matching core's Abilities REST run route).
+= 0.6.0-alpha =
+* Redesign Edit Workflow as a full-viewport WordPress-native Studio with synced freeform Node Canvas (`@ui-sdk/core`: port-to-port wiring, marquee lasso selection, snap guides, auto-arrange, collapsible category-accordion Ability Inserter, and live run badges) and Stack view, collapsible right Inspector, and bottom Dev Console drawer.
+* Migrate admin workflow save and run actions to the Baton REST API (`baton/v1`) and persist the selected editor view in `localStorage`.
 * Add Baton Utilities (`baton-utility` category): `baton/save-output`, `baton/save-state` ("Keep latest"), `baton/load-output`, and `baton/log` built-in abilities for workflow persistence and the cursor pattern.
 * Thread a per-execution `run_id` through every step and store it on saved rows; the run report gains `run_id` additively.
 * Runner injects `run_id`/`workflow_id`/`step_id` into step inputs when an ability's input schema declares them; the editor hides those runner-filled fields from input UIs and mappable paths.
@@ -95,6 +95,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 * Add per-workflow opt-in external execution surfaces (`_baton_external_surfaces`): REST (core Abilities REST API), WP-CLI (`wp baton list`, `info`, `run`), and MCP (`baton_run_workflow_{id}` tools via the official WordPress MCP Adapter plugin, admin-only listing and execution).
 * Add admin Command Palette integration ("Run workflow: {title}") to jump to a workflow and run it with its saved input.
 * Record REST, WP-CLI, MCP, and Command Palette runs as log rows in the workflow's saved values & logs viewer.
+* Add anonymous, zero-PII usage telemetry (allow-listed snapshots only) with an Alpha opt-out consent card and On/Off toggle on Tools → Baton, kill-switches (`BATON_DISABLE_TELEMETRY`, `baton_telemetry_disabled`), and full uninstall cleanup.
+* Declare the `manage_options` requirement on all Baton abilities on WordPress 7.2+ (`required_capabilities`), so permission-aware discovery (`has_required_capabilities`) lists workflow and utility abilities correctly for the current user without running callbacks.
+* On WordPress 7.2+, MCP tool results keep the JSON shape the workflow's output schema declares (an empty object returns `{}`, matching core's Abilities REST run route).
 
 = 0.5.1-alpha =
 * Add subproperty selection in data filter UI (nested dot-path mapping for source and target).
@@ -122,6 +125,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page for the full history.
 
 == Upgrade Notice ==
+
+= 0.6.0-alpha =
+Pre-release alpha. Major release: redesigned Workflow Studio canvas editor, Baton Utilities persistence & saved-values viewer, opt-in REST/WP-CLI/MCP external execution, Command Palette runs, WordPress 7.2 Abilities API support, and opt-out alpha telemetry.
 
 = 0.5.1-alpha =
 Pre-release alpha. New features: subproperty mapping, wildcard arrays, loop-over-array execution. Updated build tooling.

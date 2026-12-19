@@ -1,7 +1,8 @@
 # Build and attach a release zip when a version tag is pushed.
+# Tags must use bare semver without a leading "v" (see docs/releasing.md).
 # .org SVN deploy is handled separately in deploy.yml (enable when approved).
 #
-#   git tag 0.5.0 && git push origin 0.5.0
+#   git tag -a 0.6.0-alpha -m "Release 0.6.0-alpha" && git push origin 0.6.0-alpha
 
 name: Release
 
@@ -42,6 +43,14 @@ jobs:
       - run: npm run build
       - run: npm run check
 
+      - name: Verify tag matches plugin version
+        run: |
+          header_version="$(grep -E '^\s*\*\s*Version:' baton.php | head -1 | sed -E 's/.*Version:[[:space:]]*//' | tr -d '\r')"
+          if [[ "${GITHUB_REF_NAME}" != "${header_version}" ]]; then
+            echo "Tag '${GITHUB_REF_NAME}' does not match baton.php Version '${header_version}' (use bare semver without a 'v' prefix)." >&2
+            exit 1
+          fi
+
       - name: Build release zip
         run: npm run release:org -- --check
 
@@ -50,4 +59,4 @@ jobs:
         with:
           files: release/baton-*.zip
           generate_release_notes: true
-          prerelease: ${{ startsWith(github.ref_name, '0.') }}
+          prerelease: ${{ startsWith(github.ref_name, '0.') || contains(github.ref_name, '-') }}

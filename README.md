@@ -131,7 +131,7 @@ npm run release:org -- --check   # run static checks first
 | `release/baton/trunk/` | `trunk/` |
 | `release/baton/tags/{version}/` | `tags/{version}/` |
 
-The script uses `.distignore` for trunk (aligned with 10up) and rsyncs `.wordpress-org/` → `assets/`. It also checks that `baton.php` `Version` matches `readme.txt` `Stable tag`.
+The script uses `.distignore` for trunk (aligned with 10up) and rsyncs `.wordpress-org/` → `assets/`. It also checks that `baton.php` `Version` matches `readme.txt` `Stable tag`. See [docs/releasing.md](docs/releasing.md) for the full versioning and release checklist.
 
 ## License
 

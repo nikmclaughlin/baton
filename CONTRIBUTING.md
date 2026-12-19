@@ -61,9 +61,9 @@ Commit updated `build/index.js` and `build/index.asset.php` (and any other gener
 - [ ] New PHP files use `declare(strict_types=1);` and match existing `Baton_*` style
 - [ ] Scope stays minimal — Baton orchestrates abilities; don't reimplement ability logic from other plugins
 
-## WordPress.org submission
+## Releasing & WordPress.org submission
 
-See [docs/wordpress-org-review.md](docs/wordpress-org-review.md) for the guideline pre-flight checklist. Directory assets: [`.wordpress-org/`](.wordpress-org/) (flat image files). Release build: `npm run release:org` (uses [`.distignore`](.distignore)). Future SVN deploy: [`.github/workflows/deploy.yml.example`](.github/workflows/deploy.yml.example).
+See [docs/releasing.md](docs/releasing.md) for version/tag conventions and the release checklist, and [docs/wordpress-org-review.md](docs/wordpress-org-review.md) for the WordPress.org guideline pre-flight checklist. Directory assets: [`.wordpress-org/`](.wordpress-org/) (flat image files). Release build: `npm run release:org` (uses [`.distignore`](.distignore)). Future SVN deploy: [`.github/workflows/deploy.yml.example`](.github/workflows/deploy.yml.example).
 
 ## Agent / skill context
 
