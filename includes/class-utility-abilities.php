@@ -214,6 +214,28 @@ final class Baton_Utility_Abilities {
 	}
 
 	/**
+	 * Whether the running WordPress supports the `required_capabilities`
+	 * registration argument (WP 7.2+).
+	 *
+	 * Baton keeps `permission_callback` on every registration (the WP 6.9
+	 * floor requires it, and it stays the enforced check on all versions);
+	 * on 7.2+ the declared list additionally makes the manage_options
+	 * requirement machine-readable for discovery —
+	 * `wp_get_abilities( array( 'has_required_capabilities' => true ) )`
+	 * and the REST collection's matching parameter can then list or hide
+	 * Baton's abilities without running any callbacks.
+	 *
+	 * The declaration must stay gated: on WP 6.9–7.1 unknown registration
+	 * arguments trigger a doing-it-wrong notice per property inside
+	 * WP_Ability::__construct().
+	 *
+	 * @return bool
+	 */
+	public static function supports_required_capabilities(): bool {
+		return method_exists( 'WP_Ability', 'get_required_capabilities' );
+	}
+
+	/**
 	 * Storage-failure context appended to a utility ability's error message.
 	 *
 	 * `$wpdb->last_error` holds the MySQL error from the most recent query

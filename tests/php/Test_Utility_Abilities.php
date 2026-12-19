@@ -101,6 +101,28 @@ class Test_Utility_Abilities extends WP_UnitTestCase {
 	}
 
 	/**
+	 * On WP 7.2+ the utilities additionally declare manage_options via
+	 * required_capabilities (machine-readable for permission-aware
+	 * discovery); the permission_callback remains the enforced check on
+	 * every supported version.
+	 */
+	public function test_utilities_declare_required_capabilities_on_wp_72(): void {
+		if ( ! method_exists( 'WP_Ability', 'get_required_capabilities' ) ) {
+			$this->markTestSkipped( 'required_capabilities requires WordPress 7.2+.' );
+		}
+
+		foreach ( array_keys( self::utility_slugs() ) as $slug ) {
+			$ability = wp_get_ability( $slug );
+
+			$this->assertSame(
+				array( 'manage_options' ),
+				$ability->get_required_capabilities(),
+				$slug . ' must declare its manage_options requirement.'
+			);
+		}
+	}
+
+	/**
 	 * save-output appends a row and returns the row summary with the
 	 * truncated flag (additive key on the spec's {id, label, run_id, kind}).
 	 */
