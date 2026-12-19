@@ -151,43 +151,48 @@ final class Baton_Workflow_Abilities {
 			wp_unregister_ability( $name );
 		}
 
-		$definition    = Baton_Workflow_CPT::get_definition( $post_id );
-		$output_schema = self::infer_output_schema( $definition );
-
-		wp_register_ability(
-			$name,
-			array(
-				'label'               => $post->post_title,
-				'description'         => '' !== $post->post_excerpt ? $post->post_excerpt : sprintf(
-					/* translators: %d: workflow post ID */
-					__( 'Baton workflow #%d', 'baton' ),
-					$post_id
+		$args = array(
+			'label'               => $post->post_title,
+			'description'         => '' !== $post->post_excerpt ? $post->post_excerpt : sprintf(
+				/* translators: %d: workflow post ID */
+				__( 'Baton workflow #%d', 'baton' ),
+				$post_id
+			),
+			'category'            => self::CATEGORY,
+			'input_schema'        => self::get_input_schema(),
+			'output_schema'       => self::get_output_schema( $post_id ),
+			'execute_callback'    => static function ( $input = null ) use ( $post_id ) {
+				return self::execute_workflow_ability( $post_id, $input );
+			},
+			'permission_callback' => static function (): bool {
+				return current_user_can( 'manage_options' );
+			},
+			'meta'                => array(
+				'annotations'  => array(
+					'readonly'    => false,
+					'destructive' => false,
+					'idempotent'  => false,
 				),
-				'category'            => self::CATEGORY,
-				'input_schema'        => self::get_input_schema(),
-				'output_schema'       => $output_schema,
-				'execute_callback'    => static function ( $input = null ) use ( $post_id ) {
-					return self::execute_workflow_ability( $post_id, $input );
-				},
-				'permission_callback' => static function (): bool {
-					return current_user_can( 'manage_options' );
-				},
-				'meta'                => array(
-					'annotations'  => array(
-						'readonly'    => false,
-						'destructive' => false,
-						'idempotent'  => false,
-					),
-					// Per-workflow opt-in (B2): core's abilities REST routes
-					// 404 anything without show_in_rest, so unexposed
-					// workflows are invisible and unrunnable externally.
-					'show_in_rest' => Baton_Workflow_CPT::has_surface(
-						$post_id,
-						Baton_Workflow_CPT::SURFACE_REST
-					),
+				// Per-workflow opt-in (B2): core's abilities REST routes
+				// 404 anything without show_in_rest, so unexposed
+				// workflows are invisible and unrunnable externally.
+				'show_in_rest' => Baton_Workflow_CPT::has_surface(
+					$post_id,
+					Baton_Workflow_CPT::SURFACE_REST
 				),
-			)
+			),
 		);
+
+		// WP 7.2+: declare the static per-call capability so permission-aware
+		// discovery (has_required_capabilities) can list or hide workflow
+		// abilities without running callbacks. The permission_callback above
+		// stays the enforced check on every supported version (WP 6.9 floor;
+		// on 6.9–7.1 an unknown registration arg is a doing-it-wrong notice).
+		if ( Baton_Utility_Abilities::supports_required_capabilities() ) {
+			$args['required_capabilities'] = array( 'manage_options' );
+		}
+
+		wp_register_ability( $name, $args );
 	}
 
 	/**
@@ -214,6 +219,23 @@ final class Baton_Workflow_Abilities {
 			'additionalProperties' => true,
 			'description'          => __( 'Optional workflow-level input merged into the first step.', 'baton' ),
 		);
+	}
+
+	/**
+	 * Output schema for a workflow ability: inferred from the workflow's
+	 * last step.
+	 *
+	 * The same schema the registered ability advertises, exposed for
+	 * serialization boundaries that need to honor it — e.g. the MCP tool
+	 * handler prepares its JSON result against this schema on WP 7.2+
+	 * (wp_prepare_json_value_for_client), matching what core's abilities
+	 * REST run route serves.
+	 *
+	 * @param int $post_id Workflow post ID.
+	 * @return array<string, mixed>
+	 */
+	public static function get_output_schema( int $post_id ): array {
+		return self::infer_output_schema( Baton_Workflow_CPT::get_definition( $post_id ) );
 	}
 
 	/**

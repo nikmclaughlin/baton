@@ -79,6 +79,113 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	// ──────────────────────────────────────────────────────────────
+	// get_output_schema()
+	// ──────────────────────────────────────────────────────────────
+
+	public function test_get_output_schema_infers_from_last_step(): void {
+		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$definition = array(
+			'steps' => array(
+				array(
+					'ability' => 'baton-test/echo',
+					'input'   => array(),
+				),
+			),
+		);
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
+				'post_title' => 'Schema Workflow',
+			)
+		);
+		Baton_Workflow_CPT::save_definition( $post_id, $definition );
+
+		$echo = wp_get_ability( 'baton-test/echo' );
+		$this->assertInstanceOf( WP_Ability::class, $echo );
+
+		$this->assertSame(
+			$echo->get_output_schema(),
+			Baton_Workflow_Abilities::get_output_schema( $post_id )
+		);
+
+		wp_delete_post( $post_id, true );
+	}
+
+	public function test_get_output_schema_defaults_for_no_steps(): void {
+		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
+				'post_title' => 'Empty Schema Workflow',
+			)
+		);
+		Baton_Workflow_CPT::save_definition( $post_id, array( 'steps' => array() ) );
+
+		$this->assertSame(
+			array(
+				'type'                 => 'object',
+				'additionalProperties' => true,
+			),
+			Baton_Workflow_Abilities::get_output_schema( $post_id )
+		);
+
+		wp_delete_post( $post_id, true );
+	}
+
+	// ──────────────────────────────────────────────────────────────
+	// required_capabilities (WP 7.2+)
+	// ──────────────────────────────────────────────────────────────
+
+	public function test_registered_workflow_ability_declares_required_capabilities_on_wp_72(): void {
+		if ( ! method_exists( 'WP_Ability', 'get_required_capabilities' ) ) {
+			$this->markTestSkipped( 'required_capabilities requires WordPress 7.2+.' );
+		}
+
+		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$definition = array(
+			'steps' => array(
+				array(
+					'ability' => 'baton-test/echo',
+					'input'   => array(),
+				),
+			),
+		);
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_title'  => 'Capabilities Workflow',
+				'post_status' => 'publish',
+			)
+		);
+		Baton_Workflow_CPT::save_definition( $post_id, $definition );
+
+		// Re-fire the registry init so the published workflow registers
+		// (same pattern as Test_External_Execution). Re-registering
+		// previously registered abilities emits notices.
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		do_action( 'wp_abilities_api_init' );
+
+		$ability = wp_get_ability( Baton_Workflow_Abilities::get_ability_name( $post_id ) );
+		$this->assertInstanceOf( WP_Ability::class, $ability );
+
+		$this->assertSame(
+			array( 'manage_options' ),
+			$ability->get_required_capabilities()
+		);
+
+		wp_delete_post( $post_id, true );
+	}
+
+	// ──────────────────────────────────────────────────────────────
 	// execute_workflow_ability()
 	// ──────────────────────────────────────────────────────────────
 

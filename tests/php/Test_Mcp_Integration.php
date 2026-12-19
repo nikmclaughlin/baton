@@ -443,6 +443,37 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
 	}
 
+	/**
+	 * WP 7.2+ JSON shape preservation at the tool-call boundary: the
+	 * last-step output is prepared against the workflow ability's output
+	 * schema before the adapter serializes it, so an empty PHP array the
+	 * schema declares as an object reaches MCP clients as {} (stdClass),
+	 * matching what core's abilities REST run route serves for the same
+	 * ability. Below 7.2 no helper exists and the raw value is returned
+	 * unchanged.
+	 */
+	public function test_tool_call_preserves_empty_object_json_shape_on_wp_72(): void {
+		$post_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'steps' => array(
+					array(
+						'ability' => 'baton-test/echo',
+						'input'   => array(),
+					),
+				),
+			)
+		);
+
+		$result = Baton_Mcp_Integration::run_workflow_tool_call( $post_id, array() );
+
+		if ( function_exists( 'wp_prepare_json_value_for_client' ) ) {
+			$this->assertInstanceOf( stdClass::class, $result );
+			$this->assertSame( array(), get_object_vars( $result ) );
+		} else {
+			$this->assertSame( array(), $result );
+		}
+	}
 	// ──────────────────────────────────────────────────────────────
 	// Naming + surface plumbing
 	// ──────────────────────────────────────────────────────────────

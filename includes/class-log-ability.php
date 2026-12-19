@@ -24,7 +24,7 @@ final class Baton_Log_Ability {
 	 * @return array<string, mixed>
 	 */
 	public static function args(): array {
-		return array(
+		$args = array(
 			'label'               => __( 'Log entry', 'baton' ),
 			'description'         => __( 'Writes a message (with optional context) that is inspectable per run; no downstream output dependency.', 'baton' ),
 			'category'            => Baton_Utility_Abilities::CATEGORY,
@@ -45,6 +45,15 @@ final class Baton_Log_Ability {
 				'show_in_rest' => false,
 			),
 		);
+
+		// WP 7.2+: machine-readable capability declaration for permission-aware
+		// discovery. The permission_callback stays the enforced check on every
+		// supported version (WP 6.9 floor).
+		if ( Baton_Utility_Abilities::supports_required_capabilities() ) {
+			$args['required_capabilities'] = array( Baton_Utility_Abilities::PERMISSION );
+		}
+
+		return $args;
 	}
 
 	/**

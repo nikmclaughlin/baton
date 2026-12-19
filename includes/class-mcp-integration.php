@@ -413,6 +413,39 @@ final class Baton_Mcp_Integration {
 			);
 		}
 
-		return $result['output'];
+		return self::prepare_tool_result( $result['output'], $post_id );
+	}
+
+	/**
+	 * Prepare a successful tool result for JSON serialization.
+	 *
+	 * WP 7.2+ preserves the object/array JSON shape the workflow ability's
+	 * output schema declares (wp_prepare_json_value_for_client), so an empty
+	 * object serializes as {} instead of [] — the same representation core's
+	 * Abilities REST run route serves for the same ability. The adapter
+	 * JSON-encodes whatever the tool handler returns, so this handler is
+	 * Baton's serialization boundary (the "custom transport" case from the
+	 * 7.2 dev note).
+	 *
+	 * The runner's in-process values (nested workflows, step input mappings)
+	 * are never prepared: preparation only changes the representation of
+	 * empty PHP arrays, and the runner passes PHP values between steps.
+	 *
+	 * On WP < 7.2 no helper exists; the raw output is returned unchanged,
+	 * same as before.
+	 *
+	 * @param mixed $output  Raw last-step output.
+	 * @param int   $post_id Workflow post ID.
+	 * @return mixed Output prepared for JSON encoding (WP 7.2+), or raw.
+	 */
+	private static function prepare_tool_result( $output, int $post_id ) {
+		if ( ! function_exists( 'wp_prepare_json_value_for_client' ) ) {
+			return $output;
+		}
+
+		return wp_prepare_json_value_for_client(
+			$output,
+			Baton_Workflow_Abilities::get_output_schema( $post_id )
+		);
 	}
 }

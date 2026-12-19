@@ -85,6 +85,8 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 == Changelog ==
 
 = Unreleased =
+* Declare the `manage_options` requirement on all Baton abilities on WordPress 7.2+ (`required_capabilities`), so permission-aware discovery (`has_required_capabilities`) lists workflow and utility abilities correctly for the current user without running callbacks.
+* On WordPress 7.2+, MCP tool results keep the JSON shape the workflow's output schema declares (an empty object returns `{}`, matching core's Abilities REST run route).
 * Add Baton Utilities (`baton-utility` category): `baton/save-output`, `baton/save-state` ("Keep latest"), `baton/load-output`, and `baton/log` built-in abilities for workflow persistence and the cursor pattern.
 * Thread a per-execution `run_id` through every step and store it on saved rows; the run report gains `run_id` additively.
 * Runner injects `run_id`/`workflow_id`/`step_id` into step inputs when an ability's input schema declares them; the editor hides those runner-filled fields from input UIs and mappable paths.

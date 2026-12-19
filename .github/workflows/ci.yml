@@ -44,7 +44,14 @@ jobs:
       - run: npm run lint:js
 
   phpunit:
+    name: phpunit (WP ${{ matrix.wp }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        wp: [ '6.9', '7.2' ]
+    env:
+      WP_ENV_CORE: WordPress/WordPress#${{ matrix.wp }}
     steps:
       - uses: actions/checkout@v5
 
@@ -61,4 +68,12 @@ jobs:
       - run: composer install --prefer-dist --no-progress
       - run: npm ci
       - run: npx wp-env start
+      - name: Verify WordPress version
+        run: |
+          actual="$(npx wp-env run tests-cli wp core version | tr -d '\r' | grep -E '^[0-9]+\.[0-9]+' | tail -n 1)"
+          echo "Running PHPUnit against WordPress ${actual}"
+          case "$actual" in
+            "${{ matrix.wp }}"|"${{ matrix.wp }}."*|"${{ matrix.wp }}-"*) ;;
+            *) echo "Expected WordPress ${{ matrix.wp }}, got ${actual}" >&2; exit 1 ;;
+          esac
       - run: npm run test:php
