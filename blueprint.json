@@ -17,6 +17,22 @@
 		{
 			"step": "installPlugin",
 			"pluginData": {
+				"resource": "wordpress.org/plugins",
+				"slug": "ai"
+			},
+			"options": {
+				"activate": true
+			}
+		},
+		{
+			"step": "setSiteOptions",
+			"options": {
+				"wpai_feature_custom-abilities_enabled": 1
+			}
+		},
+		{
+			"step": "installPlugin",
+			"pluginData": {
 				"resource": "git:directory",
 				"url": "https://github.com/nikmclaughlin/baton",
 				"ref": "main",
