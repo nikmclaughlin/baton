@@ -1,0 +1,398 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+	canUseFormMode,
+	classifyField,
+	getFieldDefault,
+	getRequiredObjectPaths,
+	getVisibleProperties,
+	isFormCompatibleObjectValue,
+	removePathKey,
+	setPathValue,
+	validateStepInputs,
+} from '../../src/editor/schema-form-utils.js';
+
+const contentQueryAbility = {
+	slug: 'core/content-query',
+	input_is_scalar: false,
+	input_schema: {
+		type: 'object',
+		required: [ 'where' ],
+		properties: {
+			where: {
+				type: 'object',
+				required: [ 'type' ],
+				properties: {
+					type: {
+						type: 'string',
+						enum: [ 'post', 'page' ],
+						description: 'Post type slug.',
+					},
+					status: {
+						type: 'string',
+						enum: [ 'publish', 'draft' ],
+					},
+					search: { type: 'string' },
+				},
+			},
+			per_page: {
+				type: 'integer',
+				minimum: 1,
+				maximum: 100,
+				default: 10,
+			},
+			include_meta: { type: 'boolean' },
+			tags: {
+				type: 'array',
+				items: { type: 'string' },
+			},
+			statuses: {
+				type: 'array',
+				items: {
+					type: 'string',
+					enum: [ 'publish', 'draft', 'pending' ],
+				},
+			},
+			ids: {
+				type: 'array',
+				items: { type: 'integer', minimum: 1 },
+			},
+			advanced: {
+				oneOf: [ { type: 'string' }, { type: 'object' } ],
+			},
+		},
+	},
+};
+
+test( 'excludes x-baton context properties from visible fields and validation', () => {
+	const utilityAbility = {
+		slug: 'baton/save-output',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			required: [ 'label', 'run_id' ],
+			properties: {
+				label: { type: 'string' },
+				value: {
+					type: [
+						'string',
+						'integer',
+						'number',
+						'boolean',
+						'array',
+						'object',
+						'null',
+					],
+				},
+				run_id: { type: 'string', 'x-baton': 'context' },
+				workflow_id: { type: 'integer', 'x-baton': 'context' },
+				step_id: { type: 'string', 'x-baton': 'context' },
+			},
+		},
+	};
+
+	const visible = getVisibleProperties( utilityAbility.input_schema );
+	assert.deepEqual(
+		visible.map( ( p ) => p.key ),
+		[ 'label', 'value' ]
+	);
+
+	// Even if run_id were in `required`, it is excluded from validation.
+	const validation = validateStepInputs(
+		{ input: { label: 'summary' }, input_mappings: [] },
+		utilityAbility,
+		0
+	);
+	assert.equal( validation.isValid, true );
+	assert.deepEqual( validation.missing, [] );
+
+	// Mixed-type `value` classifies to per-field JSON fallback.
+	assert.equal(
+		classifyField( utilityAbility.input_schema.properties.value ).kind,
+		'json'
+	);
+} );
+
+test( 'canUseFormMode detects structured object, scalar, and freeform schemas', () => {
+	assert.equal( canUseFormMode( contentQueryAbility ), true );
+	assert.equal(
+		canUseFormMode( {
+			slug: 'test/scalar',
+			input_is_scalar: true,
+			input_schema: { type: 'string' },
+		} ),
+		true
+	);
+	assert.equal(
+		canUseFormMode( {
+			slug: 'baton-test/echo',
+			input_is_scalar: false,
+			input_schema: { type: 'object', additionalProperties: true },
+		} ),
+		false
+	);
+} );
+
+test( 'classifyField maps JSON Schema types to WP-native controls', () => {
+	const props = contentQueryAbility.input_schema.properties;
+	assert.equal( classifyField( props.where ).kind, 'object' );
+	assert.equal( classifyField( props.where.properties.type ).kind, 'enum' );
+	assert.equal( classifyField( props.include_meta ).kind, 'boolean' );
+
+	const perPage = classifyField( props.per_page );
+	assert.equal( perPage.kind, 'integer' );
+	assert.equal( perPage.minimum, 1 );
+	assert.equal( perPage.maximum, 100 );
+
+	const tags = classifyField( props.tags );
+	assert.equal( tags.kind, 'array-tokens' );
+	assert.equal( tags.itemType, 'string' );
+
+	const statuses = classifyField( props.statuses );
+	assert.equal( statuses.kind, 'array-tokens' );
+	assert.equal( statuses.itemType, 'enum' );
+	assert.deepEqual( statuses.suggestions, [ 'publish', 'draft', 'pending' ] );
+
+	const ids = classifyField( props.ids );
+	assert.equal( ids.kind, 'array-numbers' );
+	assert.equal( ids.itemType, 'integer' );
+
+	assert.equal( classifyField( props.advanced ).kind, 'json' );
+	assert.equal(
+		classifyField( { type: 'object', additionalProperties: true } ).kind,
+		'json'
+	);
+	assert.equal(
+		classifyField( { type: 'string' }, 'message' ).multiline,
+		true
+	);
+	assert.equal(
+		classifyField( { type: 'string' }, 'slug' ).multiline,
+		false
+	);
+} );
+
+test( 'setPathValue and removePathKey preserve sibling and extra keys losslessly', () => {
+	const initial = {
+		customExtra: 42,
+		where: { type: 'post', status: 'draft' },
+	};
+	const updated = setPathValue( initial, 'where.status', 'publish' );
+	assert.deepEqual( updated, {
+		customExtra: 42,
+		where: { type: 'post', status: 'publish' },
+	} );
+	// Original object untouched.
+	assert.equal( initial.where.status, 'draft' );
+
+	// Removing optional sibling preserves parent & extra keys.
+	const requiredContainers = getRequiredObjectPaths(
+		contentQueryAbility.input_schema
+	);
+	const afterRemove = removePathKey(
+		updated,
+		'where.status',
+		requiredContainers
+	);
+	assert.deepEqual( afterRemove, {
+		customExtra: 42,
+		where: { type: 'post' },
+	} );
+
+	// Removing last field in an optional nested object prunes the empty parent.
+	const withOptionalObj = {
+		customExtra: 1,
+		pagination: { page: 2 },
+	};
+	const afterOptionalPrune = removePathKey(
+		withOptionalObj,
+		'pagination.page',
+		new Set()
+	);
+	assert.deepEqual( afterOptionalPrune, { customExtra: 1 } );
+} );
+
+test( 'validateStepInputs flags missing nested required fields (where.type)', () => {
+	const emptyStep = { input: {}, input_mappings: [] };
+	const res = validateStepInputs( emptyStep, contentQueryAbility, 0 );
+	assert.equal( res.isValid, false );
+	assert.deepEqual(
+		res.missing.map( ( m ) => m.path ),
+		[ 'where.type' ]
+	);
+
+	// Satisfied statically.
+	const filledStep = {
+		input: { where: { type: 'post' }, per_page: 25 },
+		input_mappings: [],
+	};
+	const filledRes = validateStepInputs( filledStep, contentQueryAbility, 0 );
+	assert.equal( filledRes.isValid, true );
+	assert.deepEqual( filledRes.missing, [] );
+
+	// Constraint violation on numeric minimum.
+	const badMinStep = {
+		input: { where: { type: 'post' }, per_page: 0 },
+		input_mappings: [],
+	};
+	const badMinRes = validateStepInputs( badMinStep, contentQueryAbility, 0 );
+	assert.equal( badMinRes.isValid, true );
+	assert.deepEqual( badMinRes.constraintIssues.per_page, {
+		kind: 'minimum',
+		limit: 1,
+	} );
+} );
+
+test( 'validateStepInputs honors incoming Data Filter wires (exact and ancestor)', () => {
+	// Exact wire from Step 1 into Step 2's where.type.
+	const wiredLeafStep = {
+		input: {},
+		input_mappings: [
+			{ source: 'previous', path: 'post_type', target: 'where.type' },
+		],
+	};
+	const resLeaf = validateStepInputs( wiredLeafStep, contentQueryAbility, 1 );
+	assert.equal( resLeaf.isValid, true );
+	assert.deepEqual( resLeaf.missing, [] );
+	assert.equal( resLeaf.wired[ 'where.type' ].sourceKind, 'previous' );
+	assert.equal( resLeaf.wired[ 'where.type' ].upstreamStepNumber, 1 );
+
+	// Ancestor wire from Workflow Input into Step 1's `where` object.
+	const wiredParentStep = {
+		input: {},
+		input_mappings: [
+			{ source: 'initial', path: 'query_where', target: 'where' },
+		],
+	};
+	const resParent = validateStepInputs(
+		wiredParentStep,
+		contentQueryAbility,
+		0
+	);
+	assert.equal( resParent.isValid, true );
+	assert.equal( resParent.wired.where.sourceKind, 'initial' );
+	assert.equal( resParent.wired[ 'where.type' ].viaAncestor, 'where' );
+} );
+
+test( 'validateStepInputs validates nested required fields inside optional objects when active', () => {
+	const optionalWhereAbility = {
+		slug: 'test/optional-where',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			properties: {
+				where: {
+					type: 'object',
+					required: [ 'type' ],
+					properties: {
+						type: { type: 'string' },
+						status: { type: 'string' },
+					},
+				},
+			},
+		},
+	};
+
+	// Omitted entirely -> valid.
+	const omitted = validateStepInputs(
+		{ input: {}, input_mappings: [] },
+		optionalWhereAbility,
+		0
+	);
+	assert.equal( omitted.isValid, true );
+
+	// Present with only sibling `status` -> `where.type` is required!
+	const partialStatic = validateStepInputs(
+		{ input: { where: { status: 'publish' } }, input_mappings: [] },
+		optionalWhereAbility,
+		0
+	);
+	assert.equal( partialStatic.isValid, false );
+	assert.deepEqual(
+		partialStatic.missing.map( ( m ) => m.path ),
+		[ 'where.type' ]
+	);
+
+	// Sibling `where.status` wired -> `where` will exist at runtime, so `where.type` is missing!
+	const partialWired = validateStepInputs(
+		{
+			input: {},
+			input_mappings: [
+				{ source: 'initial', path: 'st', target: 'where.status' },
+			],
+		},
+		optionalWhereAbility,
+		0
+	);
+	assert.equal( partialWired.isValid, false );
+	assert.deepEqual(
+		partialWired.missing.map( ( m ) => m.path ),
+		[ 'where.type' ]
+	);
+} );
+
+test( 'getFieldDefault honors default, enum, minimum, and nested required objects', () => {
+	const props = contentQueryAbility.input_schema.properties;
+	assert.equal( getFieldDefault( props.per_page ), 10 );
+	assert.equal( getFieldDefault( props.include_meta ), false );
+	assert.deepEqual( getFieldDefault( props.where ), { type: 'post' } );
+} );
+
+test( 'validateStepInputs flags empty format-constrained strings and empty minItems arrays', () => {
+	const ordersQueryAbility = {
+		slug: 'woocommerce/orders-query',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			properties: {
+				billing_email: { type: 'string', format: 'email' },
+				date_after: { type: 'string', format: 'date-time' },
+				include: {
+					type: 'array',
+					minItems: 1,
+					items: { type: 'integer', minimum: 1 },
+				},
+			},
+		},
+	};
+
+	const emptyObjectRes = validateStepInputs(
+		{ input: {}, input_mappings: [] },
+		ordersQueryAbility,
+		1
+	);
+	assert.equal( emptyObjectRes.isValid, true );
+	assert.deepEqual( emptyObjectRes.constraintIssues, {} );
+
+	const stalePlaceholdersRes = validateStepInputs(
+		{
+			input: { billing_email: '', date_after: '', include: [] },
+			input_mappings: [],
+		},
+		ordersQueryAbility,
+		1
+	);
+	assert.deepEqual( stalePlaceholdersRes.constraintIssues.billing_email, {
+		kind: 'empty_format',
+		format: 'email',
+	} );
+	assert.deepEqual( stalePlaceholdersRes.constraintIssues.date_after, {
+		kind: 'empty_format',
+		format: 'date-time',
+	} );
+	assert.deepEqual( stalePlaceholdersRes.constraintIssues.include, {
+		kind: 'minItems',
+		limit: 1,
+	} );
+} );
+
+test( 'isFormCompatibleObjectValue treats PHP empty-array serialization ([]) as empty object', () => {
+	assert.equal( isFormCompatibleObjectValue( undefined ), true );
+	assert.equal( isFormCompatibleObjectValue( null ), true );
+	assert.equal( isFormCompatibleObjectValue( {} ), true );
+	assert.equal( isFormCompatibleObjectValue( { customer_id: 1 } ), true );
+	assert.equal( isFormCompatibleObjectValue( [] ), true );
+	assert.equal( isFormCompatibleObjectValue( [ 1, 2 ] ), false );
+	assert.equal( isFormCompatibleObjectValue( 'scalar' ), false );
+} );

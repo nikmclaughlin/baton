@@ -1073,4 +1073,102 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertSame( 'val', $resolved['input']['extra'] );
 	}
 
+	public function test_coerces_mapped_integer_and_array_to_string_when_schema_expects_string(): void {
+		Baton_Saved_Values::install();
+
+		// Step 1 produces { orders: [...], total: 3 }; Step 2 logs total (int)
+		// into baton/log.message (type: string) and Step 3 logs the whole
+		// orders array into baton/log.message (JSON-encoded string).
+		$definition = array(
+			'initial_input' => array(),
+			'steps'         => array(
+				array(
+					'ability' => 'baton-test/orders-producer',
+					'input'   => array(),
+				),
+				array(
+					'ability'        => 'baton/log',
+					'input'          => array(),
+					'input_mappings' => array(
+						array(
+							'source' => 'previous',
+							'path'   => 'total',
+							'target' => 'message',
+						),
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], $report['error'] ?? '' );
+		$this->assertCount( 2, $report['steps'] );
+		$this->assertTrue( $report['steps'][1]['success'] );
+
+		// Also verify non-looped array/object coercion into string input (append-tag).
+		$array_def = array(
+			'initial_input' => array(),
+			'steps'         => array(
+				array(
+					'ability' => 'baton-test/orders-producer',
+					'input'   => array(),
+				),
+				array(
+					'ability'        => 'baton-test/append-tag',
+					'input'          => array( 'tag' => 'json' ),
+					'input_mappings' => array(
+						array(
+							'source' => 'previous',
+							'path'   => 'orders',
+							'target' => 'text',
+						),
+					),
+				),
+			),
+		);
+
+		$array_report = Baton_Workflow_Runner::run( $array_def );
+
+		$this->assertTrue( $array_report['success'], $array_report['error'] ?? '' );
+		$this->assertStringContainsString( '"id":101', $array_report['steps'][1]['output']['text'] );
+		$this->assertStringEndsWith( ' [json]', $array_report['steps'][1]['output']['text'] );
+	}
+
+	public function test_loop_over_mapped_integers_coerces_each_iteration_to_string(): void {
+		$definition = array(
+			'initial_input' => array(),
+			'steps'         => array(
+				array(
+					'ability' => 'baton-test/orders-producer',
+					'input'   => array(),
+				),
+				array(
+					'ability'        => 'baton-test/append-tag',
+					'input'          => array( 'tag' => 'order' ),
+					'input_mappings' => array(
+						array(
+							'source' => 'previous',
+							'path'   => 'orders.*.id',
+							'target' => 'text',
+						),
+					),
+					'loop'           => array( 'field' => 'text' ),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], $report['error'] ?? '' );
+		$this->assertSame(
+			array(
+				array( 'text' => '101 [order]' ),
+				array( 'text' => '202 [order]' ),
+				array( 'text' => '303 [order]' ),
+			),
+			$report['steps'][1]['output']
+		);
+	}
+
 }

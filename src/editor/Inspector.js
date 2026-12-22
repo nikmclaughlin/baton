@@ -28,6 +28,8 @@ import {
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { AbilitySelect, LoopPanel, defaultMappingRow } from './components';
+import SchemaInputForm from './SchemaInputForm';
+import { validateStepInputs } from './schema-form-utils';
 import {
 	StepInspectorSlot,
 	WorkflowInspectorSlot,
@@ -35,10 +37,8 @@ import {
 } from './extensions';
 import {
 	applyAbilityChange,
-	formatStepInput,
 	getAbility,
 	indentNestedLabel,
-	parseStepInput,
 	sanitizeMappingsForSave,
 	stringifyJson,
 } from './utils';
@@ -46,17 +46,53 @@ import { runStepForIndex, sanitizeStepId } from './graph';
 
 function CopyChip( { value, label } ) {
 	const [ copied, setCopied ] = useState( false );
+	const timerRef = useRef( null );
+
+	useEffect( () => {
+		return () => {
+			if ( timerRef.current ) {
+				window.clearTimeout( timerRef.current );
+			}
+		};
+	}, [] );
+
+	const markCopied = () => {
+		setCopied( true );
+		if ( timerRef.current ) {
+			window.clearTimeout( timerRef.current );
+		}
+		timerRef.current = window.setTimeout( () => setCopied( false ), 1800 );
+	};
+
+	const fallbackCopy = ( text ) => {
+		const area = document.createElement( 'textarea' );
+		area.value = text;
+		area.setAttribute( 'readonly', '' );
+		area.style.position = 'fixed';
+		area.style.opacity = '0';
+		document.body.appendChild( area );
+		area.select();
+		try {
+			if ( document.execCommand( 'copy' ) ) {
+				markCopied();
+			}
+		} finally {
+			document.body.removeChild( area );
+		}
+	};
 
 	const handleCopy = () => {
 		if ( ! value ) {
 			return;
 		}
 		if ( navigator.clipboard?.writeText ) {
-			navigator.clipboard.writeText( value ).then( () => {
-				setCopied( true );
-				window.setTimeout( () => setCopied( false ), 1800 );
-			} );
+			navigator.clipboard
+				.writeText( value )
+				.then( markCopied )
+				.catch( () => fallbackCopy( value ) );
+			return;
 		}
+		fallbackCopy( value );
 	};
 
 	return (
@@ -406,12 +442,6 @@ function StepTab( {
 } ) {
 	const ability = getAbility( abilities, step?.ability );
 	const runStep = runStepForIndex( runReport, stepIndex );
-	const [ inputDraft, setInputDraft ] = useState( () =>
-		formatStepInput( step?.input, ability )
-	);
-	const [ inputError, setInputError ] = useState( false );
-	const lastInputContextRef = useRef( `${ stepIndex }::${ step?.ability }` );
-	const lastCommittedInputRef = useRef( step?.input );
 
 	const handleStepPatch = useCallback(
 		( patch ) => onUpdateStep( stepIndex, patch ),
@@ -429,54 +459,27 @@ function StepTab( {
 		[ stepIndex, step, ability, runStep, handleStepPatch ]
 	);
 
-	useEffect( () => {
-		const ctxKey = `${ stepIndex }::${ step?.ability }`;
-		if (
-			ctxKey === lastInputContextRef.current &&
-			step?.input === lastCommittedInputRef.current
-		) {
-			return;
-		}
-		lastInputContextRef.current = ctxKey;
-		lastCommittedInputRef.current = step?.input;
-		setInputDraft( formatStepInput( step?.input, ability ) );
-		setInputError( false );
-	}, [ stepIndex, step?.ability, step?.input, ability ] );
+	const stepValidation = useMemo(
+		() => validateStepInputs( step, ability, stepIndex ),
+		[ step, ability, stepIndex ]
+	);
 
 	if ( ! step ) {
 		return null;
 	}
 
-	const handleInputChange = ( text ) => {
-		setInputDraft( text );
-		if ( ability?.input_is_scalar ) {
-			const nextVal = parseStepInput( text, ability );
-			lastCommittedInputRef.current = nextVal;
-			setInputError( false );
-			onUpdateStep( stepIndex, { input: nextVal } );
-			return;
-		}
-		if ( ! text.trim() ) {
-			const empty = {};
-			lastCommittedInputRef.current = empty;
-			setInputError( false );
-			onUpdateStep( stepIndex, { input: empty } );
-			return;
-		}
-		try {
-			const parsed = JSON.parse( text ) || {};
-			lastCommittedInputRef.current = parsed;
-			setInputError( false );
-			onUpdateStep( stepIndex, { input: parsed } );
-		} catch {
-			setInputError( true );
-		}
-	};
-
 	const inputSummary =
 		ability?.input_summary?.summary || __( 'No input', 'baton' );
 	const outputSummary =
 		ability?.output_summary?.summary || __( 'Unknown', 'baton' );
+	const staticInputTitle =
+		stepValidation.missing.length > 0
+			? sprintf(
+					/* translators: %d: number of missing required input fields */
+					__( 'Static Input · %d missing', 'baton' ),
+					stepValidation.missing.length
+			  )
+			: __( 'Static Input', 'baton' );
 
 	return (
 		<div className="baton-inspector__panels">
@@ -522,33 +525,23 @@ function StepTab( {
 				</div>
 			</PanelBody>
 
-			<PanelBody title={ __( 'Static Input', 'baton' ) } initialOpen>
+			<PanelBody title={ staticInputTitle } initialOpen>
 				<p className="baton-inspector__help">
 					{ __(
 						'Base input merged before incoming Data Filter mappings.',
 						'baton'
 					) }
 				</p>
-				{ ability?.input_is_scalar ? (
-					<TextControl
-						label={ __( 'Value', 'baton' ) }
-						value={ inputDraft }
-						onChange={ handleInputChange }
-					/>
-				) : (
-					<TextareaControl
-						label={ __( 'JSON input', 'baton' ) }
-						value={ inputDraft }
-						onChange={ handleInputChange }
-						rows={ 5 }
-						className="baton-inspector__code-textarea"
-					/>
-				) }
-				{ inputError && (
-					<Notice status="error" isDismissible={ false }>
-						{ __( 'Invalid JSON — fix syntax to apply.', 'baton' ) }
-					</Notice>
-				) }
+				<SchemaInputForm
+					ability={ ability }
+					value={ step.input }
+					step={ step }
+					stepIndex={ stepIndex }
+					onChange={ ( nextInput ) =>
+						onUpdateStep( stepIndex, { input: nextInput } )
+					}
+					compact
+				/>
 				<div className="baton-inspector__row-actions">
 					<Button
 						variant="secondary"

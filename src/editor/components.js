@@ -13,13 +13,11 @@ import {
 	PanelBody,
 	SelectControl,
 	TextareaControl,
-	TextControl,
 } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
+import SchemaInputForm from './SchemaInputForm';
 import {
-	formatStepInput,
 	getAbility,
-	parseStepInput,
 	indentNestedLabel,
 	sanitizeMappingsForSave,
 	groupAbilitiesByCategory,
@@ -484,21 +482,22 @@ export function IoDetailPanel( {
 	const step = panel ? steps[ panel.stepIndex ] : null;
 	const ability = step ? getAbility( abilities, step.ability ) : null;
 	const isInput = panel?.kind === 'input';
-	const formattedInput = formatStepInput( step?.input, ability );
 
-	const [ inputDraft, setInputDraft ] = useState( formattedInput );
-	const [ jsonError, setJsonError ] = useState( null );
+	const [ initialSnapshot, setInitialSnapshot ] = useState( () =>
+		JSON.stringify( step?.input ?? null )
+	);
+	const [ hasJsonError, setHasJsonError ] = useState( false );
 
-	// Reset draft only when opening a different step/ability panel, not on each keystroke.
+	// Snapshot the initial input only when opening a different step/ability panel.
 	useEffect( () => {
 		if ( ! panel || ! isInput ) {
 			return;
 		}
-		setInputDraft(
-			formatStepInput( steps[ panel.stepIndex ]?.input, ability )
+		setInitialSnapshot(
+			JSON.stringify( steps[ panel.stepIndex ]?.input ?? null )
 		);
-		setJsonError( null );
-	}, [ panel?.stepIndex, panel?.kind, ability?.slug, isInput ] ); // eslint-disable-line react-hooks/exhaustive-deps -- avoid resetting draft while typing.
+		setHasJsonError( false );
+	}, [ panel?.stepIndex, panel?.kind, ability?.slug, isInput ] ); // eslint-disable-line react-hooks/exhaustive-deps -- snapshot only on panel open/switch.
 
 	if ( ! panel ) {
 		return null;
@@ -511,48 +510,19 @@ export function IoDetailPanel( {
 	const schema =
 		panel.kind === 'input' ? ability.input_schema : ability.output_schema;
 
-	const handleInputDraftChange = ( text ) => {
-		setInputDraft( text );
-
-		if ( ability.input_is_scalar ) {
-			onInputChange( panel.stepIndex, parseStepInput( text, ability ) );
-			setJsonError( null );
-			return;
-		}
-
-		if ( ! text || ! String( text ).trim() ) {
-			onInputChange( panel.stepIndex, {} );
-			setJsonError( null );
-			return;
-		}
-
-		try {
-			const parsed = JSON.parse( text );
-			onInputChange( panel.stepIndex, parsed ?? {} );
-			setJsonError( null );
-		} catch {
-			setJsonError(
-				__(
-					'Invalid JSON — keep editing or fix before saving the workflow.',
-					'baton'
-				)
-			);
-		}
-	};
-
 	const handleClose = () => {
-		setJsonError( null );
+		setHasJsonError( false );
 		onClose();
 	};
 
 	const isDirty =
-		isInput && inputDraft !== formatStepInput( step?.input, ability );
+		isInput && JSON.stringify( step?.input ?? null ) !== initialSnapshot;
 
 	return (
 		<Modal
 			title={
 				isInput
-					? `${ __( 'Ability input schema', 'baton' ) } — ${ __(
+					? `${ __( 'Step input & schema', 'baton' ) } — ${ __(
 							'Step',
 							'baton'
 					  ) } ${ panel.stepIndex + 1 }`
@@ -561,14 +531,9 @@ export function IoDetailPanel( {
 							'baton'
 					  ) } ${ panel.stepIndex + 1 }`
 			}
+			className="baton-io-modal"
 			onRequestClose={ handleClose }
 		>
-			<Notice status="info" isDismissible={ false }>
-				{ __(
-					'This is the ability’s declared contract (JSON Schema). It does not show your workflow mappings — configure those in the data filter nodes between steps.',
-					'baton'
-				) }
-			</Notice>
 			<p className="description">
 				<strong>{ ability.label }</strong>
 				<br />
@@ -577,55 +542,46 @@ export function IoDetailPanel( {
 			{ ability.description && (
 				<p className="description">{ ability.description }</p>
 			) }
-			<Panel>
-				<PanelBody title={ __( 'JSON Schema', 'baton' ) } initialOpen>
-					<pre className="baton-schema-pre">
-						{ JSON.stringify( schema || {}, null, 2 ) }
-					</pre>
-				</PanelBody>
-			</Panel>
 			{ isInput && (
 				<div className="baton-static-input">
-					{ jsonError && (
-						<Notice status="warning" isDismissible={ false }>
-							{ jsonError }
-						</Notice>
-					) }
-					{ ability.input_is_scalar ? (
-						<TextControl
-							label={ __(
-								'Static input (optional override)',
-								'baton'
-							) }
-							help={ __(
-								'Fixed value merged at run time; overrides data filter mappings for this step.',
-								'baton'
-							) }
-							value={ inputDraft }
-							onChange={ handleInputDraftChange }
-						/>
-					) : (
-						<TextareaControl
-							label={ __( 'Static input (JSON)', 'baton' ) }
-							help={ __(
-								'Fixed fields merged at run time; overrides matching keys from data filters.',
-								'baton'
-							) }
-							value={ inputDraft }
-							onChange={ handleInputDraftChange }
-							rows={ 6 }
-						/>
-					) }
+					<p className="description">
+						{ __(
+							'Static input merged at run time before incoming Data Filter mappings.',
+							'baton'
+						) }
+					</p>
+					<SchemaInputForm
+						ability={ ability }
+						value={ step?.input }
+						step={ step }
+						stepIndex={ panel.stepIndex }
+						onChange={ ( nextInput ) =>
+							onInputChange( panel.stepIndex, nextInput )
+						}
+						onJsonErrorChange={ setHasJsonError }
+					/>
 				</div>
 			) }
+			<div className="baton-io-modal__schema">
+				<Panel>
+					<PanelBody
+						title={ __( 'JSON Schema', 'baton' ) }
+						initialOpen={ ! isInput }
+					>
+						<pre className="baton-schema-pre">
+							{ JSON.stringify( schema || {}, null, 2 ) }
+						</pre>
+					</PanelBody>
+				</Panel>
+			</div>
 			<div className="baton-modal-actions">
 				{ isDirty ? (
 					<Button
 						variant="primary"
-						disabled={ !! jsonError }
+						disabled={ hasJsonError }
 						isBusy={ !! saving }
 						onClick={ () => {
-							setJsonError( null );
+							setHasJsonError( false );
 							if ( typeof onSave === 'function' ) {
 								onSave( handleClose );
 							}
