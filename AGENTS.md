@@ -158,6 +158,7 @@ The Edit Workflow screen is a full-viewport Gutenberg-style Studio workspace (`d
 - **Node canvas** (`src/editor/NodeView.js` + `src/editor/canvas-engine.js`): freeform 2D canvas built on `@ui-sdk/core` (`createViewport`, `createMove`, `createConnect`, `createLasso`, `bindDrag`, `bindDragPreview`, `createUndoStack`, `announce`) inside `@wordpress/element` (React 18 / WP 6.9 compatible). Compact scannable ability cards, port-to-port wiring, marquee lasso selection, snap guides, auto-arrange, collapsible category-accordion Ability Inserter, and live run status badges. Non-linear prototype edges are persisted in `localStorage` (`batonFreeformEdges:{postId|'draft'}`) with a warning banner while the runner stays sequential.
 - **Stack view** (`src/editor/App.js`): vertical step cards with data-filter slots; permanent, first-class accessible fallback.
 - **Studio Shell & Inspector** (`src/editor/Shell.js`, `src/editor/Inspector.js`, `src/editor/ConsoleDrawer.js`, `src/editor/extensions.js`, `src/editor/channels.js`): single sticky top bar, collapsible contextual right Inspector (`Workflow` tab + `Input` / `Step N` / `Data filter` selection tab with modal expand escape hatches), collapsed-by-default bottom Dev Console drawer (`Run` + registered `Saved Values & Logs` tab), and WordPress `SlotFill` + `window.BatonStudio` registries (`WorkflowInspector`, `StepInspector`, `Channels`, `ConsoleTabs`, `HeaderActions`) for Free/Pro modularity.
+- **Schema-driven step input forms & wire-aware validation** (`src/editor/SchemaInputForm.js`, `src/editor/schema-form-utils.js`): renders WP-native `@wordpress/components` controls directly from each ability's `input_schema` (with Form | Raw JSON lossless toggle, progressive disclosure for optional fields, expand-on-focus `FormTokenField` suggestions for `enum[]`, inline JSON fallbacks for complex sub-properties, and `x-baton: context` exclusion) in both the Step Inspector and shared `IoDetailPanel` modal. `validateStepInputs()` evaluates top-level and nested required fields against `step.input` + incoming Data Filter wires (showing `"Mapped from Step N"` / `"Mapped from Input"` pills when satisfied and pre-run warning badges on Node canvas cards and Stack view cards when missing), and flags empty `format`-constrained strings or `minItems` arrays. `Baton_Ability_Catalog::generate_example_input()` recurses only into `required` nested objects (leaving optional-only query abilities cleanly empty), and `Baton_Workflow_Runner::execute_ability()` coerces mapped ints/floats/bools/arrays/objects to strings right before `WP_Ability::execute()` (post-loop) when a target schema explicitly expects `type: string`.
 - **Layout**: node positions persist in `_baton_editor_layout`, pruned to definition ids.
 
 ## Project layout
@@ -198,6 +199,8 @@ src/
   editor/NodeView.js      # Freeform 2D node canvas (@ui-sdk/core) + Ability Inserter
   editor/canvas-engine.js # @ui-sdk/core viewport/move/connect/lasso/snap/auto-arrange engine
   editor/Inspector.js     # Collapsible right Inspector (Workflow | Input / Step / Data filter)
+  editor/SchemaInputForm.js    # WP-native schema-driven static input form + Form/JSON toggle
+  editor/schema-form-utils.js  # Pure JSON Schema introspection, path helpers & wire-aware validation
   editor/ConsoleDrawer.js # Collapsible bottom Dev Console drawer (Run tab + registered tabs)
   editor/extensions.js    # SlotFill seams & window.BatonStudio registries (Free/Pro ready)
   editor/channels.js      # Built-in REST / WP-CLI / MCP channel descriptors
@@ -218,11 +221,13 @@ assets/
 tests/
   bootstrap.php           # wp-env phpunit bootstrap
   mcp-adapter-stub.php    # MCP Adapter test shim (adapter classes not installable in wp-env; outside tests/php — see AGENTS)
-  php/                    # Test_* classes (incl. Test_Saved_Values, Test_Run_Viewer)
+  php/                    # Test_* classes (incl. Test_Ability_Catalog, Test_Saved_Values, Test_Run_Viewer)
   php/Test_Telemetry.php            # Telemetry consent/kill-switch/milestone/privacy tests
   php/Test_Telemetry_Uninstall.php  # Uninstall telemetry cleanup assertions
   php/wp-cli-stub.php     # WP-CLI test shim
   php/fixtures/           # Registered test abilities for integration tests
+  js/
+    schema-form-utils.test.mjs      # Node unit tests for schema-form-utils.js
 ```
 
 ## Development commands
@@ -271,9 +276,11 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 
 ## Known gaps / roadmap
 
-- **Canvas overhaul** (planned next phase — see [docs/canvas-overhaul-plan.md](docs/canvas-overhaul-plan.md)): persisted chain reordering from node drags and other advanced drag-and-drop workflow building, plus mapping auto-suggest from schema paths.
-- **CLI & MCP external surfaces** — **Done (B2/B3/B4):** per-workflow opt-in REST + WP-CLI + MCP exposure (`_baton_external_surfaces` = `['rest']`, `['cli']`, and/or `['mcp']`). MCP is implemented through the canonical WordPress MCP Adapter plugin (default-server tool nomination via its documented config filter, `baton_run_workflow_{id}` tool names) and stays a silent no-op while the adapter is inactive.
-- **Telemetry** — implemented in-plugin (see above); the ingest service is the separate `baton-telemetry` Convex repo (dev `neighborly-perch-471`, prod `determined-guineapig-379`), deployed and wired into `Baton_Telemetry::ENDPOINT`. Alpha is default-on with the Tools → Baton consent card; **flip `DEFAULT_ENABLED` to `false` before Open Beta or WordPress.org submission**.
+- **Canvas follow-ups** (core Studio & freeform canvas shipped in `0.6.0-alpha` — see [docs/canvas-overhaul-plan.md](docs/canvas-overhaul-plan.md)): persisted chain reordering from node drags and mapping auto-suggest from schema paths.
+- **Workflow `initial_input` forms & Command Palette prompts** (#18): typed schema authoring for workflow-level `initial_input` and optional pre-run input modal when launched from the Command Palette.
+- **Dynamic site-data pickers** (#29): combobox suggestion providers for non-enum fields (users, post types, terms, IDs) decoupled from `SchemaInputForm`.
+- **String interpolation / variable placeholders** in step static inputs (e.g. composing templated log messages from upstream outputs).
+- **Telemetry pre-beta gate**: ingest lives in the separate `baton-telemetry` Convex repo (dev `neighborly-perch-471`, prod `determined-guineapig-379`), wired into `Baton_Telemetry::ENDPOINT`. Alpha is default-on with the Tools → Baton consent card; **flip `DEFAULT_ENABLED` to `false` before Open Beta or WordPress.org submission**.
 - ActionScheduler integration for scheduling step/workflow execution.
 - Retention controls for saved values (automatic pruning; log rows are the first justified candidate).
 - Code snippet nodes for fully custom data processing.
