@@ -19,7 +19,7 @@ import {
 	useRef,
 	useState,
 } from '@wordpress/element';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import {
 	announce,
 	bindDrag,
@@ -37,6 +37,7 @@ import {
 	groupAbilitiesByCategory,
 } from './utils';
 import { resolveLayout, runStepForIndex, sanitizeStepId } from './graph';
+import { validateStepInputs } from './schema-form-utils';
 import {
 	DEFAULT_NODE_HEIGHT,
 	DEFAULT_NODE_WIDTH,
@@ -167,6 +168,28 @@ function RunBadge( { runStep } ) {
 			title={ title }
 		>
 			{ glyph }
+		</span>
+	);
+}
+
+function ValidationBadge( { missing } ) {
+	if ( ! missing || ! missing.length ) {
+		return null;
+	}
+	const paths = missing.map( ( m ) => m.path ).join( ', ' );
+	const title = sprintf(
+		/* translators: %s: comma-separated list of missing required input paths */
+		__( 'Missing required input: %s', 'baton' ),
+		paths
+	);
+
+	return (
+		<span
+			className="baton-node__run-badge baton-run-badge--prewarn"
+			title={ title }
+			aria-label={ title }
+		>
+			!
 		</span>
 	);
 }
@@ -1893,6 +1916,25 @@ export default function NodeView( {
 							const hasLoop = Boolean( step.loop?.field );
 							const filterCount = ( step.input_mappings || [] )
 								.length;
+							const validation = validateStepInputs(
+								step,
+								ability,
+								stepIndex
+							);
+							const missingFields = validation.missing;
+							const hasMissing = missingFields.length > 0;
+							const missingTooltip = hasMissing
+								? sprintf(
+										/* translators: %s: comma-separated list of missing required input paths */
+										__(
+											'Missing required input: %s',
+											'baton'
+										),
+										missingFields
+											.map( ( m ) => m.path )
+											.join( ', ' )
+								  )
+								: '';
 
 							return (
 								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
@@ -1912,7 +1954,11 @@ export default function NodeView( {
 									}
 									className={ `baton-compact-node baton-compact-node--ability${
 										isSelected ? ' is-selected' : ''
-									}${ isDragging ? ' is-dragging' : '' }` }
+									}${ isDragging ? ' is-dragging' : '' }${
+										hasMissing && ! runStep
+											? ' has-missing-input'
+											: ''
+									}` }
 									style={ {
 										left: `${ pos.x }px`,
 										top: `${ pos.y }px`,
@@ -1957,8 +2003,12 @@ export default function NodeView( {
 												stepIndex + 1
 											) }
 										</span>
-										{ runStep && (
+										{ runStep ? (
 											<RunBadge runStep={ runStep } />
+										) : (
+											<ValidationBadge
+												missing={ missingFields }
+											/>
 										) }
 									</div>
 
@@ -1982,8 +2032,36 @@ export default function NodeView( {
 
 									{ ( hasLoop ||
 										hasInput ||
-										filterCount > 0 ) && (
+										filterCount > 0 ||
+										hasMissing ) && (
 										<div className="baton-compact-node__meta">
+											{ hasMissing && (
+												<span
+													className="baton-compact-node__chip baton-compact-node__chip--warn"
+													title={ missingTooltip }
+												>
+													{ missingFields.length === 1
+														? sprintf(
+																/* translators: %s: missing required input path */
+																__(
+																	'Missing: %s',
+																	'baton'
+																),
+																missingFields[ 0 ]
+																	.path
+														  )
+														: sprintf(
+																/* translators: %d: count of missing required fields */
+																_n(
+																	'%d required',
+																	'%d required',
+																	missingFields.length,
+																	'baton'
+																),
+																missingFields.length
+														  ) }
+												</span>
+											) }
 											{ hasLoop && (
 												<span className="baton-compact-node__chip baton-compact-node__chip--loop">
 													{ __( '↻ Loop', 'baton' ) }

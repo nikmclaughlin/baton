@@ -438,6 +438,11 @@ final class Baton_Workflow_Runner {
 	}
 
 	/**
+	 * Maximum nesting depth for schema-aware string coercion.
+	 */
+	private const MAX_COERCE_DEPTH = 5;
+
+	/**
 	 * Execute an ability with appropriate input.
 	 *
 	 * @param WP_Ability $ability Ability instance.
@@ -465,6 +470,109 @@ final class Baton_Workflow_Runner {
 			return $ability->execute( null );
 		}
 
+		$input = self::coerce_input_for_schema( $input, $input_schema );
+
 		return $ability->execute( $input );
+	}
+
+	/**
+	 * Coerce resolved values to strings when the target ability's JSON Schema
+	 * explicitly expects a `string` (e.g. mapping a numeric count, boolean, or
+	 * array/object into `baton/log`'s `message` field).
+	 *
+	 * Runs right before `WP_Ability::execute()` — after loop unwrapping — so
+	 * wildcard arrays intended for `step.loop` remain iterable arrays until
+	 * each individual iteration executes.
+	 *
+	 * @param mixed                $value  Resolved input value.
+	 * @param array<string, mixed> $schema Target JSON Schema fragment.
+	 * @param int                  $depth  Current recursion depth.
+	 * @return mixed
+	 */
+	private static function coerce_input_for_schema( $value, array $schema, int $depth = 0 ) {
+		if ( $depth >= self::MAX_COERCE_DEPTH || null === $value || empty( $schema ) ) {
+			return $value;
+		}
+
+		$non_null_types = self::extract_non_null_schema_types( $schema );
+
+		if ( array( 'string' ) === $non_null_types ) {
+			if ( is_string( $value ) ) {
+				return $value;
+			}
+			if ( is_bool( $value ) ) {
+				return $value ? 'true' : 'false';
+			}
+			if ( is_int( $value ) || is_float( $value ) ) {
+				return (string) $value;
+			}
+			if ( is_array( $value ) || is_object( $value ) ) {
+				$encoded = wp_json_encode( $value );
+				return false !== $encoded ? $encoded : '';
+			}
+			return $value;
+		}
+
+		if (
+			in_array( 'object', $non_null_types, true )
+			&& is_array( $value )
+			&& isset( $schema['properties'] )
+			&& is_array( $schema['properties'] )
+		) {
+			foreach ( $schema['properties'] as $key => $prop_schema ) {
+				if ( array_key_exists( $key, $value ) && is_array( $prop_schema ) ) {
+					$value[ $key ] = self::coerce_input_for_schema( $value[ $key ], $prop_schema, $depth + 1 );
+				}
+			}
+			return $value;
+		}
+
+		if (
+			in_array( 'array', $non_null_types, true )
+			&& is_array( $value )
+			&& isset( $schema['items'] )
+			&& is_array( $schema['items'] )
+		) {
+			foreach ( $value as $idx => $item ) {
+				$value[ $idx ] = self::coerce_input_for_schema( $item, $schema['items'], $depth + 1 );
+			}
+			return $value;
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Extract non-null JSON Schema type strings from a schema fragment.
+	 *
+	 * @param array<string, mixed> $schema Schema fragment.
+	 * @return array<int, string>
+	 */
+	private static function extract_non_null_schema_types( array $schema ): array {
+		$raw_type = $schema['type'] ?? null;
+
+		if ( is_string( $raw_type ) ) {
+			return 'null' === $raw_type ? array() : array( $raw_type );
+		}
+
+		if ( is_array( $raw_type ) ) {
+			$types = array();
+			foreach ( $raw_type as $t ) {
+				if ( is_string( $t ) && 'null' !== $t ) {
+					$types[] = $t;
+				}
+			}
+			return $types;
+		}
+
+		if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
+			return array( 'object' );
+		}
+
+		if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
+			return array( 'array' );
+		}
+
+		return array();
 	}
 }

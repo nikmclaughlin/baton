@@ -103,6 +103,16 @@ export function formatStepInput( value, ability ) {
 	if ( ability?.input_is_scalar && typeof value === 'string' ) {
 		return value;
 	}
+	// PHP wp_json_encode() serializes empty associative arrays as `[]`; render
+	// empty object-schema inputs as `{}` so Raw JSON stays accurate.
+	if (
+		! ability?.input_is_scalar &&
+		Array.isArray( value ) &&
+		value.length === 0 &&
+		ability?.input_schema?.type !== 'array'
+	) {
+		return stringifyJson( {} );
+	}
 	return stringifyJson( value );
 }
 
@@ -223,7 +233,13 @@ export function applyAbilityChange( step, slug, abilities ) {
 	const ability = getAbility( abilities, slug );
 	let input = {};
 	if ( ability ) {
-		input = ability.example_input ?? ( ability.input_is_scalar ? '' : {} );
+		if ( ability.input_is_scalar ) {
+			input = ability.example_input ?? '';
+		} else {
+			const ex = ability.example_input;
+			input =
+				ex && typeof ex === 'object' && ! Array.isArray( ex ) ? ex : {};
+		}
 	}
 	return {
 		...step,

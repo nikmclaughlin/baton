@@ -6,13 +6,14 @@ import {
 	CardHeader,
 	Notice,
 } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import {
 	applyAbilityChange,
 	defaultStep,
 	getAbility,
 	mappingRowLabel,
 } from './utils';
+import { validateStepInputs } from './schema-form-utils';
 import {
 	AbilitySelect,
 	InitialInputPanel,
@@ -192,9 +193,15 @@ function StepCard( {
 	const outputSummary =
 		ability?.output_summary?.summary || __( 'Unknown', 'baton' );
 	const isSingleInput = ability?.input_summary?.kind === 'single_value';
+	const validation = validateStepInputs( step, ability, index );
+	const missingFields = validation.missing;
 
 	return (
-		<Card className="baton-step-card">
+		<Card
+			className={ `baton-step-card${
+				missingFields.length > 0 ? ' has-missing-input' : ''
+			}` }
+		>
 			<CardHeader>
 				<div className="baton-step-card__header">
 					<div>
@@ -243,6 +250,32 @@ function StepCard( {
 					abilities={ abilities }
 					onChange={ onAbilityChange }
 				/>
+				{ missingFields.length > 0 && (
+					<button
+						type="button"
+						className="baton-step-card__missing-banner"
+						onClick={ () => onIoClick( index, 'input' ) }
+					>
+						<span
+							className="baton-step-card__missing-dot"
+							aria-hidden="true"
+						>
+							!
+						</span>
+						<span>
+							{ sprintf(
+								/* translators: %s: comma-separated list of missing required input paths */
+								__( 'Missing required input: %s', 'baton' ),
+								missingFields
+									.map( ( m ) => m.path )
+									.join( ', ' )
+							) }
+						</span>
+						<span className="baton-step-card__missing-cta">
+							{ __( 'Configure →', 'baton' ) }
+						</span>
+					</button>
+				) }
 				<div className="baton-schema-section">
 					<p className="baton-schema-section__heading">
 						{ __( 'Ability contract (schema)', 'baton' ) }
@@ -255,8 +288,8 @@ function StepCard( {
 					</p>
 					<div className="baton-io-row">
 						<IoChip
-							label={ __( 'Input schema', 'baton' ) }
-							sublabel={ __( 'declared input', 'baton' ) }
+							label={ __( 'Input & schema', 'baton' ) }
+							sublabel={ __( 'static input · schema', 'baton' ) }
 							summary={ inputSummary }
 							isSingleValue={ isSingleInput }
 							onClick={ () => onIoClick( index, 'input' ) }
