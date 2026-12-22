@@ -4,7 +4,7 @@ Tags: workflow, abilities, automation, admin
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.6.0-alpha
+Stable tag: 0.6.1-alpha
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -84,6 +84,14 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 
 == Changelog ==
 
+= 0.6.1-alpha =
+* Add schema-driven WordPress-native input forms for step Static Input (in both the Step Inspector and expanded input modal, across Node canvas and Stack view) with a lossless Form | Raw JSON toggle, progressive disclosure for optional fields, expand-on-focus suggestions for `enum[]` token arrays, and inline JSON fallbacks for complex sub-properties.
+* Add wire-aware pre-run validation: required fields (including nested required fields such as `where.type`) satisfied by incoming Data Filter mappings display quiet "Mapped from Step N" / "Mapped from Input" indicators, while missing required inputs highlight inline and surface pre-run warning badges on step cards/nodes.
+* Update `Baton_Ability_Catalog::generate_example_input()` to recurse into nested `required` object schemas while leaving optional-only query abilities cleanly empty (`{}`) instead of seeding invalid placeholder filters.
+* Add schema-aware string coercion in `Baton_Workflow_Runner` right before ability execution so mapped integers, booleans, and arrays/objects coerce cleanly when a target ability expects `type: string` (e.g. logging values with `baton/log`).
+* Fix clipboard copy buttons in the Studio Inspector on non-HTTPS local development sites by adding a fallback copy path.
+* Update the WordPress Playground blueprint to WordPress 7.2 with starter content, the WordPress AI plugin, and a seeded sample workflow.
+
 = 0.6.0-alpha =
 * Redesign Edit Workflow as a full-viewport WordPress-native Studio with synced freeform Node Canvas (`@ui-sdk/core`: port-to-port wiring, marquee lasso selection, snap guides, auto-arrange, collapsible category-accordion Ability Inserter, and live run badges) and Stack view, collapsible right Inspector, and bottom Dev Console drawer.
 * Migrate admin workflow save and run actions to the Baton REST API (`baton/v1`) and persist the selected editor view in `localStorage`.
@@ -125,6 +133,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page for the full history.
 
 == Upgrade Notice ==
+
+= 0.6.1-alpha =
+Pre-release alpha. Adds schema-driven step input forms with Form/JSON toggle, wire-aware pre-run validation, schema-aware string coercion when mapping into string inputs (such as `baton/log`), and cleaner defaults for optional-only query abilities.
 
 = 0.6.0-alpha =
 Pre-release alpha. Major release: redesigned Workflow Studio canvas editor, Baton Utilities persistence & saved-values viewer, opt-in REST/WP-CLI/MCP external execution, Command Palette runs, WordPress 7.2 Abilities API support, and opt-out alpha telemetry.
