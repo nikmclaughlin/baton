@@ -366,9 +366,13 @@ final class Baton_Workflow_CPT {
 		}
 
 		if ( ! isset( $raw['steps'] ) || ! is_array( $raw['steps'] ) ) {
+			if ( array_key_exists( 'edges', $raw ) && is_array( $raw['edges'] ) ) {
+				$definition['edges'] = array();
+			}
 			return $definition;
 		}
 
+		$kept_raw_steps = array();
 		foreach ( $raw['steps'] as $step ) {
 			if ( ! is_array( $step ) ) {
 				continue;
@@ -379,20 +383,37 @@ final class Baton_Workflow_CPT {
 				continue;
 			}
 
-			$input = Baton_Input_Sanitizer::sanitize_input_array( $step['input'] ?? array() );
+			$kept_raw_steps[] = $step;
+		}
+
+		$resolved_ids = Baton_Workflow_Graph::resolve_step_ids( $kept_raw_steps );
+		$all_step_ids = array_values( $resolved_ids['ids_by_index'] );
+
+		foreach ( $kept_raw_steps as $idx => $step ) {
+			$ability     = sanitize_text_field( (string) $step['ability'] );
+			$input       = Baton_Input_Sanitizer::sanitize_input_array( $step['input'] ?? array() );
+			$own_step_id = $resolved_ids['ids_by_index'][ $idx ] ?? '';
+			$other_ids   = array_values(
+				array_filter(
+					$all_step_ids,
+					static function ( string $candidate ) use ( $own_step_id ): bool {
+						return $candidate !== $own_step_id;
+					}
+				)
+			);
 
 			$clean_step = array(
 				'ability'             => $ability,
 				'input'               => $input,
 				'use_previous_output' => ! empty( $step['use_previous_output'] ),
-				'input_mappings'      => Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array() ),
+				'input_mappings'      => Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array(), $other_ids ),
 			);
 
-			// Stable editor node id (optional; runner ignores it). Sanitized
-			// string, length-capped, so layout persistence can key off it.
+			// Stable editor/graph node id (optional on legacy definitions).
+			// Sanitized string, length-capped, never colliding with 'input'.
 			if ( isset( $step['id'] ) && is_string( $step['id'] ) ) {
-				$step_id = substr( sanitize_key( (string) $step['id'] ), 0, 40 );
-				if ( '' !== $step_id ) {
+				$step_id = Baton_Workflow_Graph::sanitize_node_id( $step['id'] );
+				if ( '' !== $step_id && Baton_Workflow_Graph::INPUT_NODE_ID !== $step_id ) {
 					$clean_step['id'] = $step_id;
 				}
 			}
@@ -411,6 +432,12 @@ final class Baton_Workflow_CPT {
 			}
 
 			$definition['steps'][] = $clean_step;
+		}
+
+		// Optional persisted DAG edges. Omit when absent so legacy linear
+		// definitions stay untouched and infer linear edges at runtime.
+		if ( array_key_exists( 'edges', $raw ) && is_array( $raw['edges'] ) ) {
+			$definition['edges'] = Baton_Workflow_Graph::sanitize_edges( $raw['edges'], $all_step_ids );
 		}
 
 		return $definition;

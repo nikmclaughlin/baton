@@ -222,8 +222,12 @@ final class Baton_Workflow_Abilities {
 	}
 
 	/**
-	 * Output schema for a workflow ability: inferred from the workflow's
-	 * last step.
+	 * Output schema for a workflow ability: inferred from its terminal (sink)
+	 * step(s).
+	 *
+	 * - 1 terminal (sink) step: inherits that step's output schema directly.
+	 * - >1 terminal (sink) steps: object schema with per-sink properties keyed
+	 *   by `step_id`.
 	 *
 	 * The same schema the registered ability advertises, exposed for
 	 * serialization boundaries that need to honor it — e.g. the MCP tool
@@ -235,50 +239,101 @@ final class Baton_Workflow_Abilities {
 	 * @return array<string, mixed>
 	 */
 	public static function get_output_schema( int $post_id ): array {
-		return self::infer_output_schema( Baton_Workflow_CPT::get_definition( $post_id ) );
+		return self::infer_output_schema( Baton_Workflow_CPT::get_definition( $post_id ), array( $post_id ) );
 	}
 
 	/**
-	 * Infer output schema from the last step ability when possible.
+	 * Infer output schema from the workflow's terminal (sink) step(s).
 	 *
-	 * @param array<string, mixed> $definition Workflow definition.
+	 * @param array<string, mixed> $definition  Workflow definition.
+	 * @param array<int, int>      $visited_ids Workflow post IDs already visited (cycle guard).
 	 * @return array<string, mixed>
 	 */
-	private static function infer_output_schema( array $definition ): array {
-		$steps = $definition['steps'] ?? array();
-		if ( empty( $steps ) ) {
-			return array(
-				'type'                 => 'object',
-				'additionalProperties' => true,
-			);
-		}
-
-		$last = end( $steps );
-		$slug = is_array( $last ) && isset( $last['ability'] ) ? (string) $last['ability'] : '';
-
-		if ( '' !== $slug ) {
-			$nested_id = self::parse_workflow_ability_id( $slug );
-			if ( null !== $nested_id ) {
-				$nested_def = Baton_Workflow_CPT::get_definition( $nested_id );
-				$nested_out = self::infer_output_schema( $nested_def );
-				if ( ! empty( $nested_out ) ) {
-					return $nested_out;
-				}
-			}
-
-			$ability = wp_get_ability( $slug );
-			if ( $ability ) {
-				$schema = $ability->get_output_schema();
-				if ( ! empty( $schema ) ) {
-					return $schema;
-				}
-			}
-		}
-
-		return array(
+	private static function infer_output_schema( array $definition, array $visited_ids = array() ): array {
+		$fallback = array(
 			'type'                 => 'object',
 			'additionalProperties' => true,
 		);
+
+		$steps = $definition['steps'] ?? array();
+		if ( empty( $steps ) || ! is_array( $steps ) ) {
+			return $fallback;
+		}
+
+		$graph = Baton_Workflow_Graph::analyze( $definition );
+		if ( $graph['has_cycle'] ) {
+			return $fallback;
+		}
+
+		$sinks = $graph['sinks'];
+		if ( empty( $sinks ) ) {
+			return $fallback;
+		}
+
+		if ( 1 === count( $sinks ) ) {
+			$sink_index = $graph['index_by_id'][ $sinks[0] ] ?? null;
+			$sink_step  = null !== $sink_index && is_array( $steps[ $sink_index ] ?? null )
+				? $steps[ $sink_index ]
+				: null;
+
+			return self::infer_step_output_schema( $sink_step, $visited_ids );
+		}
+
+		$properties = array();
+		foreach ( $sinks as $sink_id ) {
+			$sink_index             = $graph['index_by_id'][ $sink_id ] ?? null;
+			$sink_step              = null !== $sink_index && is_array( $steps[ $sink_index ] ?? null )
+				? $steps[ $sink_index ]
+				: null;
+			$properties[ $sink_id ] = self::infer_step_output_schema( $sink_step, $visited_ids );
+		}
+
+		return array(
+			'type'       => 'object',
+			'properties' => $properties,
+		);
+	}
+
+	/**
+	 * Infer the output schema for a single step definition.
+	 *
+	 * @param array<string, mixed>|null $step        Step definition.
+	 * @param array<int, int>           $visited_ids Visited nested workflow IDs.
+	 * @return array<string, mixed>
+	 */
+	private static function infer_step_output_schema( ?array $step, array $visited_ids ): array {
+		$fallback = array(
+			'type'                 => 'object',
+			'additionalProperties' => true,
+		);
+
+		$slug = is_array( $step ) && isset( $step['ability'] ) ? (string) $step['ability'] : '';
+		if ( '' === $slug ) {
+			return $fallback;
+		}
+
+		$nested_id = self::parse_workflow_ability_id( $slug );
+		if ( null !== $nested_id ) {
+			if ( in_array( $nested_id, $visited_ids, true ) ) {
+				return $fallback;
+			}
+			$nested_def    = Baton_Workflow_CPT::get_definition( $nested_id );
+			$visited_ids[] = $nested_id;
+			$nested_out    = self::infer_output_schema( $nested_def, $visited_ids );
+			if ( ! empty( $nested_out ) ) {
+				return $nested_out;
+			}
+		}
+
+		$ability = wp_get_ability( $slug );
+		if ( $ability ) {
+			$schema = $ability->get_output_schema();
+			if ( ! empty( $schema ) ) {
+				return $schema;
+			}
+		}
+
+		return $fallback;
 	}
 
 	/**
@@ -286,13 +341,14 @@ final class Baton_Workflow_Abilities {
 	 *
 	 * Shared pre/post run semantics for every channel that funnels into the
 	 * runner with a caller input override: sanitize the input into
-	 * initial_input, run, and resolve the success payload (the raw
-	 * last-step output). Callers handle channel-specific concerns around
-	 * this (e.g. external-run log rows, WP_Error wrapping).
+	 * initial_input, run, and resolve the success payload (single-sink output
+	 * directly, or `{ [step_id]: output }` map for multi-sink workflows).
+	 * Callers handle channel-specific concerns around this (e.g. external-run
+	 * log rows, WP_Error wrapping).
 	 *
 	 * @param int   $post_id Workflow post ID.
 	 * @param mixed $input   Optional workflow input.
-	 * @return array{report: array<string, mixed>, output: mixed} Runner report plus last-step output (null when nothing ran).
+	 * @return array{report: array<string, mixed>, output: mixed} Runner report plus terminal workflow output (null when nothing ran).
 	 */
 	public static function run_workflow( int $post_id, $input = null ): array {
 		$definition = Baton_Workflow_CPT::get_definition( $post_id );
@@ -302,15 +358,7 @@ final class Baton_Workflow_Abilities {
 		}
 
 		$report = Baton_Workflow_Runner::run( $definition, $post_id );
-
-		$output = null;
-		if ( ! empty( $report['success'] ) ) {
-			$steps = $report['steps'] ?? array();
-			if ( ! empty( $steps ) ) {
-				$last   = end( $steps );
-				$output = $last['output'] ?? null;
-			}
-		}
+		$output = Baton_Workflow_Runner::extract_workflow_output( $report, $definition );
 
 		return array(
 			'report' => $report,

@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Runs workflow steps sequentially via the Abilities API.
+ * Runs workflow steps in deterministic topological order via the Abilities API.
  */
 final class Baton_Workflow_Runner {
 
@@ -57,9 +57,25 @@ final class Baton_Workflow_Runner {
 			return $report;
 		}
 
-		$previous_output = null;
+		$graph = Baton_Workflow_Graph::analyze( $definition );
 
-		foreach ( $steps as $index => $step ) {
+		if ( $graph['has_cycle'] ) {
+			$report['success'] = false;
+			$report['error']   = __( 'Workflow graph contains a cycle: steps cannot depend on themselves directly or indirectly.', 'baton' );
+			return $report;
+		}
+
+		$all_step_ids    = array_values( $graph['ids_by_index'] );
+		$outputs_by_step = array();
+		$topo_pos        = array();
+		foreach ( $graph['order'] as $pos => $ordered_id ) {
+			$topo_pos[ $ordered_id ] = $pos;
+		}
+
+		foreach ( $graph['order'] as $step_id ) {
+			$index = $graph['index_by_id'][ $step_id ];
+			$step  = $steps[ $index ] ?? null;
+
 			if ( ! is_array( $step ) ) {
 				continue;
 			}
@@ -67,10 +83,13 @@ final class Baton_Workflow_Runner {
 			$ability_slug = isset( $step['ability'] ) ? sanitize_text_field( (string) $step['ability'] ) : '';
 			$static_input = $step['input'] ?? array();
 			$use_previous = ! empty( $step['use_previous_output'] );
-			$mappings     = Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array() );
+			$parent_ids   = $graph['parents'][ $step_id ] ?? array();
+			$mappings     = Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array(), $all_step_ids );
+			$mappings     = self::sort_mappings_for_step( $mappings, $parent_ids, $topo_pos );
 
 			$step_report = array(
 				'index'   => (int) $index,
+				'step_id' => $step_id,
 				'ability' => $ability_slug,
 				'success' => false,
 			);
@@ -98,18 +117,30 @@ final class Baton_Workflow_Runner {
 
 			$input_schema = $ability->get_input_schema();
 
+			$previous_output = null;
+			if ( ! empty( $parent_ids ) ) {
+				$last_parent     = $parent_ids[ count( $parent_ids ) - 1 ];
+				$previous_output = array_key_exists( $last_parent, $outputs_by_step )
+					? $outputs_by_step[ $last_parent ]
+					: null;
+			}
+
+			$step_initial_input = ! empty( $graph['has_input_edge'][ $step_id ] )
+				? $initial_input
+				: array();
+
 			$resolved = self::resolve_step_input(
 				$static_input,
 				$use_previous,
 				$previous_output,
-				0 === (int) $index ? $initial_input : array(),
+				$step_initial_input,
 				$mappings,
-				$input_schema
+				$input_schema,
+				$outputs_by_step
 			);
 
 			// Runner-filled execution context (run_id, workflow_id, step_id)
 			// for abilities whose input schema declares the fields.
-			$step_id           = self::resolve_step_id( $step, (int) $index );
 			$resolved['input'] = self::inject_step_context( $ability, $resolved['input'], $run_id, $workflow_id, $step_id );
 
 			$step_report['input']    = $resolved['input'];
@@ -133,14 +164,14 @@ final class Baton_Workflow_Runner {
 						__( 'Loop field "%s" is empty; step skipped.', 'baton' ),
 						$loop_field
 					);
-					$step_report['success'] = true;
-					$step_report['output']  = array();
-					$step_report['loop']    = array(
+					$step_report['success']      = true;
+					$step_report['output']       = array();
+					$step_report['loop']         = array(
 						'field'      => $loop_field,
 						'iterations' => 0,
 					);
-					$report['steps'][]      = $step_report;
-					$previous_output        = array();
+					$report['steps'][]           = $step_report;
+					$outputs_by_step[ $step_id ] = array();
 					continue;
 				}
 
@@ -195,14 +226,14 @@ final class Baton_Workflow_Runner {
 					break;
 				}
 
-				$step_report['success'] = true;
-				$step_report['output']  = $outputs;
-				$step_report['loop']    = array(
+				$step_report['success']      = true;
+				$step_report['output']       = $outputs;
+				$step_report['loop']         = array(
 					'field'      => $loop_field,
 					'iterations' => count( $outputs ),
 				);
-				$report['steps'][]      = $step_report;
-				$previous_output        = $outputs;
+				$report['steps'][]           = $step_report;
+				$outputs_by_step[ $step_id ] = $outputs;
 				continue;
 			} elseif ( '' !== $loop_field ) {
 				// Loop configured but field is not an array — fall back to single execution.
@@ -226,10 +257,10 @@ final class Baton_Workflow_Runner {
 				break;
 			}
 
-			$step_report['success'] = true;
-			$step_report['output']  = $result;
-			$report['steps'][]      = $step_report;
-			$previous_output        = $result;
+			$step_report['success']      = true;
+			$step_report['output']       = $result;
+			$report['steps'][]           = $step_report;
+			$outputs_by_step[ $step_id ] = $result;
 
 			do_action( 'baton_after_step', $workflow_id, (int) $index, $resolved['input'], $result, $step );
 		}
@@ -238,17 +269,109 @@ final class Baton_Workflow_Runner {
 	}
 
 	/**
-	 * Editor node id for a step: the stable definition id when present,
-	 * otherwise the step-N index fallback (mirrors layout persistence).
+	 * Extract the workflow's terminal return value from a completed runner report.
 	 *
-	 * @param array<string, mixed> $step  Step definition.
-	 * @param int                  $index Step index.
-	 * @return string
+	 * - 1 terminal (sink) node: returns that node's output directly (100%
+	 *   backward-compatible with linear workflows).
+	 * - >1 terminal (sink) nodes: returns a map of terminal outputs keyed by
+	 *   `step_id` in deterministic topological order.
+	 *
+	 * @param array<string, mixed> $report     Runner report from self::run().
+	 * @param array<string, mixed> $definition Workflow definition.
+	 * @return mixed
 	 */
-	private static function resolve_step_id( array $step, int $index ): string {
-		$id = isset( $step['id'] ) && is_string( $step['id'] ) && '' !== $step['id'] ? $step['id'] : '';
+	public static function extract_workflow_output( array $report, array $definition ) {
+		if ( empty( $report['success'] ) ) {
+			return null;
+		}
 
-		return '' !== $id ? $id : 'step-' . $index;
+		$report_steps = is_array( $report['steps'] ?? null ) ? $report['steps'] : array();
+		if ( empty( $report_steps ) ) {
+			return null;
+		}
+
+		$outputs_by_step = array();
+		foreach ( $report_steps as $entry ) {
+			if ( is_array( $entry ) && isset( $entry['step_id'] ) && is_string( $entry['step_id'] ) ) {
+				$outputs_by_step[ $entry['step_id'] ] = $entry['output'] ?? null;
+			}
+		}
+
+		$graph = Baton_Workflow_Graph::analyze( $definition );
+		$sinks = $graph['sinks'];
+
+		if ( 1 === count( $sinks ) && array_key_exists( $sinks[0], $outputs_by_step ) ) {
+			return $outputs_by_step[ $sinks[0] ];
+		}
+
+		if ( count( $sinks ) > 1 ) {
+			$result = array();
+			foreach ( $sinks as $sink_id ) {
+				$result[ $sink_id ] = $outputs_by_step[ $sink_id ] ?? null;
+			}
+			return $result;
+		}
+
+		$last = end( $report_steps );
+		return is_array( $last ) ? ( $last['output'] ?? null ) : null;
+	}
+
+	/**
+	 * Deterministically sort a step's input mappings by upstream source order
+	 * (`initial` first, then direct parents in topological order, then any
+	 * other upstream step in topological order, preserving original row order
+	 * within the same source).
+	 *
+	 * @param array<int, array<string, string>> $mappings   Sanitized mappings.
+	 * @param array<int, string>                $parent_ids Direct parent step IDs (topological order).
+	 * @param array<string, int>                $topo_pos   Topological index per step ID.
+	 * @return array<int, array<string, string>>
+	 */
+	private static function sort_mappings_for_step( array $mappings, array $parent_ids, array $topo_pos ): array {
+		if ( count( $mappings ) <= 1 ) {
+			return $mappings;
+		}
+
+		$source_rank = array( 'initial' => 0 );
+		foreach ( $parent_ids as $idx => $parent_id ) {
+			$source_rank[ $parent_id ] = $idx + 1;
+		}
+		$source_rank['previous'] = max( 1, count( $parent_ids ) );
+
+		$indexed = array();
+		foreach ( $mappings as $pos => $mapping ) {
+			$source = $mapping['source'] ?? 'previous';
+			if ( isset( $source_rank[ $source ] ) ) {
+				$rank = $source_rank[ $source ];
+			} elseif ( isset( $topo_pos[ $source ] ) ) {
+				$rank = 100000 + $topo_pos[ $source ];
+			} else {
+				$rank = 1000000;
+			}
+
+			$indexed[] = array(
+				'rank'    => $rank,
+				'pos'     => $pos,
+				'mapping' => $mapping,
+			);
+		}
+
+		usort(
+			$indexed,
+			static function ( array $a, array $b ): int {
+				if ( $a['rank'] !== $b['rank'] ) {
+					return $a['rank'] <=> $b['rank'];
+				}
+				return $a['pos'] <=> $b['pos'];
+			}
+		);
+
+		return array_map(
+			static function ( array $item ): array {
+				return $item['mapping'];
+			},
+			$indexed
+		);
 	}
 
 	/**
@@ -293,12 +416,13 @@ final class Baton_Workflow_Runner {
 	/**
 	 * Resolve input for a step.
 	 *
-	 * @param array<string, mixed>              $static_input     Static step input.
+	 * @param mixed                             $static_input     Static step input.
 	 * @param bool                              $use_previous     Whether to merge previous output.
 	 * @param mixed                             $previous_output  Previous step output.
-	 * @param array<string, mixed>              $initial_input    Workflow initial input (first step only).
+	 * @param array<string, mixed>              $initial_input    Workflow initial input (for steps wired from input).
 	 * @param array<int, array<string, string>> $mappings         Field-level input mappings.
 	 * @param array<string, mixed>              $input_schema     Ability input schema.
+	 * @param array<string, mixed>              $outputs_by_step  Upstream step outputs keyed by step ID.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_step_input(
@@ -307,7 +431,8 @@ final class Baton_Workflow_Runner {
 		$previous_output,
 		array $initial_input = array(),
 		array $mappings = array(),
-		array $input_schema = array()
+		array $input_schema = array(),
+		array $outputs_by_step = array()
 	): array {
 		$warnings     = array();
 		$has_mappings = ! empty( $mappings );
@@ -317,7 +442,8 @@ final class Baton_Workflow_Runner {
 				$static_input,
 				$mappings,
 				$previous_output,
-				$initial_input
+				$initial_input,
+				$outputs_by_step
 			);
 
 			return array(
@@ -334,7 +460,8 @@ final class Baton_Workflow_Runner {
 				$static_array,
 				$mappings,
 				$previous_output,
-				$initial_input
+				$initial_input,
+				$outputs_by_step
 			);
 
 			$input    = $mapped['input'];
@@ -428,13 +555,7 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		$steps = $report['steps'] ?? array();
-		if ( empty( $steps ) ) {
-			return null;
-		}
-
-		$last = end( $steps );
-		return $last['output'] ?? null;
+		return self::extract_workflow_output( $report, $definition );
 	}
 
 	/**

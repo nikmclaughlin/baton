@@ -81,6 +81,7 @@ final class Baton_Input_Mapper {
 	 * @param array<int, array<string, string>> $mappings        Field mappings.
 	 * @param mixed                             $previous_output Previous step output.
 	 * @param array<string, mixed>              $initial_input   Workflow-level input.
+	 * @param array<string, mixed>              $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_input(
@@ -88,15 +89,16 @@ final class Baton_Input_Mapper {
 		$static_input,
 		array $mappings,
 		$previous_output,
-		array $initial_input = array()
+		array $initial_input = array(),
+		array $outputs_by_step = array()
 	): array {
 		if ( self::is_scalar_input_schema( $input_schema ) ) {
-			return self::resolve_scalar_input( $static_input, $mappings, $previous_output, $initial_input );
+			return self::resolve_scalar_input( $static_input, $mappings, $previous_output, $initial_input, $outputs_by_step );
 		}
 
 		$static_array = is_array( $static_input ) ? $static_input : array();
 
-		return self::apply_mappings( $static_array, $mappings, $previous_output, $initial_input );
+		return self::apply_mappings( $static_array, $mappings, $previous_output, $initial_input, $outputs_by_step );
 	}
 
 	/**
@@ -106,13 +108,15 @@ final class Baton_Input_Mapper {
 	 * @param array<int, array<string, string>> $mappings        Path mappings (target ignored).
 	 * @param mixed                             $previous_output Previous step output.
 	 * @param array<string, mixed>              $initial_input   Workflow-level input.
+	 * @param array<string, mixed>              $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_scalar_input(
 		$static_input,
 		array $mappings,
 		$previous_output,
-		array $initial_input = array()
+		array $initial_input = array(),
+		array $outputs_by_step = array()
 	): array {
 		$warnings = array();
 		$input    = null;
@@ -131,7 +135,7 @@ final class Baton_Input_Mapper {
 			}
 
 			$has_path     = true;
-			$source_data  = 'initial' === $source ? $initial_input : $previous_output;
+			$source_data  = self::resolve_source_data( (string) $source, $previous_output, $initial_input, $outputs_by_step );
 			$resolved_val = null;
 
 			if ( null === $source_data ) {
@@ -139,7 +143,7 @@ final class Baton_Input_Mapper {
 					/* translators: 1: path, 2: source label */
 					__( 'Scalar mapping for path "%1$s" skipped: no %2$s data available.', 'baton' ),
 					$path,
-					'initial' === $source ? __( 'workflow input', 'baton' ) : __( 'previous step', 'baton' )
+					self::source_label( (string) $source )
 				);
 				continue;
 			}
@@ -156,7 +160,6 @@ final class Baton_Input_Mapper {
 			}
 
 			$input = self::coerce_value( $resolved_val );
-			break;
 		}
 
 		if ( self::has_static_scalar_value( $static_input ) ) {
@@ -262,17 +265,19 @@ final class Baton_Input_Mapper {
 	/**
 	 * Apply field mappings onto a base input array.
 	 *
-	 * @param array<string, mixed>              $input          Base input (typically static JSON).
-	 * @param array<int, array<string, string>> $mappings Mapping definitions.
+	 * @param array<string, mixed>              $input           Base input (typically static JSON).
+	 * @param array<int, array<string, string>> $mappings        Mapping definitions.
 	 * @param mixed                             $previous_output Previous step output.
 	 * @param array<string, mixed>              $initial_input   Workflow-level input.
+	 * @param array<string, mixed>              $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @return array{input: array<string, mixed>, warnings: array<int, string>}
 	 */
 	public static function apply_mappings(
 		array $input,
 		array $mappings,
 		$previous_output,
-		array $initial_input = array()
+		array $initial_input = array(),
+		array $outputs_by_step = array()
 	): array {
 		$warnings = array();
 
@@ -293,14 +298,14 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			$source_data = 'initial' === $source ? $initial_input : $previous_output;
+			$source_data = self::resolve_source_data( $source, $previous_output, $initial_input, $outputs_by_step );
 
 			if ( null === $source_data ) {
 				$warnings[] = sprintf(
 					/* translators: 1: target field, 2: source label */
 					__( 'Mapping for "%1$s" skipped: no %2$s data available.', 'baton' ),
 					$target,
-					'initial' === $source ? __( 'workflow input', 'baton' ) : __( 'previous step', 'baton' )
+					self::source_label( $source )
 				);
 				continue;
 			}
@@ -323,6 +328,59 @@ final class Baton_Input_Mapper {
 		return array(
 			'input'    => $input,
 			'warnings' => $warnings,
+		);
+	}
+
+	/**
+	 * Resolve source payload for a mapping row (`initial`, `previous`, or an
+	 * upstream `<step_id>`).
+	 *
+	 * @param string               $source          Mapping source key.
+	 * @param mixed                $previous_output Previous step output.
+	 * @param array<string, mixed> $initial_input   Workflow-level input.
+	 * @param array<string, mixed> $outputs_by_step Upstream step outputs keyed by step ID.
+	 * @return mixed|null
+	 */
+	private static function resolve_source_data(
+		string $source,
+		$previous_output,
+		array $initial_input,
+		array $outputs_by_step
+	) {
+		if ( 'initial' === $source ) {
+			return $initial_input;
+		}
+
+		if ( 'previous' === $source || '' === $source ) {
+			return $previous_output;
+		}
+
+		if ( array_key_exists( $source, $outputs_by_step ) ) {
+			return $outputs_by_step[ $source ];
+		}
+
+		return null;
+	}
+
+	/**
+	 * Human-readable source label for mapping warning messages.
+	 *
+	 * @param string $source Mapping source key.
+	 * @return string
+	 */
+	private static function source_label( string $source ): string {
+		if ( 'initial' === $source ) {
+			return __( 'workflow input', 'baton' );
+		}
+
+		if ( 'previous' === $source || '' === $source ) {
+			return __( 'previous step', 'baton' );
+		}
+
+		return sprintf(
+			/* translators: %s: upstream step ID */
+			__( 'step "%s"', 'baton' ),
+			$source
 		);
 	}
 
@@ -363,15 +421,20 @@ final class Baton_Input_Mapper {
 	/**
 	 * Sanitize a mapping list from stored/POST data.
 	 *
-	 * @param mixed $raw Raw mappings.
+	 * Accepts `'initial'`, `'previous'`, or any valid upstream step ID listed
+	 * in `$valid_step_ids`. Unknown sources fall back to `'previous'`.
+	 *
+	 * @param mixed              $raw            Raw mappings.
+	 * @param array<int, string> $valid_step_ids Optional valid step IDs allowed as mapping sources.
 	 * @return array<int, array<string, string>>
 	 */
-	public static function sanitize_mappings( $raw ): array {
+	public static function sanitize_mappings( $raw, array $valid_step_ids = array() ): array {
 		if ( ! is_array( $raw ) ) {
 			return array();
 		}
 
-		$sanitized = array();
+		$allowed_step_ids = ! empty( $valid_step_ids ) ? array_fill_keys( $valid_step_ids, true ) : array();
+		$sanitized        = array();
 
 		foreach ( $raw as $mapping ) {
 			if ( ! is_array( $mapping ) ) {
@@ -387,7 +450,12 @@ final class Baton_Input_Mapper {
 			}
 
 			if ( ! in_array( $source, array( 'previous', 'initial' ), true ) ) {
-				$source = 'previous';
+				$clean_step_source = substr( sanitize_key( $source ), 0, 40 );
+				if ( '' !== $clean_step_source && isset( $allowed_step_ids[ $clean_step_source ] ) ) {
+					$source = $clean_step_source;
+				} else {
+					$source = 'previous';
+				}
 			}
 
 			$sanitized[] = array(

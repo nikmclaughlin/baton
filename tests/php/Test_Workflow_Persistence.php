@@ -116,7 +116,7 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 		$this->assertTrue( $report['success'] );
 		$this->assertSame( array( 'success', 'steps', 'run_id' ), array_keys( $report ) );
 		$this->assertSame(
-			array( 'index', 'ability', 'success', 'input', 'warnings', 'output' ),
+			array( 'index', 'step_id', 'ability', 'success', 'input', 'warnings', 'output' ),
 			array_keys( $report['steps'][0] )
 		);
 		$this->assertSame( 'world', $report['steps'][0]['output']['hello'] );
@@ -163,7 +163,7 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 		$this->assertFalse( $report['success'] );
 		$this->assertSame( array( 'success', 'steps', 'run_id', 'error' ), array_keys( $report ) );
 		$this->assertSame(
-			array( 'index', 'ability', 'success', 'input', 'warnings', 'error' ),
+			array( 'index', 'step_id', 'ability', 'success', 'input', 'warnings', 'error' ),
 			array_keys( $report['steps'][0] )
 		);
 
