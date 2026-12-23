@@ -268,22 +268,20 @@
 }
 
 .baton-mapping-row {
-	margin-bottom: 16px;
-	padding-bottom: 16px;
-	border-bottom: 1px solid #f0f0f1;
+	margin-bottom: 10px;
 }
 
 .baton-mapping-row__fields {
 	display: grid;
-	grid-template-columns: 1fr auto 1fr;
+	grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
 	gap: 10px;
-	align-items: end;
+	align-items: center;
 }
 
 .baton-mapping-arrow {
-	padding-bottom: 8px;
 	color: #646970;
 	font-size: 18px;
+	line-height: 1;
 	text-align: center;
 }
 

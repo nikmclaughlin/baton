@@ -380,81 +380,6 @@ export function DataFilterPanel( {
 					) }
 				</Notice>
 			) }
-			<div className="baton-data-filter-endpoints">
-				<div className="baton-data-filter-endpoints__row">
-					<span className="baton-data-filter-endpoints__role">
-						{ __( 'Source', 'baton' ) }
-					</span>
-					<div className="baton-data-filter-endpoints__details">
-						<div className="baton-data-filter-endpoints__identity">
-							<strong>{ sourceHeading }</strong>
-							{ ! isInitialSource && sourceAbilitySlug && (
-								<code className="baton-data-filter-endpoints__slug">
-									{ sourceAbilitySlug }
-								</code>
-							) }
-						</div>
-						{ isInitialSource ? (
-							<div className="baton-data-filter-endpoints__schema">
-								<span className="baton-schema-hint">
-									{ __(
-										'Workflow initial input payload',
-										'baton'
-									) }
-								</span>
-							</div>
-						) : (
-							upstreamAbility && (
-								<div className="baton-data-filter-endpoints__schema">
-									{ upstreamAbility.output_summary?.summary }
-									<span className="baton-schema-hint">
-										{ ' ' }
-										(
-										{ __(
-											'ability output schema',
-											'baton'
-										) }
-										)
-									</span>
-									{ upstreamLoops && (
-										<span className="baton-schema-hint">
-											{ ' ' }
-											{ __(
-												'Looped step: run-time output is an array with one entry per iteration.',
-												'baton'
-											) }
-										</span>
-									) }
-								</div>
-							)
-						) }
-					</div>
-				</div>
-				<div className="baton-data-filter-endpoints__row">
-					<span className="baton-data-filter-endpoints__role">
-						{ __( 'Target', 'baton' ) }
-					</span>
-					<div className="baton-data-filter-endpoints__details">
-						<div className="baton-data-filter-endpoints__identity">
-							<strong>{ targetHeading }</strong>
-							{ targetAbilitySlug && (
-								<code className="baton-data-filter-endpoints__slug">
-									{ targetAbilitySlug }
-								</code>
-							) }
-						</div>
-						{ downstreamAbility && (
-							<div className="baton-data-filter-endpoints__schema">
-								{ downstreamAbility.input_summary?.summary }
-								<span className="baton-schema-hint">
-									{ ' ' }
-									({ __( 'ability input schema', 'baton' ) })
-								</span>
-							</div>
-						) }
-					</div>
-				</div>
-			</div>
 			{ ! isInitialSource && ! upstreamAbility && (
 				<Notice status="warning" isDismissible={ false }>
 					{ __(
@@ -463,14 +388,42 @@ export function DataFilterPanel( {
 					) }
 				</Notice>
 			) }
+			<div className="baton-data-filter-columns">
+				<div className="baton-data-filter-columns__col">
+					<span className="baton-data-filter-columns__eyebrow">
+						{ __( 'Source path', 'baton' ) }
+					</span>
+					<div className="baton-data-filter-columns__identity">
+						<strong>{ sourceHeading }</strong>
+						{ ! isInitialSource && sourceAbilitySlug && (
+							<code className="baton-data-filter-columns__slug">
+								{ sourceAbilitySlug }
+							</code>
+						) }
+					</div>
+				</div>
+				<span aria-hidden="true" />
+				<div className="baton-data-filter-columns__col">
+					<span className="baton-data-filter-columns__eyebrow">
+						{ downstreamAbility?.target_selectable
+							? __( 'Target field', 'baton' )
+							: __( 'Target', 'baton' ) }
+					</span>
+					<div className="baton-data-filter-columns__identity">
+						<strong>{ targetHeading }</strong>
+						{ targetAbilitySlug && (
+							<code className="baton-data-filter-columns__slug">
+								{ targetAbilitySlug }
+							</code>
+						) }
+					</div>
+				</div>
+			</div>
 			{ mappings.map( ( mapping, rowIndex ) => {
 				let sourceControl;
 				if ( ! isInitialSource && ! sourceSelectable ) {
 					sourceControl = (
 						<div className="baton-mapping-readonly">
-							<span className="baton-mapping-readonly__label">
-								{ __( 'Source path', 'baton' ) }
-							</span>
 							<div className="baton-mapping-readonly__value">
 								{ upstreamAbility?.source_display?.label ||
 									__( 'Upstream step output', 'baton' ) }
@@ -481,10 +434,8 @@ export function DataFilterPanel( {
 					sourceControl = (
 						<SelectControl
 							label={ __( 'Source path', 'baton' ) }
-							help={ __(
-								'Value taken from the upstream step or workflow input.',
-								'baton'
-							) }
+							hideLabelFromVision
+							__nextHasNoMarginBottom
 							value={ mapping.path || '' }
 							options={ [
 								{
@@ -502,10 +453,8 @@ export function DataFilterPanel( {
 					sourceControl = (
 						<TextControl
 							label={ __( 'Source path', 'baton' ) }
-							help={ __(
-								'Dot path from workflow input or upstream output (e.g. api_key or order.id).',
-								'baton'
-							) }
+							hideLabelFromVision
+							__nextHasNoMarginBottom
 							value={ mapping.path || '' }
 							placeholder="e.g. id or 0.email"
 							onChange={ ( path ) =>
@@ -522,9 +471,6 @@ export function DataFilterPanel( {
 							<span className="baton-mapping-arrow">→</span>
 							{ ! downstreamAbility?.target_selectable ? (
 								<div className="baton-mapping-readonly">
-									<span className="baton-mapping-readonly__label">
-										{ __( 'Target', 'baton' ) }
-									</span>
 									<div className="baton-mapping-readonly__value">
 										{ downstreamAbility?.target_display
 											?.label ||
@@ -534,10 +480,8 @@ export function DataFilterPanel( {
 							) : (
 								<SelectControl
 									label={ __( 'Target field', 'baton' ) }
-									help={ __(
-										'Field on the next step’s input object.',
-										'baton'
-									) }
+									hideLabelFromVision
+									__nextHasNoMarginBottom
 									value={ mapping.target || '' }
 									options={ [
 										{
@@ -571,6 +515,49 @@ export function DataFilterPanel( {
 					</div>
 				);
 			} ) }
+			<div className="baton-data-filter-schemas">
+				<div className="baton-data-filter-schemas__col">
+					{ isInitialSource ? (
+						<span className="baton-schema-hint">
+							{ __(
+								'Dot path from workflow initial input (e.g. api_key or order.id).',
+								'baton'
+							) }
+						</span>
+					) : (
+						upstreamAbility && (
+							<>
+								{ upstreamAbility.output_summary?.summary }
+								<span className="baton-schema-hint">
+									{ ' ' }
+									({ __( 'ability output schema', 'baton' ) })
+								</span>
+								{ upstreamLoops && (
+									<span className="baton-schema-hint">
+										{ ' ' }
+										{ __(
+											'Looped step: run-time output is an array with one entry per iteration.',
+											'baton'
+										) }
+									</span>
+								) }
+							</>
+						)
+					) }
+				</div>
+				<span aria-hidden="true" />
+				<div className="baton-data-filter-schemas__col">
+					{ downstreamAbility && (
+						<>
+							{ downstreamAbility.input_summary?.summary }
+							<span className="baton-schema-hint">
+								{ ' ' }
+								({ __( 'ability input schema', 'baton' ) })
+							</span>
+						</>
+					) }
+				</div>
+			</div>
 			{ downstreamAbility?.target_selectable && (
 				<Button variant="secondary" onClick={ addMapping }>
 					{ __( 'Add mapping row', 'baton' ) }
