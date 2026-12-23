@@ -22,10 +22,10 @@ External execution is per-workflow and strictly opt-in: the editor's **Expose ex
 
 **Features:**
 
-* Visual workflow editor with ability steps and data filters between steps
+* Visual workflow Studio with synced Node canvas and Stack view, persisted DAG connections (fan-out, fan-in, cycle prevention), and edge-scoped data filters
 * Run published workflows from the admin command palette (`cmd+K` → "Run workflow: …", wherever the palette is available); palette-triggered runs are logged in the saved values viewer
-* Input mapping from static workflow input or the previous step's output
-* Each published workflow registers as its own ability for nesting and tooling
+* Input mapping from static workflow input or any connected upstream step's output, plus loop-over-array execution
+* Each published workflow registers as its own ability for nesting and tooling (returning the terminal step's output directly, or a `step_id`-keyed map for multi-sink workflows)
 * Cycle detection when workflows call each other
 * Baton Utilities: save-output, save-state ("Keep latest"), load-output, and log built-ins for persistence and the cursor pattern
 * Per-workflow saved values & logs viewer with delete row / delete run controls
@@ -83,6 +83,13 @@ Data is sent to Baton's own telemetry ingest service, a Convex-hosted HTTP endpo
 This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privacy policy is https://www.convex.dev/legal/privacy.
 
 == Changelog ==
+
+= Unreleased =
+* Add structural DAG execution with persisted `edges` in workflow definitions (100% backward compatible with existing linear workflows without `edges`), supporting fan-out, implicit AND-join fan-in, multi-root execution with non-blocking warnings, and wave-ordered topological execution so sibling branches run together.
+* Extend Data Filters (`input_mappings`) to map from any connected upstream `<step_id>` in addition to `initial` and `previous`, with edge-scoped editing in the Studio Inspector and Data Filter modal (preserving fan-in siblings and flagging target collisions) and inline source/target ability labels, slugs, and schemas in the Data Filter modal.
+* Prevent cyclic wires in both the Node canvas (`createConnect`) and `Baton_Workflow_Runner::run()`.
+* Return single-sink workflow outputs directly and multi-sink outputs as a `step_id`-keyed map (with matching inferred object output schema) across REST, MCP, and nested workflows.
+* Update wire-aware input validation (`SchemaInputForm`) to inspect all incoming DAG edges, and render Stack view in wave-ordered topological execution order for branched workflows with clickable `From:` upstream connection chips.
 
 = 0.6.1-alpha =
 * Add schema-driven WordPress-native input forms for step Static Input (in both the Step Inspector and expanded input modal, across Node canvas and Stack view) with a lossless Form | Raw JSON toggle, progressive disclosure for optional fields, expand-on-focus suggestions for `enum[]` token arrays, and inline JSON fallbacks for complex sub-properties.
