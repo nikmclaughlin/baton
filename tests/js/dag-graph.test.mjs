@@ -102,9 +102,10 @@ test( 'topologicalSortSteps computes deterministic Kahn order, roots, disconnect
 			{ source: 'a', target: 'b' },
 		]
 	);
+	assert.deepEqual( multiRootInfo.order, [ 'a', 'c', 'b' ] );
 	assert.deepEqual( multiRootInfo.roots, [ 'a', 'c' ] );
 	assert.deepEqual( multiRootInfo.disconnected, [ 'c' ] );
-	assert.deepEqual( multiRootInfo.sinks, [ 'b', 'c' ] );
+	assert.deepEqual( multiRootInfo.sinks, [ 'c', 'b' ] );
 
 	// Cycle detection.
 	const cyclicInfo = topologicalSortSteps(
@@ -116,6 +117,20 @@ test( 'topologicalSortSteps computes deterministic Kahn order, roots, disconnect
 	);
 	assert.equal( cyclicInfo.hasCycle, true );
 	assert.deepEqual( cyclicInfo.order, [] );
+
+	// Wave-ordered (breadth-first) Kahn's: 1 -> (2, 5), 2 -> (3, 4) yields [1, 2, 5, 3, 4].
+	const waveInfo = topologicalSortSteps(
+		[ 's1', 's2', 's3', 's4', 's5' ],
+		[
+			{ source: 'input', target: 's1' },
+			{ source: 's1', target: 's2' },
+			{ source: 's1', target: 's5' },
+			{ source: 's2', target: 's3' },
+			{ source: 's2', target: 's4' },
+		]
+	);
+	assert.deepEqual( waveInfo.order, [ 's1', 's2', 's5', 's3', 's4' ] );
+	assert.deepEqual( waveInfo.orderedIndices, [ 0, 1, 4, 2, 3 ] );
 } );
 
 test( 'edge-scoped mapping helpers preserve fan-in siblings, detect collisions, and prune orphans', () => {

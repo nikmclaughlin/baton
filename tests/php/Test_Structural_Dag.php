@@ -215,6 +215,36 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 		);
 	}
 
+	public function test_wave_ordered_topological_sort_runs_sibling_branches_before_deeper_descendants(): void {
+		// Step 1 -> Step 2 & Step 5; Step 2 -> Step 3 & Step 4.
+		// Even though Steps 3 & 4 have smaller definition indices than Step 5,
+		// wave-ordered Kahn's runs Wave 0 [s1], Wave 1 [s2, s5], Wave 2 [s3, s4].
+		$definition = array(
+			'steps' => array(
+				array( 'id' => 's1', 'ability' => 'baton-test/echo', 'input' => array( 'n' => 1 ) ),
+				array( 'id' => 's2', 'ability' => 'baton-test/echo', 'input' => array( 'n' => 2 ) ),
+				array( 'id' => 's3', 'ability' => 'baton-test/echo', 'input' => array( 'n' => 3 ) ),
+				array( 'id' => 's4', 'ability' => 'baton-test/echo', 'input' => array( 'n' => 4 ) ),
+				array( 'id' => 's5', 'ability' => 'baton-test/echo', 'input' => array( 'n' => 5 ) ),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 's1' ),
+				array( 'source' => 's1', 'target' => 's2' ),
+				array( 'source' => 's1', 'target' => 's5' ),
+				array( 'source' => 's2', 'target' => 's3' ),
+				array( 'source' => 's2', 'target' => 's4' ),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertSame(
+			array( 's1', 's2', 's5', 's3', 's4' ),
+			array_column( $report['steps'], 'step_id' )
+		);
+	}
+
 	public function test_fan_out_and_diamond_fan_in_runs_join_once_with_multi_parent_mappings(): void {
 		// input -> root -> left, root -> right, left -> join, right -> join.
 		$definition = array(

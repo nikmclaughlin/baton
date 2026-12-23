@@ -262,29 +262,37 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		inDegree[ edge.target ] += 1;
 	} );
 
-	const ready = [];
+	// Wave-ordered (breadth-first) Kahn's algorithm with smallest definition
+	// index as deterministic tie-breaker within each wave, so sibling branches
+	// at depth k execute together before depth k+1 (matching canvas layers & PHP).
+	let wave = [];
 	stepNodeIds.forEach( ( id ) => {
 		if ( inDegree[ id ] === 0 ) {
-			ready.push( indexById.get( id ) );
+			wave.push( indexById.get( id ) );
 		}
 	} );
 
 	const order = [];
 	const orderedIndices = [];
 
-	while ( ready.length > 0 ) {
-		ready.sort( ( a, b ) => a - b );
-		const nextIdx = ready.shift();
-		const currentId = stepNodeIds[ nextIdx ];
-		order.push( currentId );
-		orderedIndices.push( nextIdx );
+	while ( wave.length > 0 ) {
+		wave.sort( ( a, b ) => a - b );
+		const nextWave = [];
 
-		childrenByStep[ currentId ].forEach( ( childId ) => {
-			inDegree[ childId ] -= 1;
-			if ( inDegree[ childId ] === 0 ) {
-				ready.push( indexById.get( childId ) );
-			}
+		wave.forEach( ( nextIdx ) => {
+			const currentId = stepNodeIds[ nextIdx ];
+			order.push( currentId );
+			orderedIndices.push( nextIdx );
+
+			childrenByStep[ currentId ].forEach( ( childId ) => {
+				inDegree[ childId ] -= 1;
+				if ( inDegree[ childId ] === 0 ) {
+					nextWave.push( indexById.get( childId ) );
+				}
+			} );
 		} );
+
+		wave = nextWave;
 	}
 
 	const hasCycle = order.length !== stepNodeIds.length;

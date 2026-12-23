@@ -244,27 +244,35 @@ final class Baton_Workflow_Graph {
 			++$in_degree[ $target ];
 		}
 
-		// Kahn's algorithm with smallest definition index as deterministic tie-breaker.
-		$ready = array();
+		// Wave-ordered (breadth-first) Kahn's algorithm with smallest
+		// definition index as deterministic tie-breaker within each wave,
+		// so sibling branches at depth k execute together before depth k+1
+		// (matching canvas layers and Stack View order).
+		$wave = array();
 		foreach ( $step_ids as $step_id ) {
 			if ( 0 === $in_degree[ $step_id ] ) {
-				$ready[] = $index_by_id[ $step_id ];
+				$wave[] = $index_by_id[ $step_id ];
 			}
 		}
 
 		$order = array();
-		while ( ! empty( $ready ) ) {
-			sort( $ready, SORT_NUMERIC );
-			$next_index = array_shift( $ready );
-			$current_id = $ids_by_index[ $next_index ];
-			$order[]    = $current_id;
+		while ( ! empty( $wave ) ) {
+			sort( $wave, SORT_NUMERIC );
+			$next_wave = array();
 
-			foreach ( $children[ $current_id ] as $child_id ) {
-				--$in_degree[ $child_id ];
-				if ( 0 === $in_degree[ $child_id ] ) {
-					$ready[] = $index_by_id[ $child_id ];
+			foreach ( $wave as $next_index ) {
+				$current_id = $ids_by_index[ $next_index ];
+				$order[]    = $current_id;
+
+				foreach ( $children[ $current_id ] as $child_id ) {
+					--$in_degree[ $child_id ];
+					if ( 0 === $in_degree[ $child_id ] ) {
+						$next_wave[] = $index_by_id[ $child_id ];
+					}
 				}
 			}
+
+			$wave = $next_wave;
 		}
 
 		$has_cycle = count( $order ) !== count( $step_ids );
