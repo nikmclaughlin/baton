@@ -1,13 +1,12 @@
 /**
- * Definition ↔ graph adapters for the node canvas.
+ * Definition ↔ structural DAG graph helpers for Baton Studio.
  *
- * The definition remains the single source of truth (steps are a linear
- * chain for the sequential runner). graph.js converts to/from React Flow's
- * { nodes, edges } shape and computes fallback auto-layout, so NodeView
- * stays presentational. Pure functions; unit-testable without WP.
+ * Pure functions (zero React / WordPress runtime globals) so they can be
+ * unit-tested directly in Node as well as bundled into Canvas, Inspector,
+ * Stack View, and Schema validation.
  */
 
-import { getAbility } from './utils';
+import { getAbility } from './utils.js';
 
 /** Max chars for a stable step id (mirrors PHP sanitize_definition cap). */
 export const STEP_ID_MAX = 40;
@@ -39,13 +38,583 @@ export function sanitizeStepId( raw ) {
  */
 export function stepNodeId( step, index ) {
 	const stable = sanitizeStepId( step?.id );
-	return stable || `step-${ index }`;
+	return stable && stable !== 'input' ? stable : `step-${ index }`;
 }
 
 /**
- * Compute vertical auto-layout for a linear chain (Phases 1–3).
- * Fixed x, spaced y; used when saved layout is missing or doesn't cover
- * the definition's nodes.
+ * Derive stable, unique node ids for the current steps array.
+ * Mirrors PHP `Baton_Workflow_Graph::resolve_step_ids()`.
+ *
+ * @param {Object[]} steps Definition steps.
+ * @return {string[]} Ordered node ids matching each step index.
+ */
+export function resolveStepNodeIds( steps ) {
+	const used = new Set( [ 'input' ] );
+	return ( steps || [] ).map( ( step, index ) => {
+		const stable = sanitizeStepId( step?.id );
+		let id;
+		if ( stable && ! used.has( stable ) ) {
+			id = stable;
+		} else {
+			id = `step-${ index }`;
+			let suffix = 1;
+			while ( used.has( id ) ) {
+				id = `step-${ index }-${ suffix }`;
+				suffix += 1;
+			}
+		}
+		used.add( id );
+		return id;
+	} );
+}
+
+/**
+ * Derive default linear edges from a list of step node ids (input -> step0 -> step1...).
+ *
+ * @param {string[]} stepNodeIds Ordered step node ids.
+ * @return {Array<{ id: string, source: string, target: string }>}
+ */
+export function defaultLinearEdges( stepNodeIds ) {
+	const edges = [];
+	let prev = 'input';
+	( stepNodeIds || [] ).forEach( ( nodeId ) => {
+		edges.push( {
+			id: `edge-${ prev }-to-${ nodeId }`,
+			source: prev,
+			target: nodeId,
+		} );
+		prev = nodeId;
+	} );
+	return edges;
+}
+
+/**
+ * Normalize a definition's `edges` array against valid step node ids.
+ *
+ * If `rawEdges` is an array (persisted DAG), sanitizes and deduplicates it
+ * (preserving an explicit empty array for disconnected nodes). If absent,
+ * infers the legacy linear chain for 100% backward compatibility.
+ *
+ * @param {Array|null|undefined} rawEdges    Persisted edges or undefined.
+ * @param {string[]}             stepNodeIds Resolved step node ids.
+ * @return {Array<{ id: string, source: string, target: string }>}
+ */
+export function normalizeEdges( rawEdges, stepNodeIds ) {
+	if ( ! Array.isArray( rawEdges ) ) {
+		return defaultLinearEdges( stepNodeIds );
+	}
+
+	const validTargets = new Set( stepNodeIds );
+	const validSources = new Set( [ 'input', ...stepNodeIds ] );
+	const seen = new Set();
+	const clean = [];
+
+	rawEdges.forEach( ( edge ) => {
+		if ( ! edge || typeof edge !== 'object' ) {
+			return;
+		}
+		const source = sanitizeStepId( edge.source );
+		const target = sanitizeStepId( edge.target );
+		if (
+			! source ||
+			! target ||
+			source === target ||
+			! validSources.has( source ) ||
+			! validTargets.has( target )
+		) {
+			return;
+		}
+		const pair = `${ source }->${ target }`;
+		if ( seen.has( pair ) ) {
+			return;
+		}
+		seen.add( pair );
+		clean.push( {
+			id: `edge-${ source }-to-${ target }`,
+			source,
+			target,
+		} );
+	} );
+
+	return clean;
+}
+
+/**
+ * Determine whether adding directed edge (source -> target) to `edges`
+ * would introduce a cycle.
+ *
+ * @param {Array<{ source: string, target: string }>} edges  Existing edges.
+ * @param {string}                                    source Candidate source node id.
+ * @param {string}                                    target Candidate target node id.
+ * @return {boolean}
+ */
+export function wouldCreateCycle( edges, source, target ) {
+	if ( ! source || ! target ) {
+		return false;
+	}
+	if ( source === target ) {
+		return true;
+	}
+	if ( 'input' === source || 'input' === target ) {
+		return false;
+	}
+
+	const adjacency = new Map();
+	( edges || [] ).forEach( ( edge ) => {
+		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
+			return;
+		}
+		if ( ! adjacency.has( edge.source ) ) {
+			adjacency.set( edge.source, [] );
+		}
+		adjacency.get( edge.source ).push( edge.target );
+	} );
+
+	const visited = new Set( [ target ] );
+	const stack = [ target ];
+
+	while ( stack.length > 0 ) {
+		const current = stack.pop();
+		const nexts = adjacency.get( current ) || [];
+		for ( let i = 0; i < nexts.length; i++ ) {
+			const next = nexts[ i ];
+			if ( next === source ) {
+				return true;
+			}
+			if ( ! visited.has( next ) ) {
+				visited.add( next );
+				stack.push( next );
+			}
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Determine whether the current edge set differs from the sequential linear chain.
+ *
+ * @param {string[]} stepNodeIds Ordered step node ids.
+ * @param {Array}    edges       Current edges.
+ * @return {boolean}
+ */
+export function isNonLinearGraph( stepNodeIds, edges ) {
+	const linear = defaultLinearEdges( stepNodeIds );
+	if ( ( edges || [] ).length !== linear.length ) {
+		return true;
+	}
+	const expected = new Set(
+		linear.map( ( e ) => `${ e.source }->${ e.target }` )
+	);
+	return ( edges || [] ).some(
+		( e ) => ! expected.has( `${ e.source }->${ e.target }` )
+	);
+}
+
+/**
+ * Analyze a workflow DAG using Kahn's algorithm with definition-order
+ * tie-breaking (mirrors PHP `Baton_Workflow_Graph::analyze()`).
+ *
+ * @param {string[]}                                  stepNodeIds Resolved step node ids.
+ * @param {Array<{ source: string, target: string }>} edges       Current edges.
+ * @return {Object} Topological sort & structural metadata.
+ */
+export function topologicalSortSteps( stepNodeIds, edges ) {
+	const indexById = new Map();
+	const parentsByStep = {};
+	const childrenByStep = {};
+	const inDegree = {};
+	const hasInputEdge = {};
+
+	( stepNodeIds || [] ).forEach( ( id, idx ) => {
+		indexById.set( id, idx );
+		parentsByStep[ id ] = [];
+		childrenByStep[ id ] = [];
+		inDegree[ id ] = 0;
+		hasInputEdge[ id ] = false;
+	} );
+
+	const seen = new Set();
+	( edges || [] ).forEach( ( edge ) => {
+		if ( ! edge?.source || ! edge?.target || edge.source === edge.target ) {
+			return;
+		}
+		if ( ! indexById.has( edge.target ) ) {
+			return;
+		}
+		const pair = `${ edge.source }->${ edge.target }`;
+		if ( seen.has( pair ) ) {
+			return;
+		}
+		seen.add( pair );
+
+		if ( 'input' === edge.source ) {
+			hasInputEdge[ edge.target ] = true;
+			return;
+		}
+
+		if ( ! indexById.has( edge.source ) ) {
+			return;
+		}
+
+		childrenByStep[ edge.source ].push( edge.target );
+		parentsByStep[ edge.target ].push( edge.source );
+		inDegree[ edge.target ] += 1;
+	} );
+
+	const ready = [];
+	stepNodeIds.forEach( ( id ) => {
+		if ( inDegree[ id ] === 0 ) {
+			ready.push( indexById.get( id ) );
+		}
+	} );
+
+	const order = [];
+	const orderedIndices = [];
+
+	while ( ready.length > 0 ) {
+		ready.sort( ( a, b ) => a - b );
+		const nextIdx = ready.shift();
+		const currentId = stepNodeIds[ nextIdx ];
+		order.push( currentId );
+		orderedIndices.push( nextIdx );
+
+		childrenByStep[ currentId ].forEach( ( childId ) => {
+			inDegree[ childId ] -= 1;
+			if ( inDegree[ childId ] === 0 ) {
+				ready.push( indexById.get( childId ) );
+			}
+		} );
+	}
+
+	const hasCycle = order.length !== stepNodeIds.length;
+	const topoPos = new Map();
+	order.forEach( ( id, pos ) => topoPos.set( id, pos ) );
+
+	// Sort each step's parents deterministically by topological order.
+	Object.keys( parentsByStep ).forEach( ( id ) => {
+		if ( parentsByStep[ id ].length > 1 ) {
+			parentsByStep[ id ].sort( ( a, b ) => {
+				const ra = topoPos.has( a )
+					? topoPos.get( a )
+					: 1000000 + ( indexById.get( a ) ?? 0 );
+				const rb = topoPos.has( b )
+					? topoPos.get( b )
+					: 1000000 + ( indexById.get( b ) ?? 0 );
+				return ra - rb;
+			} );
+		}
+	} );
+
+	const scanOrder = hasCycle ? stepNodeIds : order;
+	const roots = [];
+	const disconnected = [];
+	const sinks = [];
+
+	scanOrder.forEach( ( id ) => {
+		if ( parentsByStep[ id ].length === 0 ) {
+			roots.push( id );
+			if ( ! hasInputEdge[ id ] ) {
+				disconnected.push( id );
+			}
+		}
+		if ( childrenByStep[ id ].length === 0 ) {
+			sinks.push( id );
+		}
+	} );
+
+	return {
+		hasCycle,
+		order: hasCycle ? [] : order,
+		orderedIndices: hasCycle
+			? stepNodeIds.map( ( _, idx ) => idx )
+			: orderedIndices,
+		parentsByStep,
+		childrenByStep,
+		hasInputEdge,
+		roots,
+		disconnected,
+		sinks,
+		isLinear: ! isNonLinearGraph( stepNodeIds, edges ),
+	};
+}
+
+/**
+ * Mapping `source` value corresponding to an incoming edge's source node id.
+ *
+ * @param {string} edgeSource Edge source node id ('input' or step node id).
+ * @return {string} 'initial' for 'input', otherwise the step node id.
+ */
+export function mappingSourceForEdge( edgeSource ) {
+	return 'input' === edgeSource ? 'initial' : edgeSource;
+}
+
+/**
+ * Resolve which incoming edge source node id a mapping row corresponds to.
+ *
+ * Handles explicit `<step_id>`, `'initial'`, and legacy `'previous'` sources.
+ *
+ * @param {Object}   mapping         Mapping row.
+ * @param {number}   targetStepIndex 0-based index of target step.
+ * @param {string[]} stepNodeIds     Resolved step node ids.
+ * @param {Array}    incomingEdges   Edges whose target is the target step.
+ * @return {string|null} Node id ('input' or step id) or null if unresolvable.
+ */
+export function resolveMappingSourceNodeId(
+	mapping,
+	targetStepIndex,
+	stepNodeIds,
+	incomingEdges
+) {
+	const rawSource = typeof mapping?.source === 'string' ? mapping.source : '';
+
+	if ( 'initial' === rawSource ) {
+		return 'input';
+	}
+
+	if ( '' === rawSource && targetStepIndex === 0 ) {
+		return 'input';
+	}
+
+	if ( 'previous' !== rawSource && '' !== rawSource ) {
+		return rawSource;
+	}
+
+	// Legacy 'previous' source: resolve to the incoming step edge when present,
+	// preferring the sole parent or the immediately preceding step in linear order.
+	const incomingStepSources = ( incomingEdges || [] )
+		.map( ( e ) => e.source )
+		.filter( ( src ) => src && 'input' !== src );
+
+	if ( incomingStepSources.length === 1 ) {
+		return incomingStepSources[ 0 ];
+	}
+
+	const prevIndexId =
+		targetStepIndex > 0 ? stepNodeIds[ targetStepIndex - 1 ] : null;
+	if ( prevIndexId && incomingStepSources.includes( prevIndexId ) ) {
+		return prevIndexId;
+	}
+
+	if ( incomingStepSources.length > 0 ) {
+		return incomingStepSources[ incomingStepSources.length - 1 ];
+	}
+
+	return prevIndexId;
+}
+
+/**
+ * Check whether a mapping row on a target step belongs to the edge
+ * `(edgeSource -> targetStep)`.
+ *
+ * @param {Object}   mapping         Mapping row.
+ * @param {string}   edgeSource      Source node id of the edge ('input' or step id).
+ * @param {number}   targetStepIndex Target step index.
+ * @param {string[]} stepNodeIds     Resolved step node ids.
+ * @param {Array}    incomingEdges   All incoming edges into target step.
+ * @return {boolean}
+ */
+export function mappingBelongsToEdge(
+	mapping,
+	edgeSource,
+	targetStepIndex,
+	stepNodeIds,
+	incomingEdges
+) {
+	const resolved = resolveMappingSourceNodeId(
+		mapping,
+		targetStepIndex,
+		stepNodeIds,
+		incomingEdges
+	);
+	return resolved === edgeSource;
+}
+
+/**
+ * Filter a target step's `input_mappings` to only rows belonging to a single
+ * incoming edge `(edgeSource -> targetStep)`.
+ *
+ * @param {Array}    mappings        Target step's full input_mappings array.
+ * @param {string}   edgeSource      Edge source node id.
+ * @param {number}   targetStepIndex Target step index.
+ * @param {string[]} stepNodeIds     Resolved step node ids.
+ * @param {Array}    incomingEdges   Incoming edges into target step.
+ * @return {Array}
+ */
+export function mappingsForEdge(
+	mappings,
+	edgeSource,
+	targetStepIndex,
+	stepNodeIds,
+	incomingEdges
+) {
+	return ( mappings || [] ).filter( ( row ) =>
+		mappingBelongsToEdge(
+			row,
+			edgeSource,
+			targetStepIndex,
+			stepNodeIds,
+			incomingEdges
+		)
+	);
+}
+
+/**
+ * Replace only the mapping rows belonging to edge `(edgeSource -> targetStep)`
+ * while preserving mappings from all other incoming fan-in edges untouched.
+ *
+ * @param {Array}    allMappings     Target step's current full input_mappings.
+ * @param {Array}    nextEdgeRows    Sanitized rows for this edge.
+ * @param {string}   edgeSource      Edge source node id.
+ * @param {number}   targetStepIndex Target step index.
+ * @param {string[]} stepNodeIds     Resolved step node ids.
+ * @param {Array}    incomingEdges   Incoming edges into target step.
+ * @return {Array} Updated full input_mappings array for the target step.
+ */
+export function replaceMappingsForEdge(
+	allMappings,
+	nextEdgeRows,
+	edgeSource,
+	targetStepIndex,
+	stepNodeIds,
+	incomingEdges
+) {
+	const sourceTag = mappingSourceForEdge( edgeSource );
+	const keptOther = ( allMappings || [] ).filter(
+		( row ) =>
+			! mappingBelongsToEdge(
+				row,
+				edgeSource,
+				targetStepIndex,
+				stepNodeIds,
+				incomingEdges
+			)
+	);
+	const taggedNext = ( nextEdgeRows || [] ).map( ( row ) => ( {
+		...row,
+		source: sourceTag,
+	} ) );
+	return [ ...keptOther, ...taggedNext ];
+}
+
+/**
+ * Detect target-property collisions across multiple incoming edges on a step
+ * (e.g. two fan-in parents mapping into the same target field).
+ *
+ * @param {Array}    mappings        Step's full input_mappings array.
+ * @param {number}   targetStepIndex Step index.
+ * @param {string[]} stepNodeIds     Resolved step node ids.
+ * @param {Array}    incomingEdges   Incoming edges into the step.
+ * @param {boolean}  [isScalar]      Whether the target ability expects a scalar input.
+ * @return {Array<{ target: string, sources: string[] }>}
+ */
+export function findMappingTargetCollisions(
+	mappings,
+	targetStepIndex,
+	stepNodeIds,
+	incomingEdges,
+	isScalar = false
+) {
+	const sourcesByTarget = new Map();
+
+	( mappings || [] ).forEach( ( row ) => {
+		if ( ! row || ! row.path ) {
+			return;
+		}
+		const target = isScalar ? '' : ( row.target || '' ).trim();
+		if ( ! isScalar && ! target ) {
+			return;
+		}
+		const sourceId = resolveMappingSourceNodeId(
+			row,
+			targetStepIndex,
+			stepNodeIds,
+			incomingEdges
+		);
+		if ( ! sourceId ) {
+			return;
+		}
+		if ( ! sourcesByTarget.has( target ) ) {
+			sourcesByTarget.set( target, new Set() );
+		}
+		sourcesByTarget.get( target ).add( sourceId );
+	} );
+
+	const collisions = [];
+	sourcesByTarget.forEach( ( sourceSet, target ) => {
+		if ( sourceSet.size > 1 ) {
+			collisions.push( {
+				target,
+				sources: Array.from( sourceSet ),
+			} );
+		}
+	} );
+
+	return collisions;
+}
+
+/**
+ * Prune orphaned `input_mappings` across all steps after edges or steps are
+ * removed. Keeps any mapping whose resolved source is still an incoming edge
+ * into that step.
+ *
+ * @param {Object[]} steps       Current steps array.
+ * @param {string[]} stepNodeIds Resolved step node ids.
+ * @param {Array}    edges       Current edges array.
+ * @return {Object[]} Steps array (original reference if nothing changed).
+ */
+export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
+	const incomingSourcesByTarget = new Map();
+	stepNodeIds.forEach( ( id ) =>
+		incomingSourcesByTarget.set( id, new Set() )
+	);
+
+	( edges || [] ).forEach( ( edge ) => {
+		if ( incomingSourcesByTarget.has( edge.target ) ) {
+			incomingSourcesByTarget.get( edge.target ).add( edge.source );
+		}
+	} );
+
+	let changed = false;
+	const nextSteps = steps.map( ( step, idx ) => {
+		const mappings = step?.input_mappings;
+		if ( ! Array.isArray( mappings ) || mappings.length === 0 ) {
+			return step;
+		}
+
+		const targetId = stepNodeIds[ idx ];
+		const incomingSet =
+			incomingSourcesByTarget.get( targetId ) || new Set();
+		const incomingEdges = ( edges || [] ).filter(
+			( e ) => e.target === targetId
+		);
+
+		const kept = mappings.filter( ( row ) => {
+			const resolved = resolveMappingSourceNodeId(
+				row,
+				idx,
+				stepNodeIds,
+				incomingEdges
+			);
+			return Boolean( resolved && incomingSet.has( resolved ) );
+		} );
+
+		if ( kept.length === mappings.length ) {
+			return step;
+		}
+
+		changed = true;
+		return {
+			...step,
+			input_mappings: kept,
+		};
+	} );
+
+	return changed ? nextSteps : steps;
+}
+
+/**
+ * Compute vertical auto-layout for a linear chain.
  *
  * @param {number} stepCount Number of ability steps.
  * @return {Object} Map of node id to { x, y }.
@@ -61,10 +630,6 @@ export function autoLayout( stepCount ) {
 /**
  * Resolve node positions: saved layout for ids present in the definition,
  * auto-layout fallback for the rest.
- *
- * Valid saved ids mirror PHP prune_layout(): 'input', each step's stable
- * id, and each step's 'step-N' index fallback (pre-stable-id definitions
- * and duplicate-id collision fallbacks both keep working).
  *
  * @param {object[]} steps         Definition steps.
  * @param {Object}   [savedLayout] Saved _baton_editor_layout map.
@@ -102,9 +667,7 @@ export function resolveLayout( steps, savedLayout ) {
 }
 
 /**
- * Convert definition steps to React Flow nodes + edges (linear chain:
- * input → step-0 → step-1 → ...). Edges always follow definition order,
- * never layout.
+ * Convert definition steps to node/edge graph data.
  *
  * @param {object[]} steps     Definition steps.
  * @param {object[]} abilities Ability catalog (for labels).
@@ -121,17 +684,11 @@ export function stepsToGraph( steps, abilities, layout ) {
 		},
 	];
 	const edges = [];
-	const usedIds = new Set( [ 'input' ] );
+	const nodeIds = resolveStepNodeIds( steps );
 
 	steps.forEach( ( step, index ) => {
-		const stableId = sanitizeStepId( step.id );
-		const nodeId =
-			stableId && ! usedIds.has( stableId )
-				? stableId
-				: `step-${ index }`;
-		usedIds.add( nodeId );
-		const sourceId =
-			index === 0 ? 'input' : stepNodeId( steps[ index - 1 ], index - 1 );
+		const nodeId = nodeIds[ index ];
+		const sourceId = index === 0 ? 'input' : nodeIds[ index - 1 ];
 		const ability = getAbility( abilities, step.ability );
 		nodes.push( {
 			id: nodeId,
@@ -159,7 +716,7 @@ export function stepsToGraph( steps, abilities, layout ) {
  * Convert React Flow node positions back to the layout meta shape
  * ({ nodeId: { x, y } }). Positions must be finite numbers.
  *
- * @param {object[]} nodes React Flow nodes.
+ * @param {object[]} nodes Nodes with positions.
  * @return {Object} Layout map ready for _baton_editor_layout.
  */
 export function graphToLayout( nodes ) {
@@ -180,23 +737,42 @@ export function graphToLayout( nodes ) {
 }
 
 /**
- * Find the runner report step for a definition step index, if that step
- * ran. Runner report steps carry a numeric `index` matching the
- * definition's step array position.
+ * Find the runner report step for a node, preferring `step_id` match
+ * (accurate regardless of topological execution order) with fallback to
+ * numeric `index`.
  *
  * @param {Object|null} runReport Workflow_Runner report ({success, steps}).
+ * @param {string}      stepId    Step node id.
  * @param {number}      stepIndex Definition step array index.
  * @return {Object|null} Matching report step, or null when it did not run.
  */
-export function runStepForIndex( runReport, stepIndex ) {
+export function runStepForNode( runReport, stepId, stepIndex ) {
 	if ( ! runReport ) {
 		return null;
 	}
 	const reportSteps = runReport.steps || [];
+	if ( stepId ) {
+		for ( let i = 0; i < reportSteps.length; i++ ) {
+			if ( reportSteps[ i ]?.step_id === stepId ) {
+				return reportSteps[ i ];
+			}
+		}
+	}
 	for ( let i = 0; i < reportSteps.length; i++ ) {
 		if ( Number( reportSteps[ i ]?.index ) === stepIndex ) {
 			return reportSteps[ i ];
 		}
 	}
 	return null;
+}
+
+/**
+ * Find the runner report step for a definition step index.
+ *
+ * @param {Object|null} runReport Workflow_Runner report ({success, steps}).
+ * @param {number}      stepIndex Definition step array index.
+ * @return {Object|null} Matching report step, or null when it did not run.
+ */
+export function runStepForIndex( runReport, stepIndex ) {
+	return runStepForNode( runReport, '', stepIndex );
 }

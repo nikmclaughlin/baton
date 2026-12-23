@@ -36,7 +36,16 @@ import {
 	getAbility,
 	groupAbilitiesByCategory,
 } from './utils';
-import { resolveLayout, runStepForIndex, sanitizeStepId } from './graph';
+import {
+	defaultLinearEdges,
+	isNonLinearGraph,
+	mappingsForEdge,
+	pruneOrphanedMappings,
+	resolveLayout,
+	resolveStepNodeIds,
+	runStepForNode,
+	wouldCreateCycle,
+} from './graph';
 import { validateStepInputs } from './schema-form-utils';
 import {
 	DEFAULT_NODE_HEIGHT,
@@ -47,8 +56,6 @@ import {
 	autoArrangeGraph,
 	computeBezierEdge,
 	createCanvasEngine,
-	defaultLinearEdges,
-	isNonLinearGraph,
 	normalizeConnection,
 	parsePortKey,
 } from './canvas-engine';
@@ -65,61 +72,6 @@ function isTypingTarget( target ) {
 			'input, textarea, select, [contenteditable="true"], [contenteditable=""]'
 		)
 	);
-}
-
-/**
- * Derive stable, unique node ids for the current steps array.
- *
- * @param {Object[]} steps Definition steps.
- * @return {string[]} Ordered node ids matching each step index.
- */
-function resolveStepNodeIds( steps ) {
-	const used = new Set( [ 'input' ] );
-	return steps.map( ( step, index ) => {
-		const stable = sanitizeStepId( step?.id );
-		const id = stable && ! used.has( stable ) ? stable : `step-${ index }`;
-		used.add( id );
-		return id;
-	} );
-}
-
-function edgeStorageKey( postId ) {
-	return `batonFreeformEdges:${ postId > 0 ? postId : 'draft' }`;
-}
-
-function readStoredEdges( postId, validNodeIds ) {
-	try {
-		const raw = window.localStorage.getItem( edgeStorageKey( postId ) );
-		if ( ! raw ) {
-			return null;
-		}
-		const parsed = JSON.parse( raw );
-		if ( ! Array.isArray( parsed ) ) {
-			return null;
-		}
-		const valid = new Set( validNodeIds );
-		return parsed.filter(
-			( edge ) =>
-				edge &&
-				typeof edge.id === 'string' &&
-				valid.has( edge.source ) &&
-				valid.has( edge.target ) &&
-				edge.source !== edge.target
-		);
-	} catch {
-		return null;
-	}
-}
-
-function writeStoredEdges( postId, edges ) {
-	try {
-		window.localStorage.setItem(
-			edgeStorageKey( postId ),
-			JSON.stringify( edges )
-		);
-	} catch {
-		// Unwritable storage; keep edges in memory only.
-	}
 }
 
 function hasStaticInput( input ) {
@@ -436,13 +388,15 @@ function AbilityPalette( {
 }
 
 export default function NodeView( {
-	postId = 0,
 	abilities,
 	steps,
 	setSteps,
+	edges,
+	setEdges,
 	savedLayout,
 	initialInput,
 	runReport,
+	multiRootWarning = '',
 	inserterOpen = false,
 	toolMode = 'pan',
 	snapEnabled = true,
@@ -451,6 +405,7 @@ export default function NodeView( {
 	onRequestInspector,
 	onLayoutChange,
 	onMetaChange,
+	onCycleBlocked,
 	canvasActionsRef,
 } ) {
 	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
@@ -458,11 +413,6 @@ export default function NodeView( {
 		() => [ 'input', ...stepNodeIds ],
 		[ stepNodeIds ]
 	);
-
-	const [ edges, setEdges ] = useState( () => {
-		const stored = readStoredEdges( postId, [ 'input', ...stepNodeIds ] );
-		return stored !== null ? stored : defaultLinearEdges( stepNodeIds );
-	} );
 
 	const [ positions, setPositions ] = useState( () => {
 		const hasSaved =
@@ -472,14 +422,7 @@ export default function NodeView( {
 		if ( hasSaved ) {
 			return resolveLayout( steps, savedLayout );
 		}
-		const initialEdges =
-			readStoredEdges( postId, [ 'input', ...stepNodeIds ] ) ??
-			defaultLinearEdges( stepNodeIds );
-		return autoArrangeGraph(
-			[ 'input', ...stepNodeIds ],
-			initialEdges,
-			{}
-		);
+		return autoArrangeGraph( [ 'input', ...stepNodeIds ], edges, {} );
 	} );
 
 	const [ nodeSizes, setNodeSizes ] = useState( {} );
@@ -495,6 +438,8 @@ export default function NodeView( {
 	const resizeObserverRef = useRef( null );
 	const observedNodesRef = useRef( new Map() );
 	const nodeRefCallbacksRef = useRef( new Map() );
+	const portElementsRef = useRef( new Map() );
+	const prevConnectDraftRef = useRef( null );
 	const lastEmittedLayoutRef = useRef( '' );
 	const lastEmittedSelRef = useRef( '' );
 	const paletteDragCleanupRef = useRef( null );
@@ -511,7 +456,7 @@ export default function NodeView( {
 		selectedIds,
 		snapEnabled,
 		abilities,
-		postId,
+		onCycleBlocked,
 	};
 
 	const undoStackRef = useRef( null );
@@ -646,18 +591,7 @@ export default function NodeView( {
 			},
 			canConnectPorts: ( fromKey, toKey ) => {
 				const normalized = normalizeConnection( fromKey, toKey );
-				if ( ! normalized ) {
-					return false;
-				}
-				return ! latestRef.current.edges.some(
-					( edge ) =>
-						edge.source === normalized.source &&
-						edge.target === normalized.target
-				);
-			},
-			onConnectPorts: ( fromKey, toKey ) => {
-				const normalized = normalizeConnection( fromKey, toKey );
-				if ( ! normalized ) {
+				if ( ! normalized || 'input' === normalized.target ) {
 					return false;
 				}
 				const exists = latestRef.current.edges.some(
@@ -668,10 +602,44 @@ export default function NodeView( {
 				if ( exists ) {
 					return false;
 				}
-				const newEdge = {
-					id: `edge-${ normalized.source }-to-${
+				return ! wouldCreateCycle(
+					latestRef.current.edges,
+					normalized.source,
+					normalized.target
+				);
+			},
+			onConnectPorts: ( fromKey, toKey ) => {
+				const normalized = normalizeConnection( fromKey, toKey );
+				if ( ! normalized || 'input' === normalized.target ) {
+					return false;
+				}
+				const exists = latestRef.current.edges.some(
+					( edge ) =>
+						edge.source === normalized.source &&
+						edge.target === normalized.target
+				);
+				if ( exists ) {
+					return false;
+				}
+				if (
+					wouldCreateCycle(
+						latestRef.current.edges,
+						normalized.source,
 						normalized.target
-					}-${ Date.now().toString( 36 ) }`,
+					)
+				) {
+					announce(
+						__(
+							'Cannot connect: this wire would create a cycle.',
+							'baton'
+						),
+						{ priority: 'assertive' }
+					);
+					latestRef.current.onCycleBlocked?.();
+					return false;
+				}
+				const newEdge = {
+					id: `edge-${ normalized.source }-to-${ normalized.target }`,
 					source: normalized.source,
 					target: normalized.target,
 				};
@@ -763,7 +731,7 @@ export default function NodeView( {
 			const kept = prev.filter( ( id ) => validSet.has( id ) );
 			return kept.length === prev.length ? prev : kept;
 		} );
-	}, [ allNodeIds, stepNodeIds, nodeSizes ] );
+	}, [ allNodeIds, stepNodeIds, nodeSizes, setEdges ] );
 
 	// Sync clean layout map up to Shell state only when coordinates change.
 	useEffect( () => {
@@ -784,10 +752,6 @@ export default function NodeView( {
 		lastEmittedLayoutRef.current = serialized;
 		onLayoutChange?.( clean );
 	}, [ positions, allNodeIds, onLayoutChange ] );
-
-	useEffect( () => {
-		writeStoredEdges( postId, edges );
-	}, [ postId, edges ] );
 
 	// Bind non-passive wheel listener + Space/middle-click pan.
 	useEffect( () => {
@@ -925,6 +889,11 @@ export default function NodeView( {
 	const registerPortRef = useCallback(
 		( portKey, el ) => {
 			engine.registerPart( 'port', portKey, el );
+			if ( el ) {
+				portElementsRef.current.set( portKey, el );
+			} else {
+				portElementsRef.current.delete( portKey );
+			}
 		},
 		[ engine ]
 	);
@@ -940,7 +909,7 @@ export default function NodeView( {
 			setSelectedEdgeId( null );
 			syncUndoMeta();
 		},
-		[ setSteps, syncUndoMeta ]
+		[ setSteps, setEdges, syncUndoMeta ]
 	);
 
 	const handleUndo = useCallback( () => {
@@ -984,9 +953,7 @@ export default function NodeView( {
 				nextEdges = [
 					...nextEdges,
 					{
-						id: `edge-${ autoConnectFrom }-to-${
-							newStep.id
-						}-${ Date.now().toString( 36 ) }`,
+						id: `edge-${ autoConnectFrom }-to-${ newStep.id }`,
 						source: autoConnectFrom,
 						target: newStep.id,
 					},
@@ -1012,7 +979,7 @@ export default function NodeView( {
 					: __( 'Added blank step to canvas.', 'baton' )
 			);
 		},
-		[ abilities, setSteps, recordHistory ]
+		[ abilities, setSteps, setEdges, recordHistory ]
 	);
 
 	const handleQuickAdd = useCallback(
@@ -1074,9 +1041,7 @@ export default function NodeView( {
 			const clone = {
 				...sourceStep,
 				id: defaultStepId(),
-				input_mappings: ( sourceStep.input_mappings || [] ).map(
-					( row ) => ( { ...row } )
-				),
+				input_mappings: [],
 				loop: sourceStep.loop ? { ...sourceStep.loop } : null,
 			};
 			const sourcePos = latestRef.current.positions[ sourceId ] || {
@@ -1116,12 +1081,25 @@ export default function NodeView( {
 			const keptSteps = curSteps.filter(
 				( _, idx ) => ! removeSet.has( curStepIds[ idx ] )
 			);
-			const nextSteps = keptSteps.length ? keptSteps : [ defaultStep() ];
-			const nextEdges = latestRef.current.edges.filter(
-				( edge ) =>
-					! removeSet.has( edge.source ) &&
-					! removeSet.has( edge.target )
-			);
+			let nextSteps;
+			let nextEdges;
+			if ( keptSteps.length ) {
+				nextEdges = latestRef.current.edges.filter(
+					( edge ) =>
+						! removeSet.has( edge.source ) &&
+						! removeSet.has( edge.target )
+				);
+				const nextStepIds = resolveStepNodeIds( keptSteps );
+				nextSteps = pruneOrphanedMappings(
+					keptSteps,
+					nextStepIds,
+					nextEdges
+				);
+			} else {
+				const fresh = defaultStep();
+				nextSteps = [ fresh ];
+				nextEdges = defaultLinearEdges( [ fresh.id ] );
+			}
 			setSelectedIds( [] );
 			setSelectedEdgeId( null );
 			setSteps( nextSteps );
@@ -1132,7 +1110,17 @@ export default function NodeView( {
 				edges: nextEdges,
 			} );
 		},
-		[ setSteps, recordHistory ]
+		[ setSteps, setEdges, recordHistory ]
+	);
+
+	const handleRemoveStepIndex = useCallback(
+		( idx ) => {
+			const id = latestRef.current.stepNodeIds[ idx ];
+			if ( id ) {
+				handleRemoveStepIds( [ id ] );
+			}
+		},
+		[ handleRemoveStepIds ]
 	);
 
 	const handleDeleteEdge = useCallback(
@@ -1143,17 +1131,25 @@ export default function NodeView( {
 			if ( nextEdges.length === latestRef.current.edges.length ) {
 				return;
 			}
+			const nextSteps = pruneOrphanedMappings(
+				latestRef.current.steps,
+				latestRef.current.stepNodeIds,
+				nextEdges
+			);
 			setEdges( nextEdges );
+			if ( nextSteps !== latestRef.current.steps ) {
+				setSteps( nextSteps );
+			}
 			if ( selectedEdgeId === edgeId ) {
 				setSelectedEdgeId( null );
 			}
 			recordHistory( {
-				steps: latestRef.current.steps,
+				steps: nextSteps,
 				positions: latestRef.current.positions,
 				edges: nextEdges,
 			} );
 		},
-		[ selectedEdgeId, recordHistory ]
+		[ selectedEdgeId, setSteps, setEdges, recordHistory ]
 	);
 
 	const handleAutoArrange = useCallback( () => {
@@ -1191,6 +1187,7 @@ export default function NodeView( {
 		}
 		canvasActionsRef.current = {
 			duplicateStep: handleDuplicateStep,
+			removeStepIndex: handleRemoveStepIndex,
 			disconnectEdge: handleDeleteEdge,
 			selectStepIndex,
 			undo: handleUndo,
@@ -1205,6 +1202,7 @@ export default function NodeView( {
 	}, [
 		canvasActionsRef,
 		handleDuplicateStep,
+		handleRemoveStepIndex,
 		handleDeleteEdge,
 		selectStepIndex,
 		handleUndo,
@@ -1419,7 +1417,38 @@ export default function NodeView( {
 			if ( 'Enter' === event.key || ' ' === event.key ) {
 				event.preventDefault();
 				event.stopPropagation();
-				engine.connect.start( portKey );
+				const started = engine.connect.start( portKey );
+				if ( ! started ) {
+					// Check if any port was excluded solely due to creating a cycle.
+					let blockedByCycle = false;
+					portElementsRef.current.forEach( ( _, candidateKey ) => {
+						const normalized = normalizeConnection(
+							portKey,
+							candidateKey
+						);
+						if (
+							normalized &&
+							'input' !== normalized.target &&
+							wouldCreateCycle(
+								latestRef.current.edges,
+								normalized.source,
+								normalized.target
+							)
+						) {
+							blockedByCycle = true;
+						}
+					} );
+					if ( blockedByCycle ) {
+						announce(
+							__(
+								'Cannot connect: available ports would create a cycle.',
+								'baton'
+							),
+							{ priority: 'assertive' }
+						);
+						latestRef.current.onCycleBlocked?.();
+					}
+				}
 			}
 		},
 		[ engine ]
@@ -1486,6 +1515,55 @@ export default function NodeView( {
 
 	const { viewport, moveDraft, connectDraft, lassoDraft } = engineState;
 
+	// Notify the user when they drop a dragged wire near a port that was
+	// rejected solely because it would create a cycle.
+	useEffect( () => {
+		const prev = prevConnectDraftRef.current;
+		prevConnectDraftRef.current = connectDraft;
+		if ( ! prev || connectDraft || prev.to || prev.keyboard ) {
+			return;
+		}
+		const radius = 34 / Math.max( viewport.zoom, 0.35 );
+		let hitCyclePort = false;
+		portElementsRef.current.forEach( ( el, candidateKey ) => {
+			if ( hitCyclePort || candidateKey === prev.from ) {
+				return;
+			}
+			const normalized = normalizeConnection( prev.from, candidateKey );
+			if ( ! normalized || 'input' === normalized.target ) {
+				return;
+			}
+			if (
+				! wouldCreateCycle(
+					latestRef.current.edges,
+					normalized.source,
+					normalized.target
+				)
+			) {
+				return;
+			}
+			const box = el.getBoundingClientRect();
+			const pt = engine.viewport.toCanvas(
+				box.left + box.width / 2,
+				box.top + box.height / 2
+			);
+			const dist = Math.hypot( pt.x - prev.x, pt.y - prev.y );
+			if ( dist <= radius ) {
+				hitCyclePort = true;
+			}
+		} );
+		if ( hitCyclePort ) {
+			announce(
+				__(
+					'Cannot connect: this wire would create a cycle.',
+					'baton'
+				),
+				{ priority: 'assertive' }
+			);
+			latestRef.current.onCycleBlocked?.();
+		}
+	}, [ connectDraft, engine, viewport.zoom ] );
+
 	const getLivePosition = useCallback(
 		( nodeId ) => {
 			const base = positions[ nodeId ] || { x: 40, y: 40 };
@@ -1541,8 +1619,20 @@ export default function NodeView( {
 			const targetAbility = targetStep
 				? getAbility( abilities, targetStep.ability )
 				: null;
+			const incomingForTarget = edges.filter(
+				( e ) => e.target === edge.target
+			);
+			const scopedMappings = targetStep
+				? mappingsForEdge(
+						targetStep.input_mappings,
+						edge.source,
+						targetStepIndex,
+						stepNodeIds,
+						incomingForTarget
+				  )
+				: [];
 			const summary = targetStep
-				? connectorSummary( targetStep.input_mappings, targetAbility )
+				? connectorSummary( scopedMappings, targetAbility )
 				: '';
 
 			return {
@@ -1893,8 +1983,9 @@ export default function NodeView( {
 								abilities,
 								step.ability
 							);
-							const runStep = runStepForIndex(
+							const runStep = runStepForNode(
 								runReport,
+								nodeId,
 								stepIndex
 							);
 							const isSelected =
@@ -1919,7 +2010,13 @@ export default function NodeView( {
 							const validation = validateStepInputs(
 								step,
 								ability,
-								stepIndex
+								stepIndex,
+								{
+									steps,
+									stepNodeIds,
+									edges,
+									abilities,
+								}
 							);
 							const missingFields = validation.missing;
 							const hasMissing = missingFields.length > 0;
@@ -2117,12 +2214,12 @@ export default function NodeView( {
 						/>
 					) }
 
-					{ nonLinear && (
-						<div className="baton-freeform__floating-note">
-							{ __(
-								'Freeform prototype: non-linear wires are visual-only; runner executes steps sequentially.',
-								'baton'
-							) }
+					{ multiRootWarning && (
+						<div
+							className="baton-freeform__floating-note"
+							role="status"
+						>
+							{ multiRootWarning }
 						</div>
 					) }
 				</div>

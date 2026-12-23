@@ -1,0 +1,270 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+	defaultLinearEdges,
+	findMappingTargetCollisions,
+	mappingsForEdge,
+	normalizeEdges,
+	pruneOrphanedMappings,
+	replaceMappingsForEdge,
+	resolveStepNodeIds,
+	runStepForNode,
+	topologicalSortSteps,
+	wouldCreateCycle,
+} from '../../src/editor/graph.js';
+import { validateStepInputs } from '../../src/editor/schema-form-utils.js';
+
+test( 'normalizeEdges infers linear edges when absent and preserves explicit empty edges', () => {
+	const ids = [ 'a', 'b', 'c' ];
+
+	const inferred = normalizeEdges( undefined, ids );
+	assert.deepEqual(
+		inferred.map( ( { source, target } ) => ( { source, target } ) ),
+		[
+			{ source: 'input', target: 'a' },
+			{ source: 'a', target: 'b' },
+			{ source: 'b', target: 'c' },
+		]
+	);
+
+	// Explicit empty edges = disconnected nodes (not legacy linear).
+	assert.deepEqual( normalizeEdges( [], ids ), [] );
+
+	// Drops invalid, self-loop, target=input, and duplicate edges.
+	const cleaned = normalizeEdges(
+		[
+			{ source: 'input', target: 'a' },
+			{ source: 'input', target: 'a' },
+			{ source: 'a', target: 'a' },
+			{ source: 'a', target: 'input' },
+			{ source: 'missing', target: 'b' },
+			{ source: 'a', target: 'c' },
+		],
+		ids
+	);
+	assert.deepEqual(
+		cleaned.map( ( { source, target } ) => ( { source, target } ) ),
+		[
+			{ source: 'input', target: 'a' },
+			{ source: 'a', target: 'c' },
+		]
+	);
+} );
+
+test( 'wouldCreateCycle blocks self-loops, direct cycles, and transitive cycles while allowing fan-in diamonds', () => {
+	const edges = [
+		{ source: 'input', target: 'a' },
+		{ source: 'a', target: 'b' },
+		{ source: 'a', target: 'c' },
+		{ source: 'b', target: 'd' },
+	];
+
+	// Valid fan-in: c -> d completes the diamond (no cycle).
+	assert.equal( wouldCreateCycle( edges, 'c', 'd' ), false );
+	// Self-loop.
+	assert.equal( wouldCreateCycle( edges, 'b', 'b' ), true );
+	// Direct back-edge.
+	assert.equal( wouldCreateCycle( edges, 'b', 'a' ), true );
+	// Transitive cycle d -> a (via a -> b -> d).
+	assert.equal( wouldCreateCycle( edges, 'd', 'a' ), true );
+	// Wiring from input never creates a cycle.
+	assert.equal( wouldCreateCycle( edges, 'input', 'd' ), false );
+} );
+
+test( 'topologicalSortSteps computes deterministic Kahn order, roots, disconnected, sinks, and cycles', () => {
+	// Diamond with reordered step definitions: [join, right, left, root].
+	const ids = [ 'join', 'right', 'left', 'root' ];
+	const edges = [
+		{ source: 'input', target: 'root' },
+		{ source: 'root', target: 'left' },
+		{ source: 'root', target: 'right' },
+		{ source: 'left', target: 'join' },
+		{ source: 'right', target: 'join' },
+	];
+
+	const info = topologicalSortSteps( ids, edges );
+	assert.equal( info.hasCycle, false );
+	assert.equal( info.isLinear, false );
+	// Ready tie-breaker uses definition index: right (1) before left (2).
+	assert.deepEqual( info.order, [ 'root', 'right', 'left', 'join' ] );
+	assert.deepEqual( info.orderedIndices, [ 3, 1, 2, 0 ] );
+	assert.deepEqual( info.roots, [ 'root' ] );
+	assert.deepEqual( info.disconnected, [] );
+	assert.deepEqual( info.sinks, [ 'join' ] );
+	assert.deepEqual( info.parentsByStep.join, [ 'right', 'left' ] );
+
+	// Multi-root + disconnected detection.
+	const multiRootInfo = topologicalSortSteps(
+		[ 'a', 'b', 'c' ],
+		[
+			{ source: 'input', target: 'a' },
+			{ source: 'a', target: 'b' },
+		]
+	);
+	assert.deepEqual( multiRootInfo.roots, [ 'a', 'c' ] );
+	assert.deepEqual( multiRootInfo.disconnected, [ 'c' ] );
+	assert.deepEqual( multiRootInfo.sinks, [ 'b', 'c' ] );
+
+	// Cycle detection.
+	const cyclicInfo = topologicalSortSteps(
+		[ 'a', 'b' ],
+		[
+			{ source: 'a', target: 'b' },
+			{ source: 'b', target: 'a' },
+		]
+	);
+	assert.equal( cyclicInfo.hasCycle, true );
+	assert.deepEqual( cyclicInfo.order, [] );
+} );
+
+test( 'edge-scoped mapping helpers preserve fan-in siblings, detect collisions, and prune orphans', () => {
+	const steps = [
+		{ id: 'left', ability: 'a/one', input_mappings: [] },
+		{ id: 'right', ability: 'a/two', input_mappings: [] },
+		{
+			id: 'join',
+			ability: 'a/join',
+			input_mappings: [
+				{ source: 'left', path: 'id', target: 'order_id' },
+				{ source: 'right', path: 'email', target: 'customer_email' },
+			],
+		},
+	];
+	const ids = resolveStepNodeIds( steps );
+	const edges = [
+		{ id: 'e1', source: 'input', target: 'left' },
+		{ id: 'e2', source: 'input', target: 'right' },
+		{ id: 'e3', source: 'left', target: 'join' },
+		{ id: 'e4', source: 'right', target: 'join' },
+	];
+	const incomingJoin = edges.filter( ( e ) => e.target === 'join' );
+
+	// Scoped read returns only mappings from 'left'.
+	const leftOnly = mappingsForEdge(
+		steps[ 2 ].input_mappings,
+		'left',
+		2,
+		ids,
+		incomingJoin
+	);
+	assert.deepEqual( leftOnly, [
+		{ source: 'left', path: 'id', target: 'order_id' },
+	] );
+
+	// Replacing 'left' mappings preserves 'right' mappings untouched.
+	const updated = replaceMappingsForEdge(
+		steps[ 2 ].input_mappings,
+		[
+			{ source: 'left', path: 'new_id', target: 'order_id' },
+			{ source: 'left', path: 'alt_email', target: 'customer_email' },
+		],
+		'left',
+		2,
+		ids,
+		incomingJoin
+	);
+	assert.equal( updated.length, 3 );
+	assert.deepEqual(
+		updated.find( ( r ) => r.source === 'right' ),
+		{ source: 'right', path: 'email', target: 'customer_email' }
+	);
+
+	// Collision detected on 'customer_email' (both 'right' and 'left' target it).
+	const collisions = findMappingTargetCollisions(
+		updated,
+		2,
+		ids,
+		incomingJoin,
+		false
+	);
+	assert.equal( collisions.length, 1 );
+	assert.equal( collisions[ 0 ].target, 'customer_email' );
+	assert.deepEqual( collisions[ 0 ].sources.sort(), [ 'left', 'right' ] );
+
+	// Disconnecting 'left -> join' prunes only 'left' mappings on join.
+	const stepsWithUpdated = [
+		steps[ 0 ],
+		steps[ 1 ],
+		{ ...steps[ 2 ], input_mappings: updated },
+	];
+	const remainingEdges = edges.filter( ( e ) => e.id !== 'e3' );
+	const pruned = pruneOrphanedMappings(
+		stepsWithUpdated,
+		ids,
+		remainingEdges
+	);
+	assert.deepEqual( pruned[ 2 ].input_mappings, [
+		{ source: 'right', path: 'email', target: 'customer_email' },
+	] );
+} );
+
+test( 'validateStepInputs inspects all fan-in incoming edges and resolves upstream step labels', () => {
+	const abilities = [
+		{ slug: 'test/fetch-order', label: 'Fetch Order' },
+		{ slug: 'test/fetch-user', label: 'Fetch User' },
+		{
+			slug: 'test/send-receipt',
+			label: 'Send Receipt',
+			input_is_scalar: false,
+			input_schema: {
+				type: 'object',
+				required: [ 'order_id', 'email' ],
+				properties: {
+					order_id: { type: 'integer' },
+					email: { type: 'string' },
+				},
+			},
+		},
+	];
+	const steps = [
+		{ id: 'order_step', ability: 'test/fetch-order', input: {} },
+		{ id: 'user_step', ability: 'test/fetch-user', input: {} },
+		{
+			id: 'send_step',
+			ability: 'test/send-receipt',
+			input: {},
+			input_mappings: [
+				{ source: 'order_step', path: 'id', target: 'order_id' },
+				{ source: 'user_step', path: 'email', target: 'email' },
+			],
+		},
+	];
+	const edges = [
+		...defaultLinearEdges( [ 'order_step' ] ),
+		{ id: 'e-in-u', source: 'input', target: 'user_step' },
+		{ id: 'e-o-s', source: 'order_step', target: 'send_step' },
+		{ id: 'e-u-s', source: 'user_step', target: 'send_step' },
+	];
+
+	const validation = validateStepInputs( steps[ 2 ], abilities[ 2 ], 2, {
+		steps,
+		edges,
+		abilities,
+	} );
+
+	assert.equal( validation.isValid, true );
+	assert.deepEqual( validation.missing, [] );
+	assert.equal( validation.wired.order_id.upstreamLabel, 'Fetch Order' );
+	assert.equal( validation.wired.email.upstreamLabel, 'Fetch User' );
+	assert.deepEqual( validation.collisions, [] );
+} );
+
+test( 'runStepForNode matches step_id regardless of topological execution order', () => {
+	const report = {
+		success: true,
+		steps: [
+			{ step_id: 'second_in_def', index: 1, success: true, output: 'A' },
+			{ step_id: 'first_in_def', index: 0, success: true, output: 'B' },
+		],
+	};
+
+	assert.equal(
+		runStepForNode( report, 'first_in_def', 0 )?.output,
+		'B'
+	);
+	assert.equal(
+		runStepForNode( report, 'second_in_def', 1 )?.output,
+		'A'
+	);
+} );

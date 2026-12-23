@@ -49,6 +49,13 @@ function formatWireLabel( wire ) {
 	if ( wire.sourceKind === 'initial' ) {
 		return __( 'Mapped from Input', 'baton' );
 	}
+	if ( wire.upstreamLabel ) {
+		return sprintf(
+			/* translators: %s: upstream step label */
+			__( 'Mapped from %s', 'baton' ),
+			wire.upstreamLabel
+		);
+	}
 	return sprintf(
 		/* translators: %d: 1-based upstream step number */
 		__( 'Mapped from Step %d', 'baton' ),
@@ -1179,6 +1186,9 @@ function NestedObjectFieldset( {
  * @param {*}        props.value               Current step.input value.
  * @param {Object}   props.step                Current step definition.
  * @param {number}   props.stepIndex           0-based step index.
+ * @param {Object[]} [props.steps]             Full workflow steps array (for DAG wire resolution).
+ * @param {Object[]} [props.edges]             Full workflow edges array (for DAG wire resolution).
+ * @param {Object[]} [props.abilities]         Full abilities catalog (for upstream step labels).
  * @param {Function} props.onChange            Called with the updated step.input value.
  * @param {Function} [props.onJsonErrorChange] Notifies parent when Raw JSON syntax is invalid.
  * @param {boolean}  [props.compact]           Compact layout for narrow Inspector sidebar.
@@ -1188,6 +1198,9 @@ export default function SchemaInputForm( {
 	value,
 	step,
 	stepIndex,
+	steps,
+	edges,
+	abilities,
 	onChange,
 	onJsonErrorChange,
 	compact = false,
@@ -1239,14 +1252,22 @@ export default function SchemaInputForm( {
 		}
 	}, [ contextKey, value, ability, onJsonErrorChange ] );
 
+	const graphContext = useMemo(
+		() =>
+			Array.isArray( steps ) && Array.isArray( edges )
+				? { steps, edges, abilities }
+				: null,
+		[ steps, edges, abilities ]
+	);
+
 	const wires = useMemo(
-		() => getIncomingWires( step, stepIndex, ability ),
-		[ step, stepIndex, ability ]
+		() => getIncomingWires( step, stepIndex, ability, graphContext ),
+		[ step, stepIndex, ability, graphContext ]
 	);
 
 	const validation = useMemo(
-		() => validateStepInputs( step, ability, stepIndex ),
-		[ step, ability, stepIndex ]
+		() => validateStepInputs( step, ability, stepIndex, graphContext ),
+		[ step, ability, stepIndex, graphContext ]
 	);
 
 	const requiredObjectPaths = useMemo(
@@ -1453,6 +1474,27 @@ export default function SchemaInputForm( {
 							.map( ( m ) => m.path )
 							.join( ', ' ) }
 					</span>
+				</div>
+			) }
+
+			{ validation.collisions?.length > 0 && (
+				<div
+					className="baton-schema-form__collision-banner"
+					role="status"
+				>
+					{ sprintf(
+						/* translators: %s: comma-separated list of target fields mapped by multiple parents */
+						__(
+							'Multiple incoming edges map to %s — the later upstream step in execution order takes precedence.',
+							'baton'
+						),
+						validation.collisions
+							.map(
+								( c ) =>
+									c.target || __( 'entire input', 'baton' )
+							)
+							.join( ', ' )
+					) }
 				</div>
 			) }
 

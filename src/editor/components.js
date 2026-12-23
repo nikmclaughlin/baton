@@ -13,8 +13,9 @@ import {
 	PanelBody,
 	SelectControl,
 	TextareaControl,
+	TextControl,
 } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import SchemaInputForm from './SchemaInputForm';
 import {
 	getAbility,
@@ -23,10 +24,17 @@ import {
 	groupAbilitiesByCategory,
 	stringifyJson,
 } from './utils';
+import {
+	findMappingTargetCollisions,
+	mappingSourceForEdge,
+	mappingsForEdge,
+	replaceMappingsForEdge,
+	resolveStepNodeIds,
+} from './graph';
 
-export function defaultMappingRow( stepIndex ) {
+export function defaultMappingRow( stepIndex, explicitSource = null ) {
 	return {
-		source: stepIndex === 0 ? 'initial' : 'previous',
+		source: explicitSource || ( stepIndex === 0 ? 'initial' : 'previous' ),
 		path: '',
 		target: '',
 	};
@@ -86,16 +94,36 @@ export function IoChip( { label, sublabel, summary, isSingleValue, onClick } ) {
 
 export function DataFilterPanel( {
 	stepIndex,
+	sourceNodeId = null,
 	steps,
+	edges = null,
 	abilities,
 	onClose,
 	onChangeMappings,
 	onSave,
 	saving,
 } ) {
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const targetNodeId = stepNodeIds[ stepIndex ] || '';
+	const incomingEdges = useMemo(
+		() =>
+			Array.isArray( edges )
+				? edges.filter( ( e ) => e.target === targetNodeId )
+				: [],
+		[ edges, targetNodeId ]
+	);
+	const resolvedSourceNodeId =
+		sourceNodeId ||
+		( stepIndex === 0 ? 'input' : stepNodeIds[ stepIndex - 1 ] || 'input' );
+	const isInitialSource = 'input' === resolvedSourceNodeId;
+	const mappingSource = mappingSourceForEdge( resolvedSourceNodeId );
+
 	const downstream = steps[ stepIndex ];
 	const downstreamAbility = getAbility( abilities, downstream?.ability );
-	const upstream = stepIndex > 0 ? steps[ stepIndex - 1 ] : null;
+	const upstreamIndex = isInitialSource
+		? -1
+		: stepNodeIds.indexOf( resolvedSourceNodeId );
+	const upstream = upstreamIndex >= 0 ? steps[ upstreamIndex ] : null;
 	const upstreamAbility = upstream
 		? getAbility( abilities, upstream.ability )
 		: null;
@@ -106,23 +134,81 @@ export function DataFilterPanel( {
 	const sourceSelectable =
 		!! upstreamAbility?.source_selectable || upstreamLoops;
 
-	const [ draftMappings, setDraftMappings ] = useState( () => {
-		const saved = downstream?.input_mappings;
-		return saved?.length
-			? saved.map( ( row ) => ( { ...row } ) )
-			: [ defaultMappingRow( stepIndex ) ];
-	} );
+	const scopedSaved = useMemo(
+		() =>
+			mappingsForEdge(
+				downstream?.input_mappings,
+				resolvedSourceNodeId,
+				stepIndex,
+				stepNodeIds,
+				incomingEdges
+			),
+		[
+			downstream?.input_mappings,
+			resolvedSourceNodeId,
+			stepIndex,
+			stepNodeIds,
+			incomingEdges,
+		]
+	);
+
+	const [ draftMappings, setDraftMappings ] = useState( () =>
+		scopedSaved.length
+			? scopedSaved.map( ( row ) => ( {
+					...row,
+					source: mappingSource,
+			  } ) )
+			: [ defaultMappingRow( stepIndex, mappingSource ) ]
+	);
 
 	const mappings = draftMappings;
 
 	const savedMappings = useMemo(
-		() =>
-			sanitizeMappingsForSave(
-				downstream?.input_mappings,
-				downstreamAbility
-			),
-		[ downstream?.input_mappings, downstreamAbility ]
+		() => sanitizeMappingsForSave( scopedSaved, downstreamAbility ),
+		[ scopedSaved, downstreamAbility ]
 	);
+
+	const previewMerged = useMemo( () => {
+		const sanitizedDraft = sanitizeMappingsForSave(
+			draftMappings,
+			downstreamAbility
+		);
+		return replaceMappingsForEdge(
+			downstream?.input_mappings,
+			sanitizedDraft,
+			resolvedSourceNodeId,
+			stepIndex,
+			stepNodeIds,
+			incomingEdges
+		);
+	}, [
+		draftMappings,
+		downstreamAbility,
+		downstream?.input_mappings,
+		resolvedSourceNodeId,
+		stepIndex,
+		stepNodeIds,
+		incomingEdges,
+	] );
+
+	const collisions = useMemo(
+		() =>
+			findMappingTargetCollisions(
+				previewMerged,
+				stepIndex,
+				stepNodeIds,
+				incomingEdges,
+				Boolean( downstreamAbility?.input_is_scalar )
+			),
+		[
+			previewMerged,
+			stepIndex,
+			stepNodeIds,
+			incomingEdges,
+			downstreamAbility?.input_is_scalar,
+		]
+	);
+
 	const isDirty = useMemo( () => {
 		if ( draftMappings.length !== savedMappings.length ) {
 			return true;
@@ -135,7 +221,7 @@ export function DataFilterPanel( {
 	}, [ draftMappings, savedMappings ] );
 
 	const sourceOptions = useMemo( () => {
-		if ( stepIndex === 0 || ! upstreamAbility || ! sourceSelectable ) {
+		if ( isInitialSource || ! upstreamAbility || ! sourceSelectable ) {
 			return [];
 		}
 		if ( upstreamLoops ) {
@@ -170,7 +256,7 @@ export function DataFilterPanel( {
 			value: p.value,
 			label: indentNestedLabel( p.label ),
 		} ) );
-	}, [ stepIndex, upstreamAbility, upstreamLoops, sourceSelectable ] );
+	}, [ isInitialSource, upstreamAbility, upstreamLoops, sourceSelectable ] );
 
 	const targetOptions = useMemo( () => {
 		if ( ! downstreamAbility?.target_selectable ) {
@@ -183,12 +269,11 @@ export function DataFilterPanel( {
 	}, [ downstreamAbility ] );
 
 	const updateMapping = ( rowIndex, field, value ) => {
-		const source = stepIndex === 0 ? 'initial' : 'previous';
 		setDraftMappings( ( prev ) =>
 			prev.map( ( row, i ) =>
 				i === rowIndex
-					? { ...row, [ field ]: value, source }
-					: { ...row, source: row.source || source }
+					? { ...row, [ field ]: value, source: mappingSource }
+					: { ...row, source: mappingSource }
 			)
 		);
 	};
@@ -196,21 +281,24 @@ export function DataFilterPanel( {
 	const addMapping = () => {
 		setDraftMappings( ( prev ) => [
 			...prev,
-			defaultMappingRow( stepIndex ),
+			defaultMappingRow( stepIndex, mappingSource ),
 		] );
 	};
 
 	const removeMapping = ( rowIndex ) => {
 		setDraftMappings( ( prev ) => {
 			const next = prev.filter( ( _, i ) => i !== rowIndex );
-			return next.length ? next : [ defaultMappingRow( stepIndex ) ];
+			return next.length
+				? next
+				: [ defaultMappingRow( stepIndex, mappingSource ) ];
 		} );
 	};
 
 	const handleDone = () => {
 		onChangeMappings(
 			stepIndex,
-			sanitizeMappingsForSave( draftMappings, downstreamAbility )
+			sanitizeMappingsForSave( draftMappings, downstreamAbility ),
+			resolvedSourceNodeId
 		);
 		onClose();
 	};
@@ -218,7 +306,8 @@ export function DataFilterPanel( {
 	const handleModalSave = () => {
 		onChangeMappings(
 			stepIndex,
-			sanitizeMappingsForSave( draftMappings, downstreamAbility )
+			sanitizeMappingsForSave( draftMappings, downstreamAbility ),
+			resolvedSourceNodeId
 		);
 		if ( typeof onSave === 'function' ) {
 			onSave( onClose );
@@ -240,7 +329,24 @@ export function DataFilterPanel( {
 					'baton'
 				) }
 			</Notice>
-			{ stepIndex > 0 && upstreamAbility && (
+			{ collisions.length > 0 && (
+				<Notice status="warning" isDismissible={ false }>
+					{ sprintf(
+						/* translators: %s: comma-separated list of conflicting target fields */
+						__(
+							'Multiple incoming edges map to %s — the later upstream step in execution order takes precedence.',
+							'baton'
+						),
+						collisions
+							.map(
+								( c ) =>
+									c.target || __( 'entire input', 'baton' )
+							)
+							.join( ', ' )
+					) }
+				</Notice>
+			) }
+			{ ! isInitialSource && upstreamAbility && (
 				<p className="description">
 					<strong>{ __( 'Source', 'baton' ) }:</strong>{ ' ' }
 					{ upstreamAbility.output_summary?.summary }
@@ -269,91 +375,122 @@ export function DataFilterPanel( {
 					</span>
 				</p>
 			) }
-			{ stepIndex > 0 && ! upstreamAbility && (
+			{ ! isInitialSource && ! upstreamAbility && (
 				<Notice status="warning" isDismissible={ false }>
 					{ __(
-						'Select an ability on the previous step first.',
+						'Select an ability on the upstream step first.',
 						'baton'
 					) }
 				</Notice>
 			) }
-			{ mappings.map( ( mapping, rowIndex ) => (
-				<div key={ rowIndex } className="baton-mapping-row">
-					<div className="baton-mapping-row__fields">
-						{ stepIndex > 0 && ! sourceSelectable ? (
-							<div className="baton-mapping-readonly">
-								<span className="baton-mapping-readonly__label">
-									{ __( 'Source path', 'baton' ) }
-								</span>
-								<div className="baton-mapping-readonly__value">
-									{ upstreamAbility?.source_display?.label ||
-										__( 'Previous step output', 'baton' ) }
-								</div>
+			{ mappings.map( ( mapping, rowIndex ) => {
+				let sourceControl;
+				if ( ! isInitialSource && ! sourceSelectable ) {
+					sourceControl = (
+						<div className="baton-mapping-readonly">
+							<span className="baton-mapping-readonly__label">
+								{ __( 'Source path', 'baton' ) }
+							</span>
+							<div className="baton-mapping-readonly__value">
+								{ upstreamAbility?.source_display?.label ||
+									__( 'Upstream step output', 'baton' ) }
 							</div>
-						) : (
-							<SelectControl
-								label={ __( 'Source path', 'baton' ) }
-								help={ __(
-									'Value taken from the previous step or workflow input.',
-									'baton'
-								) }
-								value={ mapping.path || '' }
-								options={ [
-									{
-										value: '',
-										label: __( 'Select path…', 'baton' ),
-									},
-									...sourceOptions,
-								] }
-								onChange={ ( path ) =>
-									updateMapping( rowIndex, 'path', path )
-								}
-							/>
-						) }
-						<span className="baton-mapping-arrow">→</span>
-						{ ! downstreamAbility?.target_selectable ? (
-							<div className="baton-mapping-readonly">
-								<span className="baton-mapping-readonly__label">
-									{ __( 'Target', 'baton' ) }
-								</span>
-								<div className="baton-mapping-readonly__value">
-									{ downstreamAbility?.target_display
-										?.label ||
-										__( 'Entire input', 'baton' ) }
+						</div>
+					);
+				} else if ( sourceOptions.length > 0 ) {
+					sourceControl = (
+						<SelectControl
+							label={ __( 'Source path', 'baton' ) }
+							help={ __(
+								'Value taken from the upstream step or workflow input.',
+								'baton'
+							) }
+							value={ mapping.path || '' }
+							options={ [
+								{
+									value: '',
+									label: __( 'Select path…', 'baton' ),
+								},
+								...sourceOptions,
+							] }
+							onChange={ ( path ) =>
+								updateMapping( rowIndex, 'path', path )
+							}
+						/>
+					);
+				} else {
+					sourceControl = (
+						<TextControl
+							label={ __( 'Source path', 'baton' ) }
+							help={ __(
+								'Dot path from workflow input or upstream output (e.g. api_key or order.id).',
+								'baton'
+							) }
+							value={ mapping.path || '' }
+							placeholder="e.g. id or 0.email"
+							onChange={ ( path ) =>
+								updateMapping( rowIndex, 'path', path )
+							}
+						/>
+					);
+				}
+
+				return (
+					<div key={ rowIndex } className="baton-mapping-row">
+						<div className="baton-mapping-row__fields">
+							{ sourceControl }
+							<span className="baton-mapping-arrow">→</span>
+							{ ! downstreamAbility?.target_selectable ? (
+								<div className="baton-mapping-readonly">
+									<span className="baton-mapping-readonly__label">
+										{ __( 'Target', 'baton' ) }
+									</span>
+									<div className="baton-mapping-readonly__value">
+										{ downstreamAbility?.target_display
+											?.label ||
+											__( 'Entire input', 'baton' ) }
+									</div>
 								</div>
-							</div>
-						) : (
-							<SelectControl
-								label={ __( 'Target field', 'baton' ) }
-								help={ __(
-									'Field on the next step’s input object.',
-									'baton'
-								) }
-								value={ mapping.target || '' }
-								options={ [
-									{
-										value: '',
-										label: __( 'Select field…', 'baton' ),
-									},
-									...targetOptions,
-								] }
-								onChange={ ( target ) =>
-									updateMapping( rowIndex, 'target', target )
-								}
-							/>
+							) : (
+								<SelectControl
+									label={ __( 'Target field', 'baton' ) }
+									help={ __(
+										'Field on the next step’s input object.',
+										'baton'
+									) }
+									value={ mapping.target || '' }
+									options={ [
+										{
+											value: '',
+											label: __(
+												'Select field…',
+												'baton'
+											),
+										},
+										...targetOptions,
+									] }
+									onChange={ ( target ) =>
+										updateMapping(
+											rowIndex,
+											'target',
+											target
+										)
+									}
+								/>
+							) }
+						</div>
+						{ mappings.length > 1 && (
+							<Button
+								variant="link"
+								isDestructive
+								onClick={ () => removeMapping( rowIndex ) }
+							>
+								{ __( 'Remove row', 'baton' ) }
+							</Button>
 						) }
 					</div>
-					{ mappings.length > 1 && (
-						<Button
-							variant="link"
-							isDestructive
-							onClick={ () => removeMapping( rowIndex ) }
-						>
-							{ __( 'Remove row', 'baton' ) }
-						</Button>
-					) }
-				</div>
-			) ) }
+				);
+			} ) }
 			{ downstreamAbility?.target_selectable && (
 				<Button variant="secondary" onClick={ addMapping }>
 					{ __( 'Add mapping row', 'baton' ) }
@@ -474,6 +611,7 @@ export function IoDetailPanel( {
 	panel,
 	abilities,
 	steps,
+	edges,
 	onClose,
 	onInputChange,
 	onSave,
@@ -555,6 +693,9 @@ export function IoDetailPanel( {
 						value={ step?.input }
 						step={ step }
 						stepIndex={ panel.stepIndex }
+						steps={ steps }
+						edges={ edges }
+						abilities={ abilities }
 						onChange={ ( nextInput ) =>
 							onInputChange( panel.stepIndex, nextInput )
 						}

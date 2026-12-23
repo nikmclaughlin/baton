@@ -195,8 +195,8 @@ export function sanitizeMappingsForSave( mappings, downstreamAbility ) {
 	} );
 }
 
-export function definitionFromSteps( steps, initialInput = {} ) {
-	return {
+export function definitionFromSteps( steps, initialInput = {}, edges = null ) {
+	const definition = {
 		initial_input: initialInput,
 		steps: steps.map( ( step ) => {
 			const s = {
@@ -205,10 +205,16 @@ export function definitionFromSteps( steps, initialInput = {} ) {
 				use_previous_output: !! step.use_previous_output,
 				input_mappings: step.input_mappings || [],
 			};
-			// Stable node id for layout persistence (runner ignores it).
+			// Stable node id for DAG edge & layout persistence.
 			const stableId =
-				typeof step.id === 'string' ? step.id.trim().toLowerCase() : '';
-			if ( /^[a-z0-9_-]{1,40}$/.test( stableId ) ) {
+				typeof step.id === 'string'
+					? step.id
+							.trim()
+							.toLowerCase()
+							.replace( /[^-_a-z0-9]/g, '' )
+							.slice( 0, 40 )
+					: '';
+			if ( stableId && stableId !== 'input' ) {
 				s.id = stableId;
 			}
 			if ( step.loop && step.loop.field ) {
@@ -217,6 +223,56 @@ export function definitionFromSteps( steps, initialInput = {} ) {
 			return s;
 		} ),
 	};
+
+	if ( Array.isArray( edges ) ) {
+		definition.edges = edges
+			.filter( ( e ) => e && e.source && e.target )
+			.map( ( { source, target } ) => ( { source, target } ) );
+	}
+
+	return definition;
+}
+
+/**
+ * Normalize loaded definition steps so every step carries a stable, unique,
+ * sanitized `id` (preserving legacy `step-N` keys when absent so existing
+ * layouts and edges stay intact).
+ *
+ * @param {Array} rawSteps Definition steps array.
+ * @return {Array} Normalized steps array with stable `id` on every step.
+ */
+export function normalizeStepsWithIds( rawSteps ) {
+	if ( ! Array.isArray( rawSteps ) || ! rawSteps.length ) {
+		return [ defaultStep() ];
+	}
+
+	const used = new Set( [ 'input' ] );
+	return rawSteps.map( ( step, index ) => {
+		const rawId =
+			typeof step?.id === 'string'
+				? step.id
+						.trim()
+						.toLowerCase()
+						.replace( /[^-_a-z0-9]/g, '' )
+						.slice( 0, 40 )
+				: '';
+		let id;
+		if ( rawId && ! used.has( rawId ) ) {
+			id = rawId;
+		} else {
+			id = `step-${ index }`;
+			let suffix = 1;
+			while ( used.has( id ) ) {
+				id = `step-${ index }-${ suffix }`;
+				suffix += 1;
+			}
+		}
+		used.add( id );
+		return {
+			...step,
+			id,
+		};
+	} );
 }
 
 /**

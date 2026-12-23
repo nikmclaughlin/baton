@@ -6,6 +6,14 @@
  * tested directly in Node as well as bundled into the Studio editor.
  */
 
+import { getAbility } from './utils.js';
+import {
+	findMappingTargetCollisions,
+	resolveMappingSourceNodeId,
+	resolveStepNodeIds,
+	topologicalSortSteps,
+} from './graph.js';
+
 export const MAX_SCHEMA_DEPTH = 5;
 
 const MULTILINE_KEY_HINT =
@@ -604,14 +612,21 @@ export function getRequiredObjectPaths( schema ) {
 
 /**
  * Build normalized incoming wire descriptors for a step from its
- * `input_mappings` (and legacy `use_previous_output`).
+ * `input_mappings` (and legacy `use_previous_output`), inspecting all
+ * incoming DAG edges when `graphContext` is supplied.
  *
- * @param {Object|null} step      Step definition.
- * @param {number}      stepIndex 0-based step index.
- * @param {Object|null} ability   Ability catalog entry.
- * @return {Array<{ target: string, sourceKind: 'initial'|'previous', upstreamStepNumber: number, sourcePath: string, isLegacyPrevious?: boolean }>}
+ * @param {Object|null} step           Step definition.
+ * @param {number}      stepIndex      0-based step index.
+ * @param {Object|null} ability        Ability catalog entry.
+ * @param {Object|null} [graphContext] Optional DAG context `{ steps, stepNodeIds, edges, abilities }`.
+ * @return {Array<{ target: string, sourceKind: 'initial'|'previous'|'step', sourceNodeId?: string, upstreamStepNumber: number, upstreamLabel?: string, sourcePath: string, isLegacyPrevious?: boolean }>}
  */
-export function getIncomingWires( step, stepIndex, ability ) {
+export function getIncomingWires(
+	step,
+	stepIndex,
+	ability,
+	graphContext = null
+) {
 	if ( ! step ) {
 		return [];
 	}
@@ -622,6 +637,126 @@ export function getIncomingWires( step, stepIndex, ability ) {
 		: [];
 	const wires = [];
 
+	const hasGraph =
+		Boolean( graphContext ) &&
+		Array.isArray( graphContext.steps ) &&
+		Array.isArray( graphContext.edges );
+
+	if ( hasGraph ) {
+		const stepNodeIds =
+			graphContext.stepNodeIds ||
+			resolveStepNodeIds( graphContext.steps );
+		const targetId = stepNodeIds[ stepIndex ];
+		const incomingEdges = graphContext.edges.filter(
+			( e ) => e.target === targetId
+		);
+		const incomingSourceSet = new Set(
+			incomingEdges.map( ( e ) => e.source )
+		);
+		const graphInfo = topologicalSortSteps(
+			stepNodeIds,
+			graphContext.edges
+		);
+		const orderedParents = graphInfo.parentsByStep[ targetId ] || [];
+		const rankOf = ( srcId ) => {
+			if ( 'input' === srcId ) {
+				return 0;
+			}
+			const pIdx = orderedParents.indexOf( srcId );
+			return pIdx >= 0 ? pIdx + 1 : 100000;
+		};
+
+		const labelForStepId = ( srcId ) => {
+			const srcIdx = stepNodeIds.indexOf( srcId );
+			if ( srcIdx < 0 ) {
+				return { num: 0, label: srcId };
+			}
+			const srcStep = graphContext.steps[ srcIdx ];
+			const srcAbility = Array.isArray( graphContext.abilities )
+				? getAbility( graphContext.abilities, srcStep?.ability )
+				: null;
+			return {
+				num: srcIdx + 1,
+				label: srcAbility?.label || `Step ${ srcIdx + 1 }`,
+			};
+		};
+
+		const rawWires = [];
+		mappings.forEach( ( row, pos ) => {
+			if ( ! row || typeof row.path !== 'string' || ! row.path.trim() ) {
+				return;
+			}
+			const target =
+				typeof row.target === 'string' ? row.target.trim() : '';
+			if ( ! isScalar && ! target ) {
+				return;
+			}
+			const sourceNodeId = resolveMappingSourceNodeId(
+				row,
+				stepIndex,
+				stepNodeIds,
+				incomingEdges
+			);
+			if ( ! sourceNodeId || ! incomingSourceSet.has( sourceNodeId ) ) {
+				return;
+			}
+			if ( 'input' === sourceNodeId ) {
+				rawWires.push( {
+					rank: 0,
+					pos,
+					wire: {
+						target: isScalar ? '' : target,
+						sourceKind: 'initial',
+						sourceNodeId: 'input',
+						upstreamStepNumber: 0,
+						upstreamLabel: '',
+						sourcePath: row.path.trim(),
+					},
+				} );
+				return;
+			}
+			const info = labelForStepId( sourceNodeId );
+			rawWires.push( {
+				rank: rankOf( sourceNodeId ),
+				pos,
+				wire: {
+					target: isScalar ? '' : target,
+					sourceKind: 'step',
+					sourceNodeId,
+					upstreamStepNumber: info.num,
+					upstreamLabel: info.label,
+					sourcePath: row.path.trim(),
+				},
+			} );
+		} );
+
+		rawWires.sort( ( a, b ) =>
+			a.rank !== b.rank ? a.rank - b.rank : a.pos - b.pos
+		);
+		rawWires.forEach( ( item ) => wires.push( item.wire ) );
+
+		if (
+			! wires.length &&
+			step.use_previous_output &&
+			orderedParents.length > 0
+		) {
+			const lastParentId = orderedParents[ orderedParents.length - 1 ];
+			const info = labelForStepId( lastParentId );
+			wires.push( {
+				target: '*',
+				sourceKind: 'step',
+				sourceNodeId: lastParentId,
+				upstreamStepNumber: info.num,
+				upstreamLabel: info.label,
+				sourcePath: '',
+				isLegacyPrevious: true,
+			} );
+		}
+
+		return wires;
+	}
+
+	// Legacy linear fallback when called without graphContext.
 	mappings.forEach( ( row ) => {
 		if ( ! row || typeof row.path !== 'string' || ! row.path.trim() ) {
 			return;
@@ -658,7 +793,8 @@ export function getIncomingWires( step, stepIndex, ability ) {
 /**
  * Find the incoming wire that supplies `fieldPath` (either exact target match,
  * ancestor object match like `where` supplying `where.type`, scalar wire, or
- * legacy `use_previous_output`).
+ * legacy `use_previous_output`). When multiple fan-in wires match the same
+ * target, returns the last wire in topological order (matching runner precedence).
  *
  * @param {string}  fieldPath Dot path ('' for scalar root).
  * @param {Array}   wires     Output of getIncomingWires().
@@ -671,22 +807,24 @@ export function findWireForPath( fieldPath, wires, isScalar = false ) {
 	}
 
 	if ( isScalar ) {
-		return wires[ 0 ] || null;
+		return wires[ wires.length - 1 ] || null;
 	}
 
-	// Prefer exact match first.
-	const exact = wires.find( ( w ) => w.target === fieldPath );
-	if ( exact ) {
-		return exact;
+	// Prefer exact match first (last writer wins in deterministic parent order).
+	for ( let i = wires.length - 1; i >= 0; i-- ) {
+		if ( wires[ i ].target === fieldPath ) {
+			return wires[ i ];
+		}
 	}
 
 	// Check ancestor object wire (e.g. target "where" covers "where.type").
 	const segments = toPathSegments( fieldPath );
 	for ( let i = segments.length - 1; i >= 1; i-- ) {
 		const ancestor = segments.slice( 0, i ).join( '.' );
-		const match = wires.find( ( w ) => w.target === ancestor );
-		if ( match ) {
-			return { ...match, viaAncestor: ancestor };
+		for ( let j = wires.length - 1; j >= 0; j-- ) {
+			if ( wires[ j ].target === ancestor ) {
+				return { ...wires[ j ], viaAncestor: ancestor };
+			}
 		}
 	}
 
@@ -784,16 +922,23 @@ function isRequiredLeafSatisfied( val, keyExists, propSchema ) {
  * - `constraintIssues`: numeric min/max bound violations on static values.
  * - `isValid`: true when `missing.length === 0`.
  *
- * @param {Object|null} step      Step definition.
- * @param {Object|null} ability   Ability catalog entry.
- * @param {number}      stepIndex 0-based step index.
- * @return {{ missing: Array<{ path: string, key: string, label: string }>, wired: Object, constraintIssues: Object, isValid: boolean }}
+ * @param {Object|null} step           Step definition.
+ * @param {Object|null} ability        Ability catalog entry.
+ * @param {number}      stepIndex      0-based step index.
+ * @param {Object|null} [graphContext] Optional DAG context `{ steps, stepNodeIds, edges, abilities }`.
+ * @return {{ missing: Array<{ path: string, key: string, label: string }>, wired: Object, constraintIssues: Object, collisions: Array<{ target: string, sources: string[] }>, isValid: boolean }}
  */
-export function validateStepInputs( step, ability, stepIndex ) {
+export function validateStepInputs(
+	step,
+	ability,
+	stepIndex,
+	graphContext = null
+) {
 	const result = {
 		missing: [],
 		wired: {},
 		constraintIssues: {},
+		collisions: [],
 		isValid: true,
 	};
 
@@ -802,7 +947,28 @@ export function validateStepInputs( step, ability, stepIndex ) {
 	}
 
 	const schema = ability.input_schema;
-	const wires = getIncomingWires( step, stepIndex, ability );
+	const wires = getIncomingWires( step, stepIndex, ability, graphContext );
+
+	if (
+		graphContext &&
+		Array.isArray( graphContext.steps ) &&
+		Array.isArray( graphContext.edges )
+	) {
+		const stepNodeIds =
+			graphContext.stepNodeIds ||
+			resolveStepNodeIds( graphContext.steps );
+		const targetId = stepNodeIds[ stepIndex ];
+		const incomingEdges = graphContext.edges.filter(
+			( e ) => e.target === targetId
+		);
+		result.collisions = findMappingTargetCollisions(
+			step.input_mappings,
+			stepIndex,
+			stepNodeIds,
+			incomingEdges,
+			Boolean( ability.input_is_scalar )
+		);
+	}
 
 	if ( ability.input_is_scalar ) {
 		const wire = findWireForPath( '', wires, true );
