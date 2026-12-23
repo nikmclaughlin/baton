@@ -15,8 +15,8 @@ Baton is a WordPress plugin that chains [Abilities API](https://developer.wordpr
 | Concept | Implementation |
 |--------|----------------|
 | Workflow storage | CPT `baton_workflow` (no public UI); definition in meta `_baton_workflow_definition`, editor layout in `_baton_editor_layout`, external-surface map in `_baton_external_surfaces` |
-| Step execution | `Baton_Workflow_Runner` — sequential steps via `WP_Ability::execute()` |
-| Data between steps | **Data filters** (`input_mappings`) on edges between nodes; dot-path extraction via `Baton_Input_Mapper` |
+| Step execution | `Baton_Workflow_Runner` + `Baton_Workflow_Graph` — wave-ordered (breadth-first) Kahn topological execution via `WP_Ability::execute()`, implicit AND-join fan-in, cycle rejection, and single-sink vs. multi-sink (`{ [step_id]: output }`) output extraction |
+| Data between steps | **Data filters** (`input_mappings`) on persisted DAG `edges` (`source` → `target`); dot-path extraction via `Baton_Input_Mapper` supporting `initial`, `previous` (legacy), and any upstream `<step_id>` |
 | Workflow-as-ability | `Baton_Workflow_Abilities` registers `baton/workflow-{id}` under category `baton-workflows` at `wp_abilities_api_init` only (see WP 6.9 note below) |
 | Nested workflows | Runner passes a `workflow_stack` and rejects cycles |
 | Admin catalog | `Baton_Ability_Catalog` + `Baton_Schema_Paths` expose schemas, I/O summaries, and mappable paths to JS |
@@ -34,21 +34,28 @@ Baton is a WordPress plugin that chains [Abilities API](https://developer.wordpr
   "initial_input": {},
   "steps": [
     {
+      "id": "s-abc12345",
       "ability": "plugin/ability-slug",
       "input": {},
       "use_previous_output": false,
       "input_mappings": [
-        { "source": "previous", "path": "0.plan_id", "target": "plan_id" }
+        { "source": "s-parent01", "path": "0.plan_id", "target": "plan_id" }
       ]
     }
+  ],
+  "edges": [
+    { "source": "input", "target": "s-abc12345" }
   ]
 }
 ```
 
+- **`id`**: stable sanitized step ID (generated on creation; legacy steps without an `id` get deterministic fallback IDs `step-{index}` in `Baton_Workflow_Graph`).
+- **`edges`** (optional): persisted directed edges (`{ source, target }`) referencing `'input'` or step IDs. When `edges` is omitted on a stored legacy workflow, `Baton_Workflow_Graph::resolve_edges()` infers the linear chain (`input → step_0 → step_1 → …`); an explicit `[]` is preserved.
 - **`input`**: static JSON merged into the step (edited per step in the editor).
 - **`use_previous_output`**: legacy flag; runner still honors it when no mappings exist.
-- **`input_mappings`**: maps from `initial` (step 1 only) or `previous` step output via dot paths into ability input fields. Scalar abilities use an empty `target` and path-only rows.
-- Sanitization: `Baton_Workflow_CPT::sanitize_definition()` + `Baton_Input_Mapper::sanitize_mappings()`.
+- **`input_mappings`**: maps from `initial`, `previous` (legacy linear compatibility), or any upstream `<step_id>` via dot paths into ability input fields. Scalar abilities use an empty `target` and path-only rows. On fan-in steps, mappings are ordered deterministically by parent topological position.
+- **Topological order, cycles & multi-sink output**: `Baton_Workflow_Graph::analyze()` runs wave-ordered (breadth-first) Kahn's topological sort with definition index as tie-breaker within each wave, rejects cycles defensively in `Baton_Workflow_Runner::run()`, records `step_id` on every step report entry, and classifies roots/disconnected/sinks (surfacing non-blocking `warnings` on save when multiple root or disconnected steps exist). `Baton_Workflow_Abilities::run_workflow()` returns the sole sink's output directly for 1-sink workflows, or `{ [step_id]: output }` (with matching object output schema from `get_output_schema()`) for multi-sink workflows.
+- Sanitization: `Baton_Workflow_CPT::sanitize_definition()` + `Baton_Workflow_Graph::sanitize_edges()` + `Baton_Input_Mapper::sanitize_mappings()`.
 
 ### External REST execution (B2)
 
@@ -155,8 +162,8 @@ Hooks: `baton_before_step`, `baton_after_step` (see `class-workflow-runner.php`)
 
 The Edit Workflow screen is a full-viewport Gutenberg-style Studio workspace (`docs/design-principles.md`) with two synced views (`Canvas | Stack` in the `⋮` Options menu, persisted per browser via `localStorage` over the `baton_editor_mode` filter default `node`, and overridable via `?view=stack` / `?view=node`):
 
-- **Node canvas** (`src/editor/NodeView.js` + `src/editor/canvas-engine.js`): freeform 2D canvas built on `@ui-sdk/core` (`createViewport`, `createMove`, `createConnect`, `createLasso`, `bindDrag`, `bindDragPreview`, `createUndoStack`, `announce`) inside `@wordpress/element` (React 18 / WP 6.9 compatible). Compact scannable ability cards, port-to-port wiring, marquee lasso selection, snap guides, auto-arrange, collapsible category-accordion Ability Inserter, and live run status badges. Non-linear prototype edges are persisted in `localStorage` (`batonFreeformEdges:{postId|'draft'}`) with a warning banner while the runner stays sequential.
-- **Stack view** (`src/editor/App.js`): vertical step cards with data-filter slots; permanent, first-class accessible fallback.
+- **Node canvas** (`src/editor/NodeView.js` + `src/editor/canvas-engine.js` + `src/editor/graph.js`): freeform 2D canvas built on `@ui-sdk/core` (`createViewport`, `createMove`, `createConnect`, `createLasso`, `bindDrag`, `bindDragPreview`, `createUndoStack`, `announce`) inside `@wordpress/element` (React 18 / WP 6.9 compatible). Compact scannable ability cards, persisted port-to-port DAG wiring (fan-out, fan-in, client-side cycle blocking with `announce()` feedback), marquee lasso selection, snap guides, auto-arrange, collapsible category-accordion Ability Inserter, edge-scoped Data Filters (clicking `(A → B)` edits only `source === A` mappings without clobbering fan-in siblings, with non-blocking target-collision warnings), and live run status badges matched by `step_id`.
+- **Stack view** (`src/editor/App.js`): vertical step cards with data-filter slots; renders branched DAGs in wave-ordered topological execution order with clickable `From:` upstream connection chips (opening the edge-scoped Data Filter modal with inline source/target step names, ability slugs, and schemas) while preserving linear editing; permanent, first-class accessible fallback.
 - **Studio Shell & Inspector** (`src/editor/Shell.js`, `src/editor/Inspector.js`, `src/editor/ConsoleDrawer.js`, `src/editor/extensions.js`, `src/editor/channels.js`): single sticky top bar, collapsible contextual right Inspector (`Workflow` tab + `Input` / `Step N` / `Data filter` selection tab with modal expand escape hatches), collapsed-by-default bottom Dev Console drawer (`Run` + registered `Saved Values & Logs` tab), and WordPress `SlotFill` + `window.BatonStudio` registries (`WorkflowInspector`, `StepInspector`, `Channels`, `ConsoleTabs`, `HeaderActions`) for Free/Pro modularity.
 - **Schema-driven step input forms & wire-aware validation** (`src/editor/SchemaInputForm.js`, `src/editor/schema-form-utils.js`): renders WP-native `@wordpress/components` controls directly from each ability's `input_schema` (with Form | Raw JSON lossless toggle, progressive disclosure for optional fields, expand-on-focus `FormTokenField` suggestions for `enum[]`, inline JSON fallbacks for complex sub-properties, and `x-baton: context` exclusion) in both the Step Inspector and shared `IoDetailPanel` modal. `validateStepInputs()` evaluates top-level and nested required fields against `step.input` + incoming Data Filter wires (showing `"Mapped from Step N"` / `"Mapped from Input"` pills when satisfied and pre-run warning badges on Node canvas cards and Stack view cards when missing), and flags empty `format`-constrained strings or `minItems` arrays. `Baton_Ability_Catalog::generate_example_input()` recurses only into `required` nested objects (leaving optional-only query abilities cleanly empty), and `Baton_Workflow_Runner::execute_ability()` coerces mapped ints/floats/bools/arrays/objects to strings right before `WP_Ability::execute()` (post-loop) when a target schema explicitly expects `type: string`.
 - **Layout**: node positions persist in `_baton_editor_layout`, pruned to definition ids.
@@ -167,7 +174,8 @@ The Edit Workflow screen is a full-viewport Gutenberg-style Studio workspace (`d
 baton.php                 # Bootstrap, constants, requires
 includes/
   class-plugin.php        # Singleton, abilities gate, activation
-  class-workflow-cpt.php  # CPT + meta get/save/sanitize (definition + layout)
+  class-workflow-cpt.php  # CPT + meta get/save/sanitize (definition + edges + layout)
+  class-workflow-graph.php  # Step ID resolution, edge sanitization, wave-ordered Kahn topo sort, cycle/root/sink analysis
   class-workflow-runner.php
   class-workflow-abilities.php
   class-external-execution.php  # external (REST) run context + run logging
@@ -208,7 +216,8 @@ src/
   editor/modules/
     saved-values-tab.js   # Modular Saved Values & Logs console tab
   editor/components.js    # Shared modals & form controls (data filter, I/O detail, loop)
-  editor/App.js           # Stack view UI
+  editor/App.js           # Stack view UI (linear + wave-ordered DAG view with From: chips)
+  editor/graph.js         # Pure DAG helpers (edge normalization, cycle checks, wave topo sort, edge-scoped mappings)
   editor/utils.js         # Steps, mappings, grouping helpers
   editor/style.css        # Studio & canvas styles (bundled to build/style-index.css)
 build/                    # Compiled editor (run npm run build after src changes)
@@ -221,12 +230,13 @@ assets/
 tests/
   bootstrap.php           # wp-env phpunit bootstrap
   mcp-adapter-stub.php    # MCP Adapter test shim (adapter classes not installable in wp-env; outside tests/php — see AGENTS)
-  php/                    # Test_* classes (incl. Test_Ability_Catalog, Test_Saved_Values, Test_Run_Viewer)
+  php/                    # Test_* classes (incl. Test_Structural_Dag, Test_Ability_Catalog, Test_Saved_Values, Test_Run_Viewer)
   php/Test_Telemetry.php            # Telemetry consent/kill-switch/milestone/privacy tests
   php/Test_Telemetry_Uninstall.php  # Uninstall telemetry cleanup assertions
   php/wp-cli-stub.php     # WP-CLI test shim
   php/fixtures/           # Registered test abilities for integration tests
   js/
+    dag-graph.test.mjs              # Node unit tests for DAG graph, mappings, and wire validation
     schema-form-utils.test.mjs      # Node unit tests for schema-form-utils.js
 ```
 

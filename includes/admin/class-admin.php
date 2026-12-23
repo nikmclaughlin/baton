@@ -498,7 +498,7 @@ final class Baton_Admin {
 	 *                                   and optionally external_surfaces
 	 *                                   (raw slugs/JSON string; absent = keep
 	 *                                   the stored surface map).
-	 * @return array{post_id: int, edit_url: string, message: string}|WP_Error Payload on success.
+	 * @return array{post_id: int, edit_url: string, run_url: string, viewer_url: string, delete_url: string, ability_slug: string, message: string, warnings: array<int, string>}|WP_Error Payload on success.
 	 */
 	public static function save_workflow_post( array $args ) {
 		$title      = $args['title'];
@@ -575,6 +575,8 @@ final class Baton_Admin {
 
 		self::persist_workflow( $workflow_id, $definition, $layout_raw, $external_surfaces );
 
+		$warnings = Baton_Workflow_Graph::get_save_warnings( $definition );
+
 		return array(
 			'post_id'      => $workflow_id,
 			'edit_url'     => self::get_edit_url( $workflow_id ),
@@ -583,6 +585,7 @@ final class Baton_Admin {
 			'delete_url'   => self::get_delete_url( $workflow_id ),
 			'ability_slug' => Baton_Workflow_Abilities::get_ability_name( $workflow_id ),
 			'message'      => __( 'Workflow saved.', 'baton' ),
+			'warnings'     => $warnings,
 		);
 	}
 

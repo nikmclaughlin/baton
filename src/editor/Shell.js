@@ -53,7 +53,20 @@ import {
 } from './extensions';
 import { registerBuiltInChannels } from './channels';
 import { registerSavedValuesTab } from './modules/saved-values-tab';
-import { defaultStep, definitionFromSteps } from './utils';
+import {
+	defaultStep,
+	defaultStepId,
+	definitionFromSteps,
+	normalizeStepsWithIds,
+} from './utils';
+import {
+	defaultLinearEdges,
+	normalizeEdges,
+	pruneOrphanedMappings,
+	replaceMappingsForEdge,
+	resolveStepNodeIds,
+	topologicalSortSteps,
+} from './graph';
 import './style.css';
 
 // Register built-in modular Studio capabilities once at module load.
@@ -134,6 +147,7 @@ function serializeWorkflowState( {
 	title,
 	excerpt,
 	steps,
+	edges,
 	initialInput,
 	surfaces,
 	layout,
@@ -141,10 +155,46 @@ function serializeWorkflowState( {
 	return JSON.stringify( {
 		title: ( title || '' ).trim(),
 		excerpt: excerpt || '',
-		definition: definitionFromSteps( steps, initialInput ),
+		definition: definitionFromSteps( steps, initialInput, edges ),
 		surfaces: [ ...( surfaces || [] ) ].sort(),
 		layout: layout || {},
 	} );
+}
+
+function buildMultiRootWarning( graphInfo ) {
+	if ( ! graphInfo ) {
+		return '';
+	}
+	const rootCount = graphInfo.roots.length;
+	const disconnectedCount = graphInfo.disconnected.length;
+	if ( rootCount > 1 && disconnectedCount > 0 ) {
+		return sprintf(
+			/* translators: 1: total root step count, 2: disconnected step count */
+			__(
+				'%1$d root steps (including %2$d disconnected) — all root and disconnected steps execute at the start of the workflow.',
+				'baton'
+			),
+			rootCount,
+			disconnectedCount
+		);
+	}
+	if ( rootCount > 1 ) {
+		return sprintf(
+			/* translators: %d: root step count */
+			__(
+				'%d root steps — all root steps execute at the start of the workflow.',
+				'baton'
+			),
+			rootCount
+		);
+	}
+	if ( disconnectedCount > 0 ) {
+		return __(
+			'Disconnected step with no incoming wire — disconnected steps still execute at the start of the workflow.',
+			'baton'
+		);
+	}
+	return '';
 }
 
 export default function EditorShell( {
@@ -200,28 +250,56 @@ export default function EditorShell( {
 			? editorConfig.telemetryEditorModeUrl
 			: '';
 
+	const initialBootstrap = useMemo( () => {
+		const bootSteps = normalizeStepsWithIds( initialDefinition?.steps );
+		const bootStepIds = resolveStepNodeIds( bootSteps );
+		const bootEdges = normalizeEdges(
+			initialDefinition?.edges,
+			bootStepIds
+		);
+		const bootInitialInput =
+			initialDefinition?.initial_input &&
+			typeof initialDefinition.initial_input === 'object'
+				? initialDefinition.initial_input
+				: {};
+		const bootSurfaces = Array.isArray( initialSurfaces )
+			? initialSurfaces.filter( ( slug ) => typeof slug === 'string' )
+			: [];
+		const bootLayout =
+			initialLayout && typeof initialLayout === 'object'
+				? initialLayout
+				: {};
+		return {
+			steps: bootSteps,
+			edges: bootEdges,
+			initialInput: bootInitialInput,
+			surfaces: bootSurfaces,
+			layout: bootLayout,
+		};
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- bootstrap once on mount.
+	}, [] );
+
 	const [ view, setView ] = useState( () =>
 		resolveInitialView( initialMode )
 	);
-	const [ steps, setSteps ] = useState( () => {
-		const s = initialDefinition?.steps;
-		return s?.length
-			? s.map( ( step ) => ( { ...step } ) )
-			: [ defaultStep() ];
-	} );
-	const [ initialInput, setInitialInput ] = useState( () =>
-		initialDefinition?.initial_input &&
-		typeof initialDefinition.initial_input === 'object'
-			? initialDefinition.initial_input
-			: {}
+	const [ steps, setSteps ] = useState( () => initialBootstrap.steps );
+	const [ edges, setEdges ] = useState( () => initialBootstrap.edges );
+	const [ initialInput, setInitialInput ] = useState(
+		() => initialBootstrap.initialInput
 	);
-	const [ surfaces, setSurfaces ] = useState( () =>
-		Array.isArray( initialSurfaces )
-			? initialSurfaces.filter( ( slug ) => typeof slug === 'string' )
-			: []
+	const [ surfaces, setSurfaces ] = useState(
+		() => initialBootstrap.surfaces
 	);
-	const [ layout, setLayout ] = useState( () =>
-		initialLayout && typeof initialLayout === 'object' ? initialLayout : {}
+	const [ layout, setLayout ] = useState( () => initialBootstrap.layout );
+
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const graphInfo = useMemo(
+		() => topologicalSortSteps( stepNodeIds, edges ),
+		[ stepNodeIds, edges ]
+	);
+	const multiRootWarning = useMemo(
+		() => buildMultiRootWarning( graphInfo ),
+		[ graphInfo ]
 	);
 
 	// Collapsible studio chrome states.
@@ -271,7 +349,7 @@ export default function EditorShell( {
 	const [ runVersion, setRunVersion ] = useState( 0 );
 
 	// Optional "Expand" modal escape hatches for complex JSON or filter tables.
-	const [ expandFilterIndex, setExpandFilterIndex ] = useState( null );
+	const [ expandFilter, setExpandFilter ] = useState( null );
 	const [ expandIoPanel, setExpandIoPanel ] = useState( null );
 	const [ expandInputOpen, setExpandInputOpen ] = useState( false );
 
@@ -302,19 +380,11 @@ export default function EditorShell( {
 				typeof editorConfig.excerpt === 'string'
 					? editorConfig.excerpt
 					: '',
-			steps: initialDefinition?.steps?.length
-				? initialDefinition.steps
-				: [ defaultStep() ],
-			initialInput:
-				initialDefinition?.initial_input &&
-				typeof initialDefinition.initial_input === 'object'
-					? initialDefinition.initial_input
-					: {},
-			surfaces: Array.isArray( initialSurfaces ) ? initialSurfaces : [],
-			layout:
-				initialLayout && typeof initialLayout === 'object'
-					? initialLayout
-					: {},
+			steps: initialBootstrap.steps,
+			edges: initialBootstrap.edges,
+			initialInput: initialBootstrap.initialInput,
+			surfaces: initialBootstrap.surfaces,
+			layout: initialBootstrap.layout,
 		} )
 	);
 
@@ -324,11 +394,12 @@ export default function EditorShell( {
 				title,
 				excerpt,
 				steps,
+				edges,
 				initialInput,
 				surfaces,
 				layout,
 			} ),
-		[ title, excerpt, steps, initialInput, surfaces, layout ]
+		[ title, excerpt, steps, edges, initialInput, surfaces, layout ]
 	);
 
 	const isDirty = postId <= 0 || currentFingerprint !== savedFingerprint;
@@ -342,12 +413,15 @@ export default function EditorShell( {
 		title,
 		excerpt,
 		steps,
+		edges,
+		stepNodeIds,
 		initialInput,
 		surfaces,
 		layout,
 		isDirty,
 		runUrl,
 		currentFingerprint,
+		multiRootWarning,
 	};
 
 	// Auto-switch Inspector tab when canvas selection changes.
@@ -360,10 +434,10 @@ export default function EditorShell( {
 		}
 	}, [] );
 
-	// Clear stale run badges when step structure changes.
+	// Clear stale run badges when step or edge structure changes.
 	useEffect( () => {
 		setRunReport( null );
-	}, [ steps ] );
+	}, [ steps, edges ] );
 
 	// Lock outer wp-admin body scroll while the full-viewport Studio is mounted.
 	useEffect( () => {
@@ -374,12 +448,13 @@ export default function EditorShell( {
 		};
 	}, [] );
 
-	// Auto-dismiss success snackbars.
+	// Auto-dismiss success and warning snackbars.
 	useEffect( () => {
 		if ( ! snackbar || 'error' === snackbar.kind ) {
 			return undefined;
 		}
-		const timeout = window.setTimeout( () => setSnackbar( null ), 4500 );
+		const delay = 'warning' === snackbar.kind ? 7500 : 4500;
+		const timeout = window.setTimeout( () => setSnackbar( null ), delay );
 		return () => window.clearTimeout( timeout );
 	}, [ snackbar ] );
 
@@ -466,7 +541,8 @@ export default function EditorShell( {
 			workflow_excerpt: snap.excerpt || '',
 			workflow_definition: definitionFromSteps(
 				snap.steps,
-				snap.initialInput
+				snap.initialInput,
+				snap.edges
 			),
 			baton_editor_layout: JSON.stringify( snap.layout || {} ),
 			external_surfaces: snap.surfaces || [],
@@ -525,10 +601,27 @@ export default function EditorShell( {
 			}
 
 			setSavedFingerprint( snap.currentFingerprint );
-			setSnackbar( {
-				kind: 'success',
-				text: result?.message || __( 'Workflow saved.', 'baton' ),
-			} );
+			const serverWarnings = Array.isArray( result?.warnings )
+				? result.warnings.filter(
+						( w ) => typeof w === 'string' && w.trim()
+				  )
+				: [];
+			const saveNoticeWarning =
+				serverWarnings[ 0 ] || snap.multiRootWarning || '';
+			const baseMessage =
+				result?.message || __( 'Workflow saved.', 'baton' );
+
+			if ( saveNoticeWarning ) {
+				setSnackbar( {
+					kind: 'warning',
+					text: `${ baseMessage } ${ saveNoticeWarning }`,
+				} );
+			} else {
+				setSnackbar( {
+					kind: 'success',
+					text: baseMessage,
+				} );
+			}
 			return result;
 		} catch {
 			setSnackbar( {
@@ -690,23 +783,86 @@ export default function EditorShell( {
 		);
 	}, [] );
 
-	const handleRemoveStep = useCallback( ( index ) => {
-		setSelection( null );
-		setSteps( ( prev ) => {
-			if ( prev.length <= 1 ) {
-				return [ defaultStep() ];
+	const handleRemoveStep = useCallback(
+		( index ) => {
+			if (
+				'node' === view &&
+				canvasActionsRef.current?.removeStepIndex
+			) {
+				canvasActionsRef.current.removeStepIndex( index );
+				return;
 			}
-			return prev.filter( ( _, i ) => i !== index );
+			setSelection( null );
+			const curSteps = latestRef.current.steps;
+			const curIds = latestRef.current.stepNodeIds;
+			const curEdges = latestRef.current.edges;
+			const removedId = curIds[ index ];
+			if ( curSteps.length <= 1 ) {
+				const fresh = defaultStep();
+				setSteps( [ fresh ] );
+				setEdges( defaultLinearEdges( [ fresh.id ] ) );
+				return;
+			}
+			const nextSteps = curSteps.filter( ( _, i ) => i !== index );
+			const nextIds = resolveStepNodeIds( nextSteps );
+			const nextEdges = curEdges.filter(
+				( edge ) =>
+					edge.source !== removedId && edge.target !== removedId
+			);
+			setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
+			setEdges( nextEdges );
+		},
+		[ view ]
+	);
+
+	const handleDuplicateStep = useCallback(
+		( index ) => {
+			if ( 'node' === view && canvasActionsRef.current?.duplicateStep ) {
+				canvasActionsRef.current.duplicateStep( index );
+				return;
+			}
+			const sourceStep = latestRef.current.steps[ index ];
+			if ( ! sourceStep ) {
+				return;
+			}
+			const clone = {
+				...sourceStep,
+				id: defaultStepId(),
+				input_mappings: [],
+				loop: sourceStep.loop ? { ...sourceStep.loop } : null,
+			};
+			setSteps( ( prev ) => [ ...prev, clone ] );
+		},
+		[ view ]
+	);
+
+	const handleDisconnectEdge = useCallback(
+		( edgeId ) => {
+			if ( 'node' === view && canvasActionsRef.current?.disconnectEdge ) {
+				canvasActionsRef.current.disconnectEdge( edgeId );
+				setSelection( null );
+				return;
+			}
+			const curSteps = latestRef.current.steps;
+			const curIds = latestRef.current.stepNodeIds;
+			const nextEdges = latestRef.current.edges.filter(
+				( edge ) => edge.id !== edgeId
+			);
+			setEdges( nextEdges );
+			setSteps( pruneOrphanedMappings( curSteps, curIds, nextEdges ) );
+			setSelection( null );
+		},
+		[ view ]
+	);
+
+	const handleCycleBlocked = useCallback( () => {
+		setSnackbar( {
+			kind: 'warning',
+			text: __(
+				'Cannot create a cycle — workflow connections must flow forward without loops.',
+				'baton'
+			),
 		} );
-	}, [] );
-
-	const handleDuplicateStep = useCallback( ( index ) => {
-		canvasActionsRef.current?.duplicateStep( index );
-	}, [] );
-
-	const handleDisconnectEdge = useCallback( ( edgeId ) => {
-		canvasActionsRef.current?.disconnectEdge( edgeId );
-		setSelection( null );
 	}, [] );
 
 	const handleSelectStepFromConsole = useCallback(
@@ -1139,13 +1295,15 @@ export default function EditorShell( {
 					<main className="baton-studio__center">
 						{ 'node' === view ? (
 							<NodeView
-								postId={ postId }
 								abilities={ abilities }
 								steps={ steps }
 								setSteps={ setSteps }
+								edges={ edges }
+								setEdges={ setEdges }
 								savedLayout={ layout }
 								initialInput={ initialInput }
 								runReport={ runReport }
+								multiRootWarning={ multiRootWarning }
 								inserterOpen={ inserterOpen }
 								toolMode={ toolMode }
 								snapEnabled={ snapEnabled }
@@ -1157,6 +1315,7 @@ export default function EditorShell( {
 								onRequestInspector={ handleRequestInspector }
 								onLayoutChange={ setLayout }
 								onMetaChange={ setCanvasMeta }
+								onCycleBlocked={ handleCycleBlocked }
 								canvasActionsRef={ canvasActionsRef }
 							/>
 						) : (
@@ -1165,6 +1324,10 @@ export default function EditorShell( {
 									abilities={ abilities }
 									steps={ steps }
 									setSteps={ setSteps }
+									edges={ edges }
+									setEdges={ setEdges }
+									graphInfo={ graphInfo }
+									multiRootWarning={ multiRootWarning }
 									initialInput={ initialInput }
 									saving={ saving }
 									onSave={ handleModalSave }
@@ -1199,6 +1362,9 @@ export default function EditorShell( {
 								setChannelsExpanded( ( open ) => ! open )
 							}
 							steps={ steps }
+							edges={ edges }
+							graphInfo={ graphInfo }
+							multiRootWarning={ multiRootWarning }
 							abilities={ abilities }
 							initialInput={ initialInput }
 							runReport={ runReport }
@@ -1213,8 +1379,11 @@ export default function EditorShell( {
 							onExpandIoModal={ ( stepIndex, kind ) =>
 								setExpandIoPanel( { stepIndex, kind } )
 							}
-							onExpandFilterModal={ ( stepIndex ) =>
-								setExpandFilterIndex( stepIndex )
+							onExpandFilterModal={ (
+								stepIndex,
+								sourceNodeId = null
+							) =>
+								setExpandFilter( { stepIndex, sourceNodeId } )
 							}
 						/>
 					) }
@@ -1246,18 +1415,47 @@ export default function EditorShell( {
 				/>
 
 				{ /* Optional Expand Modal Escape Hatches */ }
-				{ expandFilterIndex !== null && (
+				{ expandFilter !== null && (
 					<DataFilterPanel
-						key={ `expand-filter-${ expandFilterIndex }` }
-						stepIndex={ expandFilterIndex }
+						key={ `expand-filter-${ expandFilter.stepIndex }-${
+							expandFilter.sourceNodeId || 'default'
+						}` }
+						stepIndex={ expandFilter.stepIndex }
+						sourceNodeId={ expandFilter.sourceNodeId }
 						steps={ steps }
+						edges={ edges }
 						abilities={ abilities }
-						onClose={ () => setExpandFilterIndex( null ) }
-						onChangeMappings={ ( stepIndex, mappings ) =>
+						onClose={ () => setExpandFilter( null ) }
+						onChangeMappings={ (
+							stepIndex,
+							edgeMappings,
+							edgeSource
+						) => {
+							if ( edgeSource ) {
+								const curSteps = latestRef.current.steps;
+								const curIds = latestRef.current.stepNodeIds;
+								const targetId = curIds[ stepIndex ];
+								const incomingEdges =
+									latestRef.current.edges.filter(
+										( e ) => e.target === targetId
+									);
+								const merged = replaceMappingsForEdge(
+									curSteps[ stepIndex ]?.input_mappings,
+									edgeMappings,
+									edgeSource,
+									stepIndex,
+									curIds,
+									incomingEdges
+								);
+								handleUpdateStep( stepIndex, {
+									input_mappings: merged,
+								} );
+								return;
+							}
 							handleUpdateStep( stepIndex, {
-								input_mappings: mappings,
-							} )
-						}
+								input_mappings: edgeMappings,
+							} );
+						} }
 						onSave={ handleModalSave }
 						saving={ saving }
 					/>
@@ -1267,6 +1465,7 @@ export default function EditorShell( {
 					panel={ expandIoPanel }
 					abilities={ abilities }
 					steps={ steps }
+					edges={ edges }
 					onClose={ () => setExpandIoPanel( null ) }
 					onInputChange={ ( stepIndex, input ) =>
 						handleUpdateStep( stepIndex, { input } )
@@ -1289,11 +1488,7 @@ export default function EditorShell( {
 						<Snackbar
 							explicitDismiss={ 'error' === snackbar.kind }
 							onDismiss={ () => setSnackbar( null ) }
-							className={
-								'error' === snackbar.kind
-									? 'baton-snackbar--error'
-									: 'baton-snackbar--success'
-							}
+							className={ `baton-snackbar--${ snackbar.kind }` }
 						>
 							{ snackbar.text }
 						</Snackbar>

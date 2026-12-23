@@ -30,6 +30,7 @@ require_once BATON_DIR . 'includes/class-input-sanitizer.php';
 require_once BATON_DIR . 'includes/class-schema-paths.php';
 require_once BATON_DIR . 'includes/class-ability-catalog.php';
 require_once BATON_DIR . 'includes/class-input-mapper.php';
+require_once BATON_DIR . 'includes/class-workflow-graph.php';
 require_once BATON_DIR . 'includes/class-workflow-cpt.php';
 require_once BATON_DIR . 'includes/class-workflow-runner.php';
 require_once BATON_DIR . 'includes/class-workflow-abilities.php';

@@ -42,7 +42,14 @@ import {
 	sanitizeMappingsForSave,
 	stringifyJson,
 } from './utils';
-import { runStepForIndex, sanitizeStepId } from './graph';
+import {
+	findMappingTargetCollisions,
+	mappingSourceForEdge,
+	mappingsForEdge,
+	replaceMappingsForEdge,
+	resolveStepNodeIds,
+	runStepForNode,
+} from './graph';
 
 function CopyChip( { value, label } ) {
 	const [ copied, setCopied ] = useState( false );
@@ -126,6 +133,7 @@ function WorkflowTab( {
 	deleteUrl,
 	channelsExpanded,
 	onToggleChannels,
+	multiRootWarning,
 	workflowContext,
 } ) {
 	const channels = useChannels();
@@ -152,6 +160,11 @@ function WorkflowTab( {
 	return (
 		<div className="baton-inspector__panels">
 			<PanelBody title={ __( 'Identity', 'baton' ) } initialOpen>
+				{ multiRootWarning && (
+					<Notice status="warning" isDismissible={ false }>
+						{ multiRootWarning }
+					</Notice>
+				) }
 				<TextareaControl
 					label={ __( 'Description', 'baton' ) }
 					value={ excerpt }
@@ -400,7 +413,7 @@ function WorkflowInputTab( {
 			<PanelBody title={ __( 'Workflow Input', 'baton' ) } initialOpen>
 				<p className="baton-inspector__help">
 					{ __(
-						'Default JSON object supplied to the workflow at run time. Map fields into Step 1 via its incoming Data Filter.',
+						'Default JSON object supplied to the workflow at run time. Map fields into connected steps via their incoming Data Filter.',
 						'baton'
 					) }
 				</p>
@@ -433,6 +446,8 @@ function WorkflowInputTab( {
 function StepTab( {
 	stepIndex,
 	step,
+	steps,
+	edges,
 	abilities,
 	runReport,
 	onUpdateStep,
@@ -440,8 +455,10 @@ function StepTab( {
 	onRemoveStep,
 	onExpandIoModal,
 } ) {
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const stepId = stepNodeIds[ stepIndex ] || '';
 	const ability = getAbility( abilities, step?.ability );
-	const runStep = runStepForIndex( runReport, stepIndex );
+	const runStep = runStepForNode( runReport, stepId, stepIndex );
 
 	const handleStepPatch = useCallback(
 		( patch ) => onUpdateStep( stepIndex, patch ),
@@ -459,9 +476,14 @@ function StepTab( {
 		[ stepIndex, step, ability, runStep, handleStepPatch ]
 	);
 
+	const graphContext = useMemo(
+		() => ( { steps, stepNodeIds, edges, abilities } ),
+		[ steps, stepNodeIds, edges, abilities ]
+	);
+
 	const stepValidation = useMemo(
-		() => validateStepInputs( step, ability, stepIndex ),
-		[ step, ability, stepIndex ]
+		() => validateStepInputs( step, ability, stepIndex, graphContext ),
+		[ step, ability, stepIndex, graphContext ]
 	);
 
 	if ( ! step ) {
@@ -537,6 +559,9 @@ function StepTab( {
 					value={ step.input }
 					step={ step }
 					stepIndex={ stepIndex }
+					steps={ steps }
+					edges={ edges }
+					abilities={ abilities }
 					onChange={ ( nextInput ) =>
 						onUpdateStep( stepIndex, { input: nextInput } )
 					}
@@ -653,35 +678,36 @@ function DataFilterTab( {
 	sourceNodeId,
 	targetStepIndex,
 	steps,
+	edges,
 	abilities,
 	onUpdateStep,
 	onDisconnectEdge,
 	onExpandFilterModal,
 } ) {
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const targetNodeId =
+		targetStepIndex >= 0 ? stepNodeIds[ targetStepIndex ] : '';
+	const incomingEdges = useMemo(
+		() => ( edges || [] ).filter( ( e ) => e.target === targetNodeId ),
+		[ edges, targetNodeId ]
+	);
+	const resolvedSourceNodeId =
+		sourceNodeId ||
+		( targetStepIndex === 0
+			? 'input'
+			: stepNodeIds[ targetStepIndex - 1 ] || 'input' );
+	const mappingSource = mappingSourceForEdge( resolvedSourceNodeId );
+	const isInitialSource = 'input' === resolvedSourceNodeId;
+
 	const downstream = targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
 	const downstreamAbility = getAbility( abilities, downstream?.ability );
-	const isInitialSource =
-		'input' === sourceNodeId || ( ! sourceNodeId && targetStepIndex === 0 );
 
-	const upstream = useMemo( () => {
-		if ( isInitialSource ) {
-			return null;
-		}
-		if ( sourceNodeId ) {
-			const used = new Set( [ 'input' ] );
-			for ( let i = 0; i < steps.length; i++ ) {
-				const stable = sanitizeStepId( steps[ i ]?.id );
-				const id =
-					stable && ! used.has( stable ) ? stable : `step-${ i }`;
-				used.add( id );
-				if ( id === sourceNodeId ) {
-					return steps[ i ];
-				}
-			}
-		}
-		return targetStepIndex > 0 ? steps[ targetStepIndex - 1 ] : null;
-	}, [ isInitialSource, sourceNodeId, steps, targetStepIndex ] );
-
+	const upstreamIndex = useMemo(
+		() =>
+			isInitialSource ? -1 : stepNodeIds.indexOf( resolvedSourceNodeId ),
+		[ isInitialSource, stepNodeIds, resolvedSourceNodeId ]
+	);
+	const upstream = upstreamIndex >= 0 ? steps[ upstreamIndex ] : null;
 	const upstreamAbility = upstream
 		? getAbility( abilities, upstream.ability )
 		: null;
@@ -689,22 +715,112 @@ function DataFilterTab( {
 	const sourceSelectable =
 		Boolean( upstreamAbility?.source_selectable ) || upstreamLoops;
 
-	const [ rows, setRows ] = useState( () => {
-		const saved = downstream?.input_mappings;
-		return saved?.length
-			? saved.map( ( row ) => ( { ...row } ) )
-			: [
-					defaultMappingRow(
-						isInitialSource ? 0 : Math.max( 1, targetStepIndex )
-					),
-			  ];
-	} );
+	const upstreamLabel = useMemo( () => {
+		if ( isInitialSource ) {
+			return __( 'Workflow input', 'baton' );
+		}
+		if ( upstreamIndex >= 0 && upstreamAbility?.label ) {
+			return sprintf(
+				/* translators: 1: 1-based upstream step number, 2: ability label */
+				__( 'Step %1$d (%2$s)', 'baton' ),
+				upstreamIndex + 1,
+				upstreamAbility.label
+			);
+		}
+		if ( upstreamAbility?.label ) {
+			return upstreamAbility.label;
+		}
+		if ( upstreamIndex >= 0 ) {
+			return sprintf(
+				/* translators: %d: 1-based upstream step number */
+				__( 'Step %d', 'baton' ),
+				upstreamIndex + 1
+			);
+		}
+		return resolvedSourceNodeId;
+	}, [
+		isInitialSource,
+		upstreamAbility,
+		upstreamIndex,
+		resolvedSourceNodeId,
+	] );
 
-	const lastEdgeKeyRef = useRef( `${ edgeId }::${ targetStepIndex }` );
+	const downstreamLabel = useMemo( () => {
+		if ( targetStepIndex < 0 ) {
+			return '';
+		}
+		if ( downstreamAbility?.label ) {
+			return sprintf(
+				/* translators: 1: 1-based target step number, 2: ability label */
+				__( 'Step %1$d (%2$s)', 'baton' ),
+				targetStepIndex + 1,
+				downstreamAbility.label
+			);
+		}
+		return sprintf(
+			/* translators: %d: 1-based target step number */
+			__( 'Step %d', 'baton' ),
+			targetStepIndex + 1
+		);
+	}, [ targetStepIndex, downstreamAbility ] );
+
+	const scopedSavedMappings = useMemo(
+		() =>
+			mappingsForEdge(
+				downstream?.input_mappings,
+				resolvedSourceNodeId,
+				targetStepIndex,
+				stepNodeIds,
+				incomingEdges
+			),
+		[
+			downstream?.input_mappings,
+			resolvedSourceNodeId,
+			targetStepIndex,
+			stepNodeIds,
+			incomingEdges,
+		]
+	);
+
+	const collisions = useMemo(
+		() =>
+			findMappingTargetCollisions(
+				downstream?.input_mappings,
+				targetStepIndex,
+				stepNodeIds,
+				incomingEdges,
+				Boolean( downstreamAbility?.input_is_scalar )
+			),
+		[
+			downstream?.input_mappings,
+			targetStepIndex,
+			stepNodeIds,
+			incomingEdges,
+			downstreamAbility?.input_is_scalar,
+		]
+	);
+
+	const blankRow = useCallback(
+		() => defaultMappingRow( targetStepIndex, mappingSource ),
+		[ targetStepIndex, mappingSource ]
+	);
+
+	const [ rows, setRows ] = useState( () =>
+		scopedSavedMappings.length
+			? scopedSavedMappings.map( ( row ) => ( {
+					...row,
+					source: mappingSource,
+			  } ) )
+			: [ blankRow() ]
+	);
+
+	const lastEdgeKeyRef = useRef(
+		`${ edgeId }::${ resolvedSourceNodeId }::${ targetStepIndex }`
+	);
 	const lastCommittedMappingsRef = useRef( downstream?.input_mappings );
 
 	useEffect( () => {
-		const edgeKey = `${ edgeId }::${ targetStepIndex }`;
+		const edgeKey = `${ edgeId }::${ resolvedSourceNodeId }::${ targetStepIndex }`;
 		if (
 			edgeKey === lastEdgeKeyRef.current &&
 			downstream?.input_mappings === lastCommittedMappingsRef.current
@@ -713,21 +829,22 @@ function DataFilterTab( {
 		}
 		lastEdgeKeyRef.current = edgeKey;
 		lastCommittedMappingsRef.current = downstream?.input_mappings;
-		const saved = downstream?.input_mappings;
 		setRows(
-			saved?.length
-				? saved.map( ( row ) => ( { ...row } ) )
-				: [
-						defaultMappingRow(
-							isInitialSource ? 0 : Math.max( 1, targetStepIndex )
-						),
-				  ]
+			scopedSavedMappings.length
+				? scopedSavedMappings.map( ( row ) => ( {
+						...row,
+						source: mappingSource,
+				  } ) )
+				: [ blankRow() ]
 		);
 	}, [
 		edgeId,
+		resolvedSourceNodeId,
 		targetStepIndex,
-		isInitialSource,
 		downstream?.input_mappings,
+		scopedSavedMappings,
+		mappingSource,
+		blankRow,
 	] );
 
 	const sourceOptions = useMemo( () => {
@@ -783,43 +900,37 @@ function DataFilterTab( {
 				nextRows,
 				downstreamAbility
 			);
-			lastCommittedMappingsRef.current = sanitized;
+			const merged = replaceMappingsForEdge(
+				downstream?.input_mappings,
+				sanitized,
+				resolvedSourceNodeId,
+				targetStepIndex,
+				stepNodeIds,
+				incomingEdges
+			);
+			lastCommittedMappingsRef.current = merged;
 			onUpdateStep( targetStepIndex, {
-				input_mappings: sanitized,
+				input_mappings: merged,
 			} );
 		}
 	};
 
 	const updateRow = ( rowIndex, field, value ) => {
-		const source = isInitialSource ? 'initial' : 'previous';
 		const next = rows.map( ( row, i ) =>
 			i === rowIndex
-				? { ...row, [ field ]: value, source }
-				: { ...row, source: row.source || source }
+				? { ...row, [ field ]: value, source: mappingSource }
+				: { ...row, source: mappingSource }
 		);
 		commitRows( next );
 	};
 
 	const addRow = () => {
-		setRows( ( prev ) => [
-			...prev,
-			defaultMappingRow(
-				isInitialSource ? 0 : Math.max( 1, targetStepIndex )
-			),
-		] );
+		setRows( ( prev ) => [ ...prev, blankRow() ] );
 	};
 
 	const removeRow = ( rowIndex ) => {
 		const remaining = rows.filter( ( _, i ) => i !== rowIndex );
-		commitRows(
-			remaining.length
-				? remaining
-				: [
-						defaultMappingRow(
-							isInitialSource ? 0 : Math.max( 1, targetStepIndex )
-						),
-				  ]
-		);
+		commitRows( remaining.length ? remaining : [ blankRow() ] );
 	};
 
 	return (
@@ -832,14 +943,34 @@ function DataFilterTab( {
 					<>
 						<p className="baton-inspector__help">
 							{ sprintf(
-								/* translators: %d: 1-based target step number */
+								/* translators: 1: upstream source label, 2: downstream step label */
 								__(
-									'Map values from the upstream output into Step %d input fields.',
+									'Map values from %1$s into %2$s input fields.',
 									'baton'
 								),
-								targetStepIndex + 1
+								upstreamLabel,
+								downstreamLabel
 							) }
 						</p>
+
+						{ collisions.length > 0 && (
+							<Notice status="warning" isDismissible={ false }>
+								{ sprintf(
+									/* translators: %s: comma-separated list of conflicting target fields */
+									__(
+										'Multiple incoming edges map to %s — the later upstream step in execution order takes precedence.',
+										'baton'
+									),
+									collisions
+										.map(
+											( c ) =>
+												c.target ||
+												__( 'entire input', 'baton' )
+										)
+										.join( ', ' )
+								) }
+							</Notice>
+						) }
 
 						<div className="baton-inspector__mappings">
 							{ rows.map( ( row, rowIndex ) => (
@@ -960,7 +1091,10 @@ function DataFilterTab( {
 								variant="secondary"
 								size="compact"
 								onClick={ () =>
-									onExpandFilterModal( targetStepIndex )
+									onExpandFilterModal(
+										targetStepIndex,
+										resolvedSourceNodeId
+									)
 								}
 							>
 								{ __( 'Expand…', 'baton' ) }
@@ -1010,6 +1144,8 @@ export default function Inspector( {
 	channelsExpanded,
 	onToggleChannels,
 	steps,
+	edges,
+	multiRootWarning,
 	abilities,
 	initialInput,
 	runReport,
@@ -1124,6 +1260,7 @@ export default function Inspector( {
 						deleteUrl={ deleteUrl }
 						channelsExpanded={ channelsExpanded }
 						onToggleChannels={ onToggleChannels }
+						multiRootWarning={ multiRootWarning }
 						workflowContext={ workflowContext }
 					/>
 				) }
@@ -1141,6 +1278,8 @@ export default function Inspector( {
 					<StepTab
 						stepIndex={ selection.stepIndex }
 						step={ steps[ selection.stepIndex ] }
+						steps={ steps }
+						edges={ edges }
 						abilities={ abilities }
 						runReport={ runReport }
 						onUpdateStep={ onUpdateStep }
@@ -1156,6 +1295,7 @@ export default function Inspector( {
 						sourceNodeId={ selection.source }
 						targetStepIndex={ selection.targetStepIndex }
 						steps={ steps }
+						edges={ edges }
 						abilities={ abilities }
 						onUpdateStep={ onUpdateStep }
 						onDisconnectEdge={ onDisconnectEdge }

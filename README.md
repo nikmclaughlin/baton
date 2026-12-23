@@ -40,8 +40,8 @@ Prebuilt editor assets are shipped in `build/` — Node.js is only needed if you
 
 Open **Tools → Baton** to author and test workflows in a WordPress-native Studio with two synced views (switch anytime from the top-right `⋮` menu):
 
-- **Node canvas** — freeform 2D canvas with a collapsible category-grouped Ability Inserter, port-to-port wiring, marquee multi-select, snap guides, auto-arrange, undo/redo, and live per-step run badges.
-- **Stack view** — linear, keyboard-first step cards with inline data-filter slots as a first-class accessible peer.
+- **Node canvas** — freeform 2D canvas with a collapsible category-grouped Ability Inserter, persisted port-to-port DAG wiring (fan-out, fan-in, cycle prevention), marquee multi-select, snap guides, auto-arrange, undo/redo, and live per-step run badges.
+- **Stack view** — keyboard-first step cards rendered in topological execution order for branched workflows with clickable `From:` upstream connection chips and inline data-filter slots as a first-class accessible peer.
 - **Contextual Inspector & Dev Console** — configure workflow settings, external channels, step inputs, and data filters in the right Inspector, and run/inspect step-by-step traces and saved values in the bottom Dev Console drawer (`` Ctrl+` ``).
 
 ### Schema-Driven Step Inputs & Wire-Aware Validation
@@ -51,12 +51,13 @@ Open **Tools → Baton** to author and test workflows in a WordPress-native Stud
 - **Progressive disclosure** — required fields surface immediately while optional filters stay tucked under an **Optional fields** picker and can be removed cleanly without sending empty strings.
 - **Wire-aware pre-run validation** — required fields satisfied by an incoming Data Filter show a quiet **Mapped from Step N** / **Mapped from Input** badge; fields missing from both static input and incoming wires highlight inline and surface subtle pre-run warning badges on step nodes and cards.
 
-### Data Filters, Loops & Nesting
+### Structural DAGs, Data Filters, Loops & Nesting
 
-- **Field-level dot-path mapping** — Data Filters on connections extract values from workflow `initial_input` or the previous step's output (including nested paths like `order.customer.email` and wildcard `*` array plucking like `orders.*.id`).
+- **Structural DAG execution (fan-out & fan-in)** — wire steps into branched graphs with persisted `edges` (backward compatible with legacy linear workflows), wave-ordered topological execution, implicit AND-join fan-in (a step runs once after all upstream parents succeed), cycle prevention in both the Studio and runner, and non-blocking multi-root/disconnected warnings.
+- **Field-level dot-path mapping** — edge-scoped Data Filters extract values from workflow `initial_input` or any connected upstream step's output (including nested paths like `order.customer.email` and wildcard `*` array plucking like `orders.*.id`), with deterministic multi-parent merge ordering and collision warnings.
 - **Loop over array** — iterate a step once per element in a mapped array field and collect a flat output array for downstream steps.
 - **Schema-aware string coercion** — mapped numbers, booleans, or objects/arrays coerce cleanly to strings when a target field expects `string` (e.g. logging counts or payloads with `baton/log`).
-- **Workflows as Abilities** — every published workflow automatically registers as its own ability (`baton/workflow-{id}`) so workflows can be nested inside other workflows (with cycle detection) or invoked by external tools.
+- **Workflows as Abilities** — every published workflow automatically registers as its own ability (`baton/workflow-{id}`) so workflows can be nested inside other workflows (with cycle detection) or invoked by external tools. Single-sink workflows return the terminal step's output directly; multi-sink workflows return a `step_id`-keyed output map with a matching object output schema.
 
 ### Built-In Persistence Utilities (`Baton Utilities`)
 

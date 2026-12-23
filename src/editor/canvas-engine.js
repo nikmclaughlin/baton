@@ -14,6 +14,9 @@ import {
 	createMove,
 	createViewport,
 } from '@ui-sdk/core';
+import { defaultLinearEdges, isNonLinearGraph } from './graph';
+
+export { defaultLinearEdges, isNonLinearGraph };
 
 export const DEFAULT_NODE_WIDTH = 228;
 export const DEFAULT_NODE_HEIGHT = 78;
@@ -223,47 +226,6 @@ export function computeBezierEdge( start, end, dir = 'down' ) {
 	const labelY = 0.125 * ( start.y + 3 * c1y + 3 * c2y + end.y );
 
 	return { path, labelX, labelY };
-}
-
-/**
- * Derive default linear edges from a list of node ids (input -> step0 -> step1...).
- *
- * @param {string[]} stepNodeIds Ordered step node ids.
- * @return {Array<{ id: string, source: string, target: string }>}
- */
-export function defaultLinearEdges( stepNodeIds ) {
-	const edges = [];
-	let prev = 'input';
-	stepNodeIds.forEach( ( nodeId ) => {
-		edges.push( {
-			id: `edge-${ prev }-to-${ nodeId }`,
-			source: prev,
-			target: nodeId,
-		} );
-		prev = nodeId;
-	} );
-	return edges;
-}
-
-/**
- * Determine whether the current edge set differs from the sequential chain
- * (e.g., branching, fan-in, reordered connections, or disconnected nodes).
- *
- * @param {string[]} stepNodeIds Ordered step node ids.
- * @param {Array}    edges       Current freeform edges.
- * @return {boolean}
- */
-export function isNonLinearGraph( stepNodeIds, edges ) {
-	const linear = defaultLinearEdges( stepNodeIds );
-	if ( edges.length !== linear.length ) {
-		return true;
-	}
-	const expected = new Set(
-		linear.map( ( e ) => `${ e.source }->${ e.target }` )
-	);
-	return edges.some(
-		( e ) => ! expected.has( `${ e.source }->${ e.target }` )
-	);
 }
 
 /**

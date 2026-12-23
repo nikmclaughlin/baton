@@ -1698,7 +1698,8 @@ body.admin-bar .baton-studio {
 	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.baton-schema-form__validation-banner {
+.baton-schema-form__validation-banner,
+.baton-schema-form__collision-banner {
 	padding: 6px 8px;
 	border: 1px solid #ebd082;
 	border-left: 3px solid #dba617;
@@ -1708,6 +1709,101 @@ body.admin-bar .baton-studio {
 	font-size: 11.5px;
 	line-height: 1.4;
 	word-break: break-word;
+}
+
+.baton-step-card__sources {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	margin-top: 6px;
+}
+
+.baton-step-card__sources-label {
+	font-size: 11px;
+	color: #646970;
+	font-weight: 500;
+}
+
+.baton-step-card__source-chip {
+	display: inline-flex;
+	align-items: center;
+	font-size: 11px;
+	line-height: 1.3;
+	padding: 2px 7px;
+	border-radius: 99px;
+	border: 1px solid #c5d9ed;
+	background: #f0f6fc;
+	color: #135e96;
+	cursor: pointer;
+	font-family: inherit;
+}
+
+.baton-step-card__source-chip:hover {
+	border-color: var(--wp-admin-theme-color, #2271b1);
+	background: #e3effa;
+}
+
+.baton-step-card__source-chip--root {
+	border-color: #dcdcde;
+	background: #f6f7f7;
+	color: #50575e;
+	cursor: default;
+}
+
+.baton-data-filter-columns,
+.baton-data-filter-schemas {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+	gap: 10px;
+}
+
+.baton-data-filter-columns {
+	margin: 12px 0 8px;
+	align-items: end;
+}
+
+.baton-data-filter-columns__col {
+	min-width: 0;
+}
+
+.baton-data-filter-columns__eyebrow {
+	display: block;
+	margin-bottom: 4px;
+	font-size: 11px;
+	font-weight: 500;
+	text-transform: uppercase;
+	color: #1e1e1e;
+}
+
+.baton-data-filter-columns__identity {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	color: #1d2327;
+}
+
+.baton-data-filter-columns__slug {
+	font-size: 11px;
+	padding: 1px 5px;
+	border-radius: 2px;
+	background: #f0f0f1;
+	color: #50575e;
+}
+
+.baton-data-filter-schemas {
+	margin: 6px 0 16px;
+	padding-bottom: 14px;
+	border-bottom: 1px solid #f0f0f1;
+	font-size: 12px;
+	color: #50575e;
+	line-height: 1.4;
+}
+
+.baton-data-filter-schemas__col {
+	min-width: 0;
 }
 
 .baton-schema-form__fallback-note,
