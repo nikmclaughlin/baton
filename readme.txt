@@ -4,7 +4,7 @@ Tags: workflow, abilities, automation, admin
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.6.1-alpha
+Stable tag: 0.7.0-alpha
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -84,7 +84,7 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 
 == Changelog ==
 
-= Unreleased =
+= 0.7.0-alpha =
 * Add structural DAG execution with persisted `edges` in workflow definitions (100% backward compatible with existing linear workflows without `edges`), supporting fan-out, implicit AND-join fan-in, multi-root execution with non-blocking warnings, and wave-ordered topological execution so sibling branches run together.
 * Extend Data Filters (`input_mappings`) to map from any connected upstream `<step_id>` in addition to `initial` and `previous`, with edge-scoped editing in the Studio Inspector and Data Filter modal (preserving fan-in siblings and flagging target collisions) and inline source/target ability labels, slugs, and schemas in the Data Filter modal.
 * Prevent cyclic wires in both the Node canvas (`createConnect`) and `Baton_Workflow_Runner::run()`.
@@ -140,6 +140,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page for the full history.
 
 == Upgrade Notice ==
+
+= 0.7.0-alpha =
+Pre-release alpha. Adds structural DAG execution (persisted edges, fan-out, implicit AND-join fan-in, multi-root warnings, cycle prevention, wave-ordered execution, multi-sink outputs/schemas) and Stack view DAG parity, while keeping existing linear workflows 100% backward compatible.
 
 = 0.6.1-alpha =
 Pre-release alpha. Adds schema-driven step input forms with Form/JSON toggle, wire-aware pre-run validation, schema-aware string coercion when mapping into string inputs (such as `baton/log`), and cleaner defaults for optional-only query abilities.
