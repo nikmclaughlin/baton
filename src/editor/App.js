@@ -284,10 +284,13 @@ function StepCard( {
 											key={ src.id }
 											type="button"
 											className="baton-step-card__source-chip"
-											title={ __(
-												'Edit data filter for this connection',
-												'baton'
-											) }
+											title={
+												src.tooltip ||
+												__(
+													'Edit data filter for this connection',
+													'baton'
+												)
+											}
 											onClick={ () =>
 												onConfigureEdgeFilter(
 													index,
@@ -593,11 +596,46 @@ export default function WorkflowEditor( {
 			sources.push( {
 				id: 'input',
 				label: __( 'Input', 'baton' ),
+				tooltip: __(
+					'Workflow input — edit data filter for this connection',
+					'baton'
+				),
 				mappingCount: count,
 			} );
 		}
 		( graphInfo.parentsByStep[ targetId ] || [] ).forEach( ( parentId ) => {
 			const parentIdx = stepNodeIds.indexOf( parentId );
+			const parentStep = parentIdx >= 0 ? steps[ parentIdx ] : null;
+			const parentAbility = parentStep
+				? getAbility( abilities, parentStep.ability )
+				: null;
+			const stepLabel =
+				parentIdx >= 0
+					? sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d', 'baton' ),
+							parentIdx + 1
+					  )
+					: parentId;
+			const tooltip = parentAbility
+				? sprintf(
+						/* translators: 1: step label, 2: ability label, 3: ability slug */
+						__(
+							'%1$s: %2$s (%3$s) — edit data filter for this connection',
+							'baton'
+						),
+						stepLabel,
+						parentAbility.label,
+						parentAbility.slug
+				  )
+				: sprintf(
+						/* translators: %s: step label */
+						__(
+							'%s — edit data filter for this connection',
+							'baton'
+						),
+						stepLabel
+				  );
 			const count = mappingsForEdge(
 				steps[ stepIdx ]?.input_mappings,
 				parentId,
@@ -607,14 +645,8 @@ export default function WorkflowEditor( {
 			).length;
 			sources.push( {
 				id: parentId,
-				label:
-					parentIdx >= 0
-						? sprintf(
-								/* translators: %d: 1-based step number */
-								__( 'Step %d', 'baton' ),
-								parentIdx + 1
-						  )
-						: parentId,
+				label: stepLabel,
+				tooltip,
 				mappingCount: count,
 			} );
 		} );

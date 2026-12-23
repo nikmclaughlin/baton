@@ -719,6 +719,14 @@ function DataFilterTab( {
 		if ( isInitialSource ) {
 			return __( 'Workflow input', 'baton' );
 		}
+		if ( upstreamIndex >= 0 && upstreamAbility?.label ) {
+			return sprintf(
+				/* translators: 1: 1-based upstream step number, 2: ability label */
+				__( 'Step %1$d (%2$s)', 'baton' ),
+				upstreamIndex + 1,
+				upstreamAbility.label
+			);
+		}
 		if ( upstreamAbility?.label ) {
 			return upstreamAbility.label;
 		}
@@ -736,6 +744,25 @@ function DataFilterTab( {
 		upstreamIndex,
 		resolvedSourceNodeId,
 	] );
+
+	const downstreamLabel = useMemo( () => {
+		if ( targetStepIndex < 0 ) {
+			return '';
+		}
+		if ( downstreamAbility?.label ) {
+			return sprintf(
+				/* translators: 1: 1-based target step number, 2: ability label */
+				__( 'Step %1$d (%2$s)', 'baton' ),
+				targetStepIndex + 1,
+				downstreamAbility.label
+			);
+		}
+		return sprintf(
+			/* translators: %d: 1-based target step number */
+			__( 'Step %d', 'baton' ),
+			targetStepIndex + 1
+		);
+	}, [ targetStepIndex, downstreamAbility ] );
 
 	const scopedSavedMappings = useMemo(
 		() =>
@@ -916,13 +943,13 @@ function DataFilterTab( {
 					<>
 						<p className="baton-inspector__help">
 							{ sprintf(
-								/* translators: 1: upstream source label, 2: 1-based target step number */
+								/* translators: 1: upstream source label, 2: downstream step label */
 								__(
-									'Map values from %1$s into Step %2$d input fields.',
+									'Map values from %1$s into %2$s input fields.',
 									'baton'
 								),
 								upstreamLabel,
-								targetStepIndex + 1
+								downstreamLabel
 							) }
 						</p>
 

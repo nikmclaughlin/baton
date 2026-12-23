@@ -1751,6 +1751,61 @@ body.admin-bar .baton-studio {
 	cursor: default;
 }
 
+.baton-data-filter-endpoints {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0 0 16px;
+	padding: 10px 12px;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	background: #f6f7f7;
+}
+
+.baton-data-filter-endpoints__row {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+
+.baton-data-filter-endpoints__role {
+	flex: 0 0 54px;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+	color: #646970;
+}
+
+.baton-data-filter-endpoints__details {
+	flex: 1;
+	min-width: 0;
+}
+
+.baton-data-filter-endpoints__identity {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	color: #1d2327;
+}
+
+.baton-data-filter-endpoints__slug {
+	font-size: 11px;
+	padding: 1px 5px;
+	border-radius: 2px;
+	background: #fff;
+	border: 1px solid #dcdcde;
+	color: #50575e;
+}
+
+.baton-data-filter-endpoints__schema {
+	margin-top: 2px;
+	font-size: 12px;
+	color: #50575e;
+}
+
 .baton-schema-form__fallback-note,
 .baton-schema-form__extra-note {
 	margin: 0;

@@ -314,12 +314,46 @@ export function DataFilterPanel( {
 		}
 	};
 
+	let sourceTitleLabel = resolvedSourceNodeId;
+	if ( isInitialSource ) {
+		sourceTitleLabel = __( 'Workflow input', 'baton' );
+	} else if ( upstreamIndex >= 0 ) {
+		sourceTitleLabel = sprintf(
+			/* translators: %d: 1-based upstream step number */
+			__( 'Step %d', 'baton' ),
+			upstreamIndex + 1
+		);
+	}
+
+	const targetTitleLabel = sprintf(
+		/* translators: %d: 1-based target step number */
+		__( 'Step %d', 'baton' ),
+		stepIndex + 1
+	);
+
+	const sourceAbilitySlug = upstreamAbility?.slug || upstream?.ability || '';
+	const targetAbilitySlug =
+		downstreamAbility?.slug || downstream?.ability || '';
+
+	let sourceHeading = sourceTitleLabel;
+	if ( isInitialSource ) {
+		sourceHeading = __( 'Workflow input', 'baton' );
+	} else if ( upstreamAbility?.label ) {
+		sourceHeading = `${ sourceTitleLabel }: ${ upstreamAbility.label }`;
+	}
+
+	const targetHeading = downstreamAbility?.label
+		? `${ targetTitleLabel }: ${ downstreamAbility.label }`
+		: targetTitleLabel;
+
 	return (
 		<Modal
-			title={ `${ __( 'Configure data filter', 'baton' ) } — ${ __(
-				'Step',
-				'baton'
-			) } ${ stepIndex + 1 }` }
+			title={ sprintf(
+				/* translators: 1: upstream source (e.g. "Workflow input" or "Step 1"), 2: downstream step (e.g. "Step 2") */
+				__( 'Configure data filter — %1$s → %2$s', 'baton' ),
+				sourceTitleLabel,
+				targetTitleLabel
+			) }
 			onRequestClose={ onClose }
 			className="baton-data-filter-modal"
 		>
@@ -346,35 +380,81 @@ export function DataFilterPanel( {
 					) }
 				</Notice>
 			) }
-			{ ! isInitialSource && upstreamAbility && (
-				<p className="description">
-					<strong>{ __( 'Source', 'baton' ) }:</strong>{ ' ' }
-					{ upstreamAbility.output_summary?.summary }
-					<span className="baton-schema-hint">
-						{ ' ' }
-						({ __( 'ability output schema', 'baton' ) })
+			<div className="baton-data-filter-endpoints">
+				<div className="baton-data-filter-endpoints__row">
+					<span className="baton-data-filter-endpoints__role">
+						{ __( 'Source', 'baton' ) }
 					</span>
-					{ upstreamLoops && (
-						<span className="baton-schema-hint">
-							{ ' ' }
-							{ __(
-								'Looped step: run-time output is an array with one entry per iteration.',
-								'baton'
+					<div className="baton-data-filter-endpoints__details">
+						<div className="baton-data-filter-endpoints__identity">
+							<strong>{ sourceHeading }</strong>
+							{ ! isInitialSource && sourceAbilitySlug && (
+								<code className="baton-data-filter-endpoints__slug">
+									{ sourceAbilitySlug }
+								</code>
 							) }
-						</span>
-					) }
-				</p>
-			) }
-			{ downstreamAbility && (
-				<p className="description">
-					<strong>{ __( 'Target', 'baton' ) }:</strong>{ ' ' }
-					{ downstreamAbility.input_summary?.summary }
-					<span className="baton-schema-hint">
-						{ ' ' }
-						({ __( 'ability input schema', 'baton' ) })
+						</div>
+						{ isInitialSource ? (
+							<div className="baton-data-filter-endpoints__schema">
+								<span className="baton-schema-hint">
+									{ __(
+										'Workflow initial input payload',
+										'baton'
+									) }
+								</span>
+							</div>
+						) : (
+							upstreamAbility && (
+								<div className="baton-data-filter-endpoints__schema">
+									{ upstreamAbility.output_summary?.summary }
+									<span className="baton-schema-hint">
+										{ ' ' }
+										(
+										{ __(
+											'ability output schema',
+											'baton'
+										) }
+										)
+									</span>
+									{ upstreamLoops && (
+										<span className="baton-schema-hint">
+											{ ' ' }
+											{ __(
+												'Looped step: run-time output is an array with one entry per iteration.',
+												'baton'
+											) }
+										</span>
+									) }
+								</div>
+							)
+						) }
+					</div>
+				</div>
+				<div className="baton-data-filter-endpoints__row">
+					<span className="baton-data-filter-endpoints__role">
+						{ __( 'Target', 'baton' ) }
 					</span>
-				</p>
-			) }
+					<div className="baton-data-filter-endpoints__details">
+						<div className="baton-data-filter-endpoints__identity">
+							<strong>{ targetHeading }</strong>
+							{ targetAbilitySlug && (
+								<code className="baton-data-filter-endpoints__slug">
+									{ targetAbilitySlug }
+								</code>
+							) }
+						</div>
+						{ downstreamAbility && (
+							<div className="baton-data-filter-endpoints__schema">
+								{ downstreamAbility.input_summary?.summary }
+								<span className="baton-schema-hint">
+									{ ' ' }
+									({ __( 'ability input schema', 'baton' ) })
+								</span>
+							</div>
+						) }
+					</div>
+				</div>
+			</div>
 			{ ! isInitialSource && ! upstreamAbility && (
 				<Notice status="warning" isDismissible={ false }>
 					{ __(
