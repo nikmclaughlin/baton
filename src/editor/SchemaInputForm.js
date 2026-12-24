@@ -838,6 +838,7 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
  * @param {string}   props.label
  * @param {string}   props.propKey
  * @param {string}   props.fieldId
+ * @param {string}   [props.description]
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
  * @param {boolean}  [props.isTemplated]
@@ -852,6 +853,7 @@ function FieldHeader( {
 	label,
 	propKey,
 	fieldId,
+	description,
 	required,
 	isMissing,
 	isTemplated,
@@ -863,56 +865,36 @@ function FieldHeader( {
 	onRemove,
 } ) {
 	const showRawKey = propKey && label.toLowerCase() !== propKey.toLowerCase();
+	const hasStatusOrPicker = Boolean(
+		wire ||
+			( isTemplated && ! wire ) ||
+			( isMissing && ! wire ) ||
+			( showTokenPicker && typeof onInsertToken === 'function' )
+	);
 
 	return (
 		<div className="baton-schema-field__head">
-			<label className="baton-schema-field__label" htmlFor={ fieldId }>
-				<span>{ label }</span>
-				{ required && ! wire && (
-					<span
-						className="baton-schema-field__req-mark"
-						title={ __( 'Required', 'baton' ) }
-						aria-label={ __( 'Required', 'baton' ) }
-					>
-						*
-					</span>
-				) }
-				{ showRawKey && (
-					<code className="baton-schema-field__key">{ propKey }</code>
-				) }
-			</label>
-			<div className="baton-schema-field__badges">
-				{ wire && (
-					<span
-						className="baton-schema-badge baton-schema-badge--wired"
-						title={ formatWireTitle( wire ) }
-					>
-						{ formatWireLabel( wire ) }
-					</span>
-				) }
-				{ isTemplated && ! wire && (
-					<span
-						className="baton-schema-badge baton-schema-badge--templated"
-						title={ __(
-							'Contains dynamic template tokens resolved at run time.',
-							'baton'
-						) }
-					>
-						{ __( 'Templated', 'baton' ) }
-					</span>
-				) }
-				{ isMissing && ! wire && (
-					<span className="baton-schema-badge baton-schema-badge--missing">
-						{ __( 'Required', 'baton' ) }
-					</span>
-				) }
-				{ showTokenPicker && typeof onInsertToken === 'function' && (
-					<TemplateTokenPicker
-						fieldId={ fieldId }
-						tokenCatalog={ tokenCatalog }
-						onInsertToken={ onInsertToken }
-					/>
-				) }
+			<div className="baton-schema-field__title-row">
+				<label
+					className="baton-schema-field__label"
+					htmlFor={ fieldId }
+				>
+					<span>{ label }</span>
+					{ required && ! wire && (
+						<span
+							className="baton-schema-field__req-mark"
+							title={ __( 'Required', 'baton' ) }
+							aria-label={ __( 'Required', 'baton' ) }
+						>
+							*
+						</span>
+					) }
+					{ showRawKey && (
+						<code className="baton-schema-field__key">
+							{ propKey }
+						</code>
+					) }
+				</label>
 				{ canRemove && typeof onRemove === 'function' && (
 					<button
 						type="button"
@@ -932,6 +914,45 @@ function FieldHeader( {
 					</button>
 				) }
 			</div>
+			{ description && (
+				<p className="baton-schema-field__help">{ description }</p>
+			) }
+			{ hasStatusOrPicker && (
+				<div className="baton-schema-field__badges">
+					{ wire && (
+						<span
+							className="baton-schema-badge baton-schema-badge--wired"
+							title={ formatWireTitle( wire ) }
+						>
+							{ formatWireLabel( wire ) }
+						</span>
+					) }
+					{ isTemplated && ! wire && (
+						<span
+							className="baton-schema-badge baton-schema-badge--templated"
+							title={ __(
+								'Contains dynamic template tokens resolved at run time.',
+								'baton'
+							) }
+						>
+							{ __( 'Templated', 'baton' ) }
+						</span>
+					) }
+					{ isMissing && ! wire && (
+						<span className="baton-schema-badge baton-schema-badge--missing">
+							{ __( 'Required', 'baton' ) }
+						</span>
+					) }
+					{ showTokenPicker &&
+						typeof onInsertToken === 'function' && (
+							<TemplateTokenPicker
+								fieldId={ fieldId }
+								tokenCatalog={ tokenCatalog }
+								onInsertToken={ onInsertToken }
+							/>
+						) }
+				</div>
+			) }
 		</div>
 	);
 }
@@ -1358,6 +1379,7 @@ function LeafField( {
 				label={ label }
 				propKey={ propKey }
 				fieldId={ fieldId }
+				description={ helpText || minMaxHintText }
 				required={ required }
 				isMissing={ isMissing }
 				isTemplated={ isTemplated }
@@ -1415,17 +1437,6 @@ function LeafField( {
 				<p className="baton-schema-field__error">
 					{ constraintMessage }
 				</p>
-			) }
-			{ helpText && (
-				<p className="baton-schema-field__help">
-					<span className="baton-schema-field__help-source">
-						{ __( 'Field description:', 'baton' ) }
-					</span>{ ' ' }
-					{ helpText }
-				</p>
-			) }
-			{ ! helpText && minMaxHintText && (
-				<p className="baton-schema-field__help">{ minMaxHintText }</p>
 			) }
 		</div>
 	);
@@ -1841,9 +1852,6 @@ function NestedObjectFieldset( {
 					{ typeof propSchema?.description === 'string' &&
 						propSchema.description && (
 							<p className="baton-schema-group__desc">
-								<span className="baton-schema-field__help-source">
-									{ __( 'Field description:', 'baton' ) }
-								</span>{ ' ' }
 								{ propSchema.description }
 							</p>
 						) }

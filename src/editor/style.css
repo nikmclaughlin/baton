@@ -1856,10 +1856,15 @@ body.admin-bar .baton-studio {
 
 .baton-schema-field__head {
 	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.baton-schema-field__title-row {
+	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 6px;
-	flex-wrap: wrap;
 }
 
 .baton-schema-field__label {
@@ -2015,11 +2020,6 @@ body.admin-bar .baton-studio {
 	font-size: 11px;
 	color: #646970;
 	line-height: 1.4;
-}
-
-.baton-schema-field__help-source {
-	font-weight: 600;
-	color: #50575e;
 }
 
 .baton-schema-field__error {
