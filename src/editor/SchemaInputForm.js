@@ -462,6 +462,7 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 		() => tokenCatalog?.sources?.[ 0 ]?.prefix || 'initial'
 	);
 	const [ customPath, setCustomPath ] = useState( '' );
+	const [ customOpen, setCustomOpen ] = useState( false );
 	const [ openSections, setOpenSections ] = useState( {} );
 	const [ expandedNodes, setExpandedNodes ] = useState( {} );
 	const [ previewToken, setPreviewToken ] = useState( '' );
@@ -553,11 +554,14 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 		}
 	};
 
+	const isCustomExpanded = customOpen || groups.length === 0;
+
 	const commitToken = ( token, onClose ) => {
 		const { start, end } = selectionRef.current;
 		const nextCursor = onInsertToken( token, start, end );
 		setSearch( '' );
 		setCustomPath( '' );
+		setCustomOpen( false );
 		setPreviewToken( '' );
 		onClose();
 		if ( fieldId && typeof nextCursor === 'number' ) {
@@ -743,57 +747,79 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 
 					{ sources.length > 0 && (
 						<div className="baton-token-picker__custom">
-							<div className="baton-token-picker__group-label">
-								{ __( 'Custom path', 'baton' ) }
-							</div>
-							<select
-								className="baton-token-picker__custom-select"
-								value={ customPrefix }
-								aria-label={ __( 'Token source', 'baton' ) }
-								onChange={ ( e ) =>
-									setCustomPrefix( e.target.value )
-								}
+							<button
+								type="button"
+								className="baton-token-picker__custom-toggle"
+								aria-expanded={ isCustomExpanded }
+								onClick={ () => setCustomOpen( ( v ) => ! v ) }
 							>
-								{ sources.map( ( src ) => (
-									<option
-										key={ src.prefix }
-										value={ src.prefix }
-									>
-										{ src.label }
-									</option>
-								) ) }
-							</select>
-							<div className="baton-token-picker__custom-row">
-								<input
-									type="text"
-									className="baton-token-picker__custom-input"
-									value={ customPath }
-									placeholder="order.id"
-									aria-label={ __(
-										'Custom dot path',
-										'baton'
-									) }
-									onChange={ ( e ) =>
-										setCustomPath( e.target.value )
-									}
-									onKeyDown={ ( e ) => {
-										if ( e.key === 'Enter' ) {
-											e.preventDefault();
-											handleCustomInsert( onClose );
-										}
-									} }
-								/>
-								<Button
-									variant="secondary"
-									size="small"
-									disabled={ ! cleanCustomPath }
-									onClick={ () =>
-										handleCustomInsert( onClose )
-									}
+								<span
+									className={ `baton-token-tree__chevron${
+										isCustomExpanded ? ' is-open' : ''
+									}` }
+									aria-hidden="true"
 								>
-									{ __( 'Insert', 'baton' ) }
-								</Button>
-							</div>
+									{ ChevronRightIcon }
+								</span>
+								<span>{ __( 'Custom path', 'baton' ) }</span>
+							</button>
+							{ isCustomExpanded && (
+								<div className="baton-token-picker__custom-body">
+									<select
+										className="baton-token-picker__custom-select"
+										value={ customPrefix }
+										aria-label={ __(
+											'Token source',
+											'baton'
+										) }
+										onChange={ ( e ) =>
+											setCustomPrefix( e.target.value )
+										}
+									>
+										{ sources.map( ( src ) => (
+											<option
+												key={ src.prefix }
+												value={ src.prefix }
+											>
+												{ src.label }
+											</option>
+										) ) }
+									</select>
+									<div className="baton-token-picker__custom-row">
+										<input
+											type="text"
+											className="baton-token-picker__custom-input"
+											value={ customPath }
+											placeholder="order.id"
+											aria-label={ __(
+												'Custom dot path',
+												'baton'
+											) }
+											onChange={ ( e ) =>
+												setCustomPath( e.target.value )
+											}
+											onKeyDown={ ( e ) => {
+												if ( e.key === 'Enter' ) {
+													e.preventDefault();
+													handleCustomInsert(
+														onClose
+													);
+												}
+											} }
+										/>
+										<Button
+											variant="secondary"
+											size="small"
+											disabled={ ! cleanCustomPath }
+											onClick={ () =>
+												handleCustomInsert( onClose )
+											}
+										>
+											{ __( 'Insert', 'baton' ) }
+										</Button>
+									</div>
+								</div>
+							) }
 						</div>
 					) }
 				</div>

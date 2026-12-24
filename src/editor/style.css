@@ -2472,15 +2472,6 @@ body.admin-bar .baton-studio {
 	color: #646970;
 }
 
-.baton-token-picker__group-label {
-	font-size: 10px;
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
-	color: #646970;
-	padding: 2px 2px 3px;
-}
-
 .baton-token-picker__empty {
 	margin: 4px 6px;
 	font-size: 11px;
@@ -2490,8 +2481,37 @@ body.admin-bar .baton-studio {
 
 .baton-token-picker__custom {
 	border-top: 1px solid #e2e4e7;
-	padding: 6px 8px 8px;
 	background: #fafafa;
+}
+
+.baton-token-picker__custom-toggle {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+	border: 0;
+	background: transparent;
+	padding: 6px 8px;
+	text-align: left;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	color: #50575e;
+}
+
+.baton-token-picker__custom-toggle:hover {
+	color: #1d2327;
+	background: #f0f0f1;
+}
+
+.baton-token-picker__custom-toggle:focus-visible {
+	outline: 1.5px solid var(--wp-admin-theme-color, #2271b1);
+	outline-offset: -1.5px;
+}
+
+.baton-token-picker__custom-body {
+	padding: 0 8px 8px;
 	display: flex;
 	flex-direction: column;
 	gap: 5px;
