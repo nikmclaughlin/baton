@@ -1841,12 +1841,17 @@ body.admin-bar .baton-studio {
 	background: #f6faff;
 }
 
-.baton-schema-field.is-overridden {
-	padding: 6px 8px;
-	border: 1px solid #ebd082;
-	border-left: 3px solid #dba617;
-	border-radius: 3px;
-	background: #fcf9e8;
+.baton-schema-field.is-overridden .baton-schema-field__control input,
+.baton-schema-field.is-overridden .baton-schema-field__control textarea,
+.baton-schema-field.is-overridden .baton-schema-field__control select {
+	border-color: #dba617;
+}
+
+.baton-schema-field.is-overridden .baton-schema-field__control input:focus,
+.baton-schema-field.is-overridden .baton-schema-field__control textarea:focus,
+.baton-schema-field.is-overridden .baton-schema-field__control select:focus {
+	border-color: #dba617;
+	box-shadow: 0 0 0 1px #dba617;
 }
 
 .baton-schema-field__head {
@@ -1884,8 +1889,10 @@ body.admin-bar .baton-studio {
 .baton-schema-field__badges {
 	display: inline-flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 4px;
-	flex-shrink: 0;
+	max-width: 100%;
+	min-width: 0;
 }
 
 .baton-schema-badge {
@@ -1918,9 +1925,40 @@ body.admin-bar .baton-studio {
 }
 
 .baton-schema-badge--overridden {
+	gap: 4px;
 	background: #fcf3cf;
 	border: 1px solid #e0be53;
 	color: #614200;
+	cursor: pointer;
+	font-family: inherit;
+}
+
+.baton-schema-badge--overridden:hover,
+.baton-schema-badge--overridden:focus-visible {
+	background: #f9eab0;
+	border-color: #dba617;
+	outline: none;
+}
+
+.baton-schema-badge__hint {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: #e0be53;
+	color: #4a3200;
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 1;
+}
+
+.baton-schema-field__override-row {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
 }
 
 .baton-schema-field__remove-btn {
@@ -1977,6 +2015,11 @@ body.admin-bar .baton-studio {
 	font-size: 11px;
 	color: #646970;
 	line-height: 1.4;
+}
+
+.baton-schema-field__help-source {
+	font-weight: 600;
+	color: #50575e;
 }
 
 .baton-schema-field__error {

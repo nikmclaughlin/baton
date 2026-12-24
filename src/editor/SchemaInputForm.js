@@ -17,6 +17,7 @@ import {
 	TextareaControl,
 	TextControl,
 	ToggleControl,
+	Tooltip,
 } from '@wordpress/components';
 import { __, _n, sprintf } from '@wordpress/i18n';
 import { ChevronRightIcon } from './icons';
@@ -840,7 +841,6 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
  * @param {boolean}  [props.isTemplated]
- * @param {boolean}  [props.isOverridden]
  * @param {Object}   [props.wire]
  * @param {boolean}  [props.showTokenPicker]
  * @param {Object}   [props.tokenCatalog]
@@ -855,7 +855,6 @@ function FieldHeader( {
 	required,
 	isMissing,
 	isTemplated,
-	isOverridden,
 	wire,
 	showTokenPicker,
 	tokenCatalog,
@@ -889,17 +888,6 @@ function FieldHeader( {
 						title={ formatWireTitle( wire ) }
 					>
 						{ formatWireLabel( wire ) }
-					</span>
-				) }
-				{ isOverridden && (
-					<span
-						className="baton-schema-badge baton-schema-badge--overridden"
-						title={ __(
-							'A Data Filter maps into this field and takes priority at run time.',
-							'baton'
-						) }
-					>
-						{ __( 'Overridden', 'baton' ) }
 					</span>
 				) }
 				{ isTemplated && ! wire && (
@@ -988,6 +976,8 @@ function LeafField( {
 	onValueChange,
 	onRemove,
 } ) {
+	const [ overrideInfoOpen, setOverrideInfoOpen ] = useState( false );
+
 	const helpText =
 		typeof propSchema?.description === 'string'
 			? propSchema.description
@@ -1006,6 +996,15 @@ function LeafField( {
 		wire,
 		isScalar,
 	} );
+	const overriddenMessage = isTemplated
+		? __(
+				'Overridden by Data Filter — this template is ignored at run time unless the mapped path is missing. Remove the Data Filter mapping to use this template.',
+				'baton'
+		  )
+		: __(
+				'Overridden by Data Filter — this value is ignored at run time unless the mapped path is missing.',
+				'baton'
+		  );
 
 	const handleInsertToken = ( token, selectionStart, selectionEnd ) => {
 		let currentStr = '';
@@ -1351,7 +1350,7 @@ function LeafField( {
 		<div
 			className={ `baton-schema-field${
 				isMissing && ! wire ? ' is-missing' : ''
-			}${ wire && ! isOverridden ? ' is-wired' : '' }${
+			}${ wire ? ' is-wired' : '' }${
 				isOverridden ? ' is-overridden' : ''
 			}` }
 		>
@@ -1362,7 +1361,6 @@ function LeafField( {
 				required={ required }
 				isMissing={ isMissing }
 				isTemplated={ isTemplated }
-				isOverridden={ isOverridden }
 				wire={ wire }
 				showTokenPicker={ showTokenPicker }
 				tokenCatalog={ tokenCatalog }
@@ -1374,17 +1372,36 @@ function LeafField( {
 				{ renderControl() }
 			</div>
 			{ isOverridden && (
-				<p className="baton-schema-field__warning" role="status">
-					{ isTemplated
-						? __(
-								'Overridden by Data Filter — this template is ignored at run time unless the mapped path is missing. Remove the Data Filter mapping to use this template.',
-								'baton'
-						  )
-						: __(
-								'Overridden by Data Filter — this value is ignored at run time unless the mapped path is missing.',
-								'baton'
-						  ) }
-				</p>
+				<div className="baton-schema-field__override-row">
+					<Tooltip text={ overriddenMessage }>
+						<button
+							type="button"
+							className="baton-schema-badge baton-schema-badge--overridden"
+							aria-expanded={ overrideInfoOpen }
+							onClick={ () =>
+								setOverrideInfoOpen( ( v ) => ! v )
+							}
+						>
+							<span>
+								{ __( 'Overridden by filter', 'baton' ) }
+							</span>
+							<span
+								className="baton-schema-badge__hint"
+								aria-hidden="true"
+							>
+								?
+							</span>
+						</button>
+					</Tooltip>
+					{ overrideInfoOpen && (
+						<p
+							className="baton-schema-field__warning"
+							role="status"
+						>
+							{ overriddenMessage }
+						</p>
+					) }
+				</div>
 			) }
 			{ isMissing && ! wire && (
 				<p className="baton-schema-field__error">
@@ -1400,7 +1417,12 @@ function LeafField( {
 				</p>
 			) }
 			{ helpText && (
-				<p className="baton-schema-field__help">{ helpText }</p>
+				<p className="baton-schema-field__help">
+					<span className="baton-schema-field__help-source">
+						{ __( 'From ability:', 'baton' ) }
+					</span>{ ' ' }
+					{ helpText }
+				</p>
 			) }
 			{ ! helpText && minMaxHintText && (
 				<p className="baton-schema-field__help">{ minMaxHintText }</p>
@@ -1819,6 +1841,9 @@ function NestedObjectFieldset( {
 					{ typeof propSchema?.description === 'string' &&
 						propSchema.description && (
 							<p className="baton-schema-group__desc">
+								<span className="baton-schema-field__help-source">
+									{ __( 'From ability:', 'baton' ) }
+								</span>{ ' ' }
 								{ propSchema.description }
 							</p>
 						) }
