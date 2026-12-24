@@ -578,15 +578,21 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 		}
 	};
 
+	const cleanCustomPath = customPath
+		.trim()
+		.replace( /^\.+|\.+$/g, '' )
+		.replace( /[^a-zA-Z0-9_.*-]/g, '' );
+	const customPreviewToken =
+		cleanCustomPath && customPrefix
+			? `{{${ customPrefix }.${ cleanCustomPath }}}`
+			: '';
+	const activePreviewToken = previewToken || customPreviewToken;
+
 	const handleCustomInsert = ( onClose ) => {
-		const cleanPath = customPath
-			.trim()
-			.replace( /^\.+|\.+$/g, '' )
-			.replace( /[^a-zA-Z0-9_.*-]/g, '' );
-		if ( ! cleanPath || ! customPrefix ) {
+		if ( ! cleanCustomPath || ! customPrefix ) {
 			return;
 		}
-		commitToken( `{{${ customPrefix }.${ cleanPath }}}`, onClose );
+		commitToken( `{{${ customPrefix }.${ cleanCustomPath }}}`, onClose );
 	};
 
 	return (
@@ -721,8 +727,10 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 						className="baton-token-picker__preview"
 						aria-live="polite"
 					>
-						{ previewToken ? (
-							<code title={ previewToken }>{ previewToken }</code>
+						{ activePreviewToken ? (
+							<code title={ activePreviewToken }>
+								{ activePreviewToken }
+							</code>
 						) : (
 							<span className="baton-token-picker__preview-hint">
 								{ __(
@@ -738,24 +746,24 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 							<div className="baton-token-picker__group-label">
 								{ __( 'Custom path', 'baton' ) }
 							</div>
+							<select
+								className="baton-token-picker__custom-select"
+								value={ customPrefix }
+								aria-label={ __( 'Token source', 'baton' ) }
+								onChange={ ( e ) =>
+									setCustomPrefix( e.target.value )
+								}
+							>
+								{ sources.map( ( src ) => (
+									<option
+										key={ src.prefix }
+										value={ src.prefix }
+									>
+										{ src.label }
+									</option>
+								) ) }
+							</select>
 							<div className="baton-token-picker__custom-row">
-								<select
-									className="baton-token-picker__custom-select"
-									value={ customPrefix }
-									aria-label={ __( 'Token source', 'baton' ) }
-									onChange={ ( e ) =>
-										setCustomPrefix( e.target.value )
-									}
-								>
-									{ sources.map( ( src ) => (
-										<option
-											key={ src.prefix }
-											value={ src.prefix }
-										>
-											{ src.prefix }
-										</option>
-									) ) }
-								</select>
 								<input
 									type="text"
 									className="baton-token-picker__custom-input"
@@ -778,7 +786,7 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 								<Button
 									variant="secondary"
 									size="small"
-									disabled={ ! customPath.trim() }
+									disabled={ ! cleanCustomPath }
 									onClick={ () =>
 										handleCustomInsert( onClose )
 									}

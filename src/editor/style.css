@@ -2492,23 +2492,27 @@ body.admin-bar .baton-studio {
 	border-top: 1px solid #e2e4e7;
 	padding: 6px 8px 8px;
 	background: #fafafa;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
 }
 
 .baton-token-picker__custom-row {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	margin-top: 2px;
 }
 
 .baton-token-picker__custom-select {
-	max-width: 96px;
-	min-height: 26px;
-	padding: 2px 4px;
-	border: 1px solid #949494;
-	border-radius: 2px;
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 28px;
+	padding: 2px 6px;
+	border: 1px solid #8c8f94;
+	border-radius: 3px;
 	background: #fff;
-	font-size: 11px;
+	color: #1d2327;
+	font-size: 11.5px;
 	font-family: inherit;
 }
 

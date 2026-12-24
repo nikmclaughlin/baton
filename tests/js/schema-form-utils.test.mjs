@@ -716,4 +716,14 @@ test( 'getTemplateTokenCatalog includes earlier upstream ancestors as collapsed 
 		catalog.groups[ 1 ].tree.map( ( n ) => n.token ),
 		[ '{{steps.user_step.id}}', '{{steps.user_step.name}}' ]
 	);
+
+	// Custom-path source options pair readable step labels with internal prefixes.
+	assert.deepEqual( catalog.sources, [
+		{ prefix: 'previous', label: 'Previous · Step 2 · Query orders' },
+		{
+			prefix: 'steps.user_step',
+			label: 'Step 1 · Get User Information',
+		},
+		{ prefix: 'initial', label: 'Workflow input' },
+	] );
 } );
