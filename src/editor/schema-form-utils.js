@@ -53,6 +53,52 @@ export function hasTemplateTokens( value ) {
 }
 
 /**
+ * Check whether a non-empty static or templated field value will be
+ * overridden at run time by an incoming Data Filter mapping.
+ *
+ * Returns false for:
+ * - Unwired fields, or legacy `use_previous_output` pass-through (where static wins).
+ * - Scalar-input abilities (where static scalar input overrides a scalar mapping).
+ * - Empty/unset static values (e.g. default `""` placeholder on a wired field).
+ *
+ * @param {Object}      params
+ * @param {*}           params.value      Current static field value.
+ * @param {boolean}     params.hasKey     Whether the field key exists in step.input.
+ * @param {Object|null} params.wire       Matched incoming wire descriptor (if any).
+ * @param {boolean}     [params.isScalar] Whether the ability expects scalar input.
+ * @return {boolean}
+ */
+export function isFieldOverriddenByWire( {
+	value,
+	hasKey,
+	wire,
+	isScalar = false,
+} ) {
+	if ( ! wire || wire.isLegacyPrevious || isScalar ) {
+		return false;
+	}
+	if ( ! hasKey || value === undefined || value === null ) {
+		return false;
+	}
+	if ( typeof value === 'string' ) {
+		return hasTemplateTokens( value ) || value.trim() !== '';
+	}
+	if ( typeof value === 'number' ) {
+		return Number.isFinite( value );
+	}
+	if ( typeof value === 'boolean' ) {
+		return true;
+	}
+	if ( Array.isArray( value ) ) {
+		return value.length > 0;
+	}
+	if ( isPlainObject( value ) ) {
+		return Object.keys( value ).length > 0;
+	}
+	return false;
+}
+
+/**
  * Whether a JSON Schema property & classified field spec represent a freeform
  * string control eligible for Baton string templating (excludes `enum`,
  * `const`, and runner-filled `x-baton: context` fields).

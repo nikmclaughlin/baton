@@ -1841,6 +1841,14 @@ body.admin-bar .baton-studio {
 	background: #f6faff;
 }
 
+.baton-schema-field.is-overridden {
+	padding: 6px 8px;
+	border: 1px solid #ebd082;
+	border-left: 3px solid #dba617;
+	border-radius: 3px;
+	background: #fcf9e8;
+}
+
 .baton-schema-field__head {
 	display: flex;
 	align-items: center;
@@ -1909,6 +1917,12 @@ body.admin-bar .baton-studio {
 	color: #135e96;
 }
 
+.baton-schema-badge--overridden {
+	background: #fcf3cf;
+	border: 1px solid #e0be53;
+	color: #614200;
+}
+
 .baton-schema-field__remove-btn {
 	display: inline-flex;
 	align-items: center;
@@ -1970,6 +1984,13 @@ body.admin-bar .baton-studio {
 	font-size: 11px;
 	color: #b32d2e;
 	line-height: 1.35;
+}
+
+.baton-schema-field__warning {
+	margin: 0;
+	font-size: 11px;
+	color: #614200;
+	line-height: 1.4;
 }
 
 .baton-schema-tokens .components-form-token-field__label {

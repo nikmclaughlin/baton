@@ -13,6 +13,7 @@ import {
 	getVisibleProperties,
 	hasTemplateTokens,
 	insertTemplateToken,
+	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
 	isTemplatableStringField,
 	removePathKey,
@@ -726,4 +727,74 @@ test( 'getTemplateTokenCatalog includes earlier upstream ancestors as collapsed 
 		},
 		{ prefix: 'initial', label: 'Workflow input' },
 	] );
+} );
+
+test( 'isFieldOverriddenByWire flags non-empty static/templated object fields wired by a Data Filter', () => {
+	const wire = {
+		target: 'message',
+		sourceKind: 'step',
+		upstreamStepNumber: 2,
+		sourcePath: 'total',
+	};
+
+	// Templated string + Data Filter wire -> overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire,
+		} ),
+		true
+	);
+
+	// Plain static string + Data Filter wire -> overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Static fallback',
+			hasKey: true,
+			wire,
+		} ),
+		true
+	);
+
+	// Empty placeholder string on a wired field -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: '',
+			hasKey: true,
+			wire,
+		} ),
+		false
+	);
+
+	// Unwired field -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire: null,
+		} ),
+		false
+	);
+
+	// Legacy use_previous_output (static wins) -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire: { ...wire, isLegacyPrevious: true },
+		} ),
+		false
+	);
+
+	// Scalar ability (static scalar wins over mapping) -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire,
+			isScalar: true,
+		} ),
+		false
+	);
 } );

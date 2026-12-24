@@ -34,6 +34,7 @@ import {
 	hasDescendantWire,
 	hasTemplateTokens,
 	insertTemplateToken,
+	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
 	isPlainObject,
 	isTemplatableStringField,
@@ -839,6 +840,7 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
  * @param {boolean}  [props.isTemplated]
+ * @param {boolean}  [props.isOverridden]
  * @param {Object}   [props.wire]
  * @param {boolean}  [props.showTokenPicker]
  * @param {Object}   [props.tokenCatalog]
@@ -853,6 +855,7 @@ function FieldHeader( {
 	required,
 	isMissing,
 	isTemplated,
+	isOverridden,
 	wire,
 	showTokenPicker,
 	tokenCatalog,
@@ -886,6 +889,17 @@ function FieldHeader( {
 						title={ formatWireTitle( wire ) }
 					>
 						{ formatWireLabel( wire ) }
+					</span>
+				) }
+				{ isOverridden && (
+					<span
+						className="baton-schema-badge baton-schema-badge--overridden"
+						title={ __(
+							'A Data Filter maps into this field and takes priority at run time.',
+							'baton'
+						) }
+					>
+						{ __( 'Overridden', 'baton' ) }
 					</span>
 				) }
 				{ isTemplated && ! wire && (
@@ -949,6 +963,7 @@ function FieldHeader( {
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
  * @param {Object}   [props.wire]
+ * @param {boolean}  [props.isScalar]
  * @param {Object}   [props.constraintIssue]
  * @param {Object}   [props.tokenCatalog]
  * @param {boolean}  props.canRemove
@@ -966,6 +981,7 @@ function LeafField( {
 	required,
 	isMissing,
 	wire,
+	isScalar = false,
 	constraintIssue,
 	tokenCatalog,
 	canRemove,
@@ -984,6 +1000,12 @@ function LeafField( {
 		showTokenPicker &&
 		typeof value === 'string' &&
 		hasTemplateTokens( value );
+	const isOverridden = isFieldOverriddenByWire( {
+		value,
+		hasKey,
+		wire,
+		isScalar,
+	} );
 
 	const handleInsertToken = ( token, selectionStart, selectionEnd ) => {
 		let currentStr = '';
@@ -1329,7 +1351,9 @@ function LeafField( {
 		<div
 			className={ `baton-schema-field${
 				isMissing && ! wire ? ' is-missing' : ''
-			}${ wire ? ' is-wired' : '' }` }
+			}${ wire && ! isOverridden ? ' is-wired' : '' }${
+				isOverridden ? ' is-overridden' : ''
+			}` }
 		>
 			<FieldHeader
 				label={ label }
@@ -1338,6 +1362,7 @@ function LeafField( {
 				required={ required }
 				isMissing={ isMissing }
 				isTemplated={ isTemplated }
+				isOverridden={ isOverridden }
 				wire={ wire }
 				showTokenPicker={ showTokenPicker }
 				tokenCatalog={ tokenCatalog }
@@ -1348,6 +1373,19 @@ function LeafField( {
 			<div className="baton-schema-field__control">
 				{ renderControl() }
 			</div>
+			{ isOverridden && (
+				<p className="baton-schema-field__warning" role="status">
+					{ isTemplated
+						? __(
+								'Overridden by Data Filter — this template is ignored at run time unless the mapped path is missing. Remove the Data Filter mapping to use this template.',
+								'baton'
+						  )
+						: __(
+								'Overridden by Data Filter — this value is ignored at run time unless the mapped path is missing.',
+								'baton'
+						  ) }
+				</p>
+			) }
 			{ isMissing && ! wire && (
 				<p className="baton-schema-field__error">
 					{ __(
@@ -2045,6 +2083,7 @@ export default function SchemaInputForm( {
 					required={ false }
 					isMissing={ false }
 					wire={ wire }
+					isScalar
 					tokenCatalog={ tokenCatalog }
 					canRemove={ hasVal }
 					onValueChange={ ( nextVal ) => commitValue( nextVal ) }
