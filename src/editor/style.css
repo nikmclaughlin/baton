@@ -1329,18 +1329,6 @@ body.admin-bar .baton-studio {
 	color: var(--wp-admin-theme-color, #2271b1);
 }
 
-.baton-console__io-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	margin: 6px 0 3px;
-}
-
-.baton-console__io-head:first-child {
-	margin-top: 0;
-}
-
 .baton-console__io-label {
 	font-size: 10.5px;
 	font-weight: 600;
@@ -1352,10 +1340,6 @@ body.admin-bar .baton-studio {
 
 .baton-console__io-label:first-child {
 	margin-top: 0;
-}
-
-.baton-console__io-head .baton-console__io-label {
-	margin: 0;
 }
 
 .baton-console__pane-title {
@@ -1524,8 +1508,16 @@ body.admin-bar .baton-studio {
 	color: #996800;
 }
 
-.baton-console__inspect-btn {
+.baton-console__step-actions {
 	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.baton-console__step-btn,
+.baton-console__inspect-btn {
 	border: 1px solid #c3c4c7;
 	border-radius: 3px;
 	background: #fff;
@@ -1534,8 +1526,10 @@ body.admin-bar .baton-studio {
 	padding: 2px 7px;
 	cursor: pointer;
 	font-family: inherit;
+	white-space: nowrap;
 }
 
+.baton-console__step-btn:hover,
 .baton-console__inspect-btn:hover {
 	border-color: #2271b1;
 	background: #f0f6fc;

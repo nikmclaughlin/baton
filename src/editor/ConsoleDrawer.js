@@ -317,19 +317,74 @@ function RunConsoleTab( {
 													) }
 												</span>
 											) }
-											<button
-												type="button"
-												className="baton-console__inspect-btn"
-												onClick={ ( event ) => {
-													event.preventDefault();
-													event.stopPropagation();
-													onSelectStepIndex(
-														stepIdx
-													);
-												} }
-											>
-												{ __( 'Inspect', 'baton' ) }
-											</button>
+											<span className="baton-console__step-actions">
+												{ step?.output !==
+													undefined && (
+													<button
+														type="button"
+														className="baton-console__step-btn"
+														aria-label={
+															isStepCopied
+																? sprintf(
+																		/* translators: %d: 1-based step number */
+																		__(
+																			'Copied Step %d output',
+																			'baton'
+																		),
+																		stepIdx +
+																			1
+																  )
+																: sprintf(
+																		/* translators: %d: 1-based step number */
+																		__(
+																			'Copy Step %d output',
+																			'baton'
+																		),
+																		stepIdx +
+																			1
+																  )
+														}
+														onClick={ ( event ) => {
+															event.preventDefault();
+															event.stopPropagation();
+															handleCopyStepOutput(
+																stepCopyKey,
+																step.output
+															);
+														} }
+													>
+														{ isStepCopied
+															? __(
+																	'Copied',
+																	'baton'
+															  )
+															: __(
+																	'Copy output',
+																	'baton'
+															  ) }
+													</button>
+												) }
+												<button
+													type="button"
+													className="baton-console__step-btn baton-console__inspect-btn"
+													title={ __(
+														'Open step in Inspector',
+														'baton'
+													) }
+													onClick={ ( event ) => {
+														event.preventDefault();
+														event.stopPropagation();
+														onSelectStepIndex(
+															stepIdx
+														);
+													} }
+												>
+													{ __(
+														'Inspect Step',
+														'baton'
+													) }
+												</button>
+											</span>
 										</summary>
 										<div className="baton-console__step-body">
 											{ step?.error && (
@@ -362,54 +417,11 @@ function RunConsoleTab( {
 											) }
 											{ step?.output !== undefined && (
 												<>
-													<div className="baton-console__io-head">
-														<span className="baton-console__io-label">
-															{ __(
-																'Output',
-																'baton'
-															) }
-														</span>
-														<button
-															type="button"
-															className="baton-console__link-btn"
-															aria-label={
-																isStepCopied
-																	? sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copied Step %d output',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-																	: sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copy Step %d output',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-															}
-															onClick={ () =>
-																handleCopyStepOutput(
-																	stepCopyKey,
-																	step.output
-																)
-															}
-														>
-															{ isStepCopied
-																? __(
-																		'Copied',
-																		'baton'
-																  )
-																: __(
-																		'Copy output',
-																		'baton'
-																  ) }
-														</button>
+													<div className="baton-console__io-label">
+														{ __(
+															'Output',
+															'baton'
+														) }
 													</div>
 													<pre className="baton-console__pre">
 														{ stringifyJson(
