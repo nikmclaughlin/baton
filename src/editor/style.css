@@ -1301,7 +1301,7 @@ body.admin-bar .baton-studio {
 
 .baton-console__run-output > .baton-console__pane-head {
 	flex-shrink: 0;
-	padding: 10px 12px 6px;
+	padding: 8px 12px;
 	margin-bottom: 0;
 	background: #fff;
 	border-bottom: 1px solid #f0f0f1;
@@ -1317,7 +1317,7 @@ body.admin-bar .baton-studio {
 .baton-console__pane-actions {
 	display: inline-flex;
 	align-items: center;
-	gap: 10px;
+	gap: 6px;
 }
 
 .baton-console__loop-pill {
