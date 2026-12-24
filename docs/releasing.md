@@ -61,6 +61,19 @@ Confirm all CI checks (`php-lint`, `js`, `phpunit` matrix) are passing on `main`
    ```
 3. If moving from Alpha to Beta or WordPress.org, flip `Baton_Telemetry::DEFAULT_ENABLED` to `false` in `includes/class-telemetry.php` and update the `readme.txt` External Services copy if needed.
 
+#### Changelog style rules
+
+Keep `readme.txt` changelogs crisp and user-scannable:
+
+- **One short sentence per bullet** (two at most) stating *what* was added, changed, or fixed — avoid multi-clause recaps of every sub-option, file name, or implementation detail.
+- **Omit internal plumbing** (asset cache-busting, internal helper extractions, refactors, CI/test-only tweaks) unless it fixes a user-visible bug.
+- **Keep `== Upgrade Notice ==` to 1–2 sentences** summarizing the release highlights.
+- **Good examples:**
+  - `Add dynamic string templating across all freeform string inputs.`
+  - `Add per-step and per-I/O copy actions in the Run console.`
+  - `Harden external REST dispatch tracking against mid-request exceptions.`
+- **Avoid:** long single bullets listing syntax variants, component names, fallback details, or every UI micro-change from a PR description.
+
 ### 3. Verify locally
 
 Run the static checks and build a local release package to inspect the zip contents:

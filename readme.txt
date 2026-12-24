@@ -4,7 +4,7 @@ Tags: workflow, abilities, automation, admin
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.7.0-alpha
+Stable tag: 0.8.0-alpha
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,7 +24,7 @@ External execution is per-workflow and strictly opt-in: the editor's **Expose ex
 
 * Visual workflow Studio with synced Node canvas and Stack view, persisted DAG connections (fan-out, fan-in, cycle prevention), and edge-scoped data filters
 * Run published workflows from the admin command palette (`cmd+K` → "Run workflow: …", wherever the palette is available); palette-triggered runs are logged in the saved values viewer
-* Input mapping from static workflow input or any connected upstream step's output, plus loop-over-array execution
+* Input mapping from static workflow input or any connected upstream step's output, dynamic string templating (`{{previous.*}}`, `{{initial.*}}`, `{{steps.<id>.*}}`) for any freeform string input, and loop-over-array execution
 * Each published workflow registers as its own ability for nesting and tooling (returning the terminal step's output directly, or a `step_id`-keyed map for multi-sink workflows)
 * Cycle detection when workflows call each other
 * Baton Utilities: save-output, save-state ("Keep latest"), load-output, and log built-ins for persistence and the cursor pattern
@@ -84,6 +84,13 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 
 == Changelog ==
 
+= 0.8.0-alpha =
+* Add dynamic string templating across all freeform string inputs.
+* Add a collapsible nested field tree picker for string templating, Data Filters, and Loop fields.
+* Upgrade large optional-field lists to a searchable combobox and add an inline override indicator when a Data Filter takes priority.
+* Add per-step and per-I/O copy actions in the Run console.
+* Harden external REST dispatch tracking against mid-request exceptions.
+
 = 0.7.0-alpha =
 * Add structural DAG execution with persisted `edges` in workflow definitions (100% backward compatible with existing linear workflows without `edges`), supporting fan-out, implicit AND-join fan-in, multi-root execution with non-blocking warnings, and wave-ordered topological execution so sibling branches run together.
 * Extend Data Filters (`input_mappings`) to map from any connected upstream `<step_id>` in addition to `initial` and `previous`, with edge-scoped editing in the Studio Inspector and Data Filter modal (preserving fan-in siblings and flagging target collisions) and inline source/target ability labels, slugs, and schemas in the Data Filter modal.
@@ -140,6 +147,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page for the full history.
 
 == Upgrade Notice ==
+
+= 0.8.0-alpha =
+Pre-release alpha. Adds dynamic string templating, a collapsible nested field tree picker across the editor, per-step copy actions in the Run console, and hardened external REST dispatch tracking.
 
 = 0.7.0-alpha =
 Pre-release alpha. Adds structural DAG execution (persisted edges, fan-out, implicit AND-join fan-in, multi-root warnings, cycle prevention, wave-ordered execution, multi-sink outputs/schemas) and Stack view DAG parity, while keeping existing linear workflows 100% backward compatible.
