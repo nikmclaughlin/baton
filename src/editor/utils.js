@@ -103,6 +103,28 @@ export function copyTextToClipboard( text ) {
 }
 
 /**
+ * Scope Cmd/Ctrl+A on a focusable code/JSON block so it selects only that
+ * element's contents instead of the whole admin screen.
+ *
+ * @param {KeyboardEvent} event Keydown event on the focusable element.
+ */
+export function handleScopedSelectAllKeyDown( event ) {
+	if (
+		( event.metaKey || event.ctrlKey ) &&
+		! event.altKey &&
+		! event.shiftKey &&
+		event.key?.toLowerCase() === 'a'
+	) {
+		const selection =
+			event.currentTarget?.ownerDocument?.defaultView?.getSelection?.();
+		if ( selection ) {
+			event.preventDefault();
+			selection.selectAllChildren( event.currentTarget );
+		}
+	}
+}
+
+/**
  * Indent a dot-path label to visually convey nesting depth.
  *
  * "id"               → "id"

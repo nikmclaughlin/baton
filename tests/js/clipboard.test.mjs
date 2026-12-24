@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { copyTextToClipboard } from '../../src/editor/utils.js';
+import {
+	copyTextToClipboard,
+	handleScopedSelectAllKeyDown,
+} from '../../src/editor/utils.js';
 
 function withGlobals( overrides, fn ) {
 	const descriptors = new Map();
@@ -168,4 +171,51 @@ test( 'copyTextToClipboard returns false and still cleans up textarea when execC
 			assert.equal( throwing.removed.length, 1 );
 		}
 	);
+} );
+
+test( 'handleScopedSelectAllKeyDown selects only currentTarget on Cmd/Ctrl+A', () => {
+	const selected = [];
+	let prevented = false;
+	const target = {
+		ownerDocument: {
+			defaultView: {
+				getSelection() {
+					return {
+						selectAllChildren( el ) {
+							selected.push( el );
+						},
+					};
+				},
+			},
+		},
+	};
+
+	handleScopedSelectAllKeyDown( {
+		metaKey: true,
+		ctrlKey: false,
+		altKey: false,
+		shiftKey: false,
+		key: 'a',
+		currentTarget: target,
+		preventDefault() {
+			prevented = true;
+		},
+	} );
+	assert.equal( prevented, true );
+	assert.deepEqual( selected, [ target ] );
+
+	prevented = false;
+	handleScopedSelectAllKeyDown( {
+		metaKey: false,
+		ctrlKey: true,
+		altKey: false,
+		shiftKey: true,
+		key: 'a',
+		currentTarget: target,
+		preventDefault() {
+			prevented = true;
+		},
+	} );
+	assert.equal( prevented, false );
+	assert.equal( selected.length, 1 );
 } );

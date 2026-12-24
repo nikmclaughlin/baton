@@ -14,7 +14,11 @@ import { Button, Notice, Spinner } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { bindDrag } from '@ui-sdk/core';
 import { useConsoleTabs } from './extensions';
-import { copyTextToClipboard, stringifyJson } from './utils';
+import {
+	copyTextToClipboard,
+	handleScopedSelectAllKeyDown,
+	stringifyJson,
+} from './utils';
 
 const MIN_DRAWER_HEIGHT = 180;
 const MAX_DRAWER_HEIGHT = 520;
@@ -91,22 +95,6 @@ function RunConsoleTab( {
 			return;
 		}
 		copyWithFeedback( key, stringifyJson( value ) );
-	};
-
-	const handlePreKeyDown = ( event ) => {
-		if (
-			( event.metaKey || event.ctrlKey ) &&
-			! event.altKey &&
-			! event.shiftKey &&
-			event.key.toLowerCase() === 'a'
-		) {
-			const selection =
-				event.currentTarget.ownerDocument?.defaultView?.getSelection?.();
-			if ( selection ) {
-				event.preventDefault();
-				selection.selectAllChildren( event.currentTarget );
-			}
-		}
 	};
 
 	// Keep the test input synced to workflow initialInput until the user types
@@ -481,7 +469,7 @@ function RunConsoleTab( {
 															stepIdx + 1
 														) }
 														onKeyDown={
-															handlePreKeyDown
+															handleScopedSelectAllKeyDown
 														}
 													>
 														{ stringifyJson(
@@ -554,7 +542,7 @@ function RunConsoleTab( {
 															stepIdx + 1
 														) }
 														onKeyDown={
-															handlePreKeyDown
+															handleScopedSelectAllKeyDown
 														}
 													>
 														{ stringifyJson(

@@ -1596,7 +1596,8 @@ body.admin-bar .baton-studio {
 	overflow: auto;
 }
 
-.baton-console__pre:focus {
+.baton-console__pre:focus,
+.baton-schema-pre:focus {
 	outline: none;
 	border-color: var(--wp-admin-theme-color, #2271b1);
 	box-shadow: 0 0 0 1px var(--wp-admin-theme-color, #2271b1);

@@ -39,6 +39,7 @@ import {
 	applyAbilityChange,
 	copyTextToClipboard,
 	getAbility,
+	handleScopedSelectAllKeyDown,
 	indentNestedLabel,
 	sanitizeMappingsForSave,
 	stringifyJson,
@@ -651,9 +652,24 @@ function StepTab( {
 							</Notice>
 						) }
 					{ runStep.output !== undefined && (
-						<pre className="baton-schema-pre">
-							{ stringifyJson( runStep.output ) }
-						</pre>
+						<>
+							{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
+							<pre
+								className="baton-schema-pre"
+								tabIndex={ 0 }
+								aria-label={ sprintf(
+									/* translators: %d: 1-based step number */
+									__(
+										'Step %d last run output JSON',
+										'baton'
+									),
+									stepIndex + 1
+								) }
+								onKeyDown={ handleScopedSelectAllKeyDown }
+							>
+								{ stringifyJson( runStep.output ) }
+							</pre>
+						</>
 					) }
 				</PanelBody>
 			) }
