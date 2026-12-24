@@ -11,15 +11,17 @@ import {
 	Notice,
 	Panel,
 	PanelBody,
-	SelectControl,
 	TextareaControl,
-	TextControl,
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
+import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
 import {
+	buildAbilityTargetTree,
+	buildDataFilterSourceTree,
+} from './schema-form-utils';
+import {
 	getAbility,
-	indentNestedLabel,
 	sanitizeMappingsForSave,
 	groupAbilitiesByCategory,
 	stringifyJson,
@@ -98,6 +100,7 @@ export function DataFilterPanel( {
 	steps,
 	edges = null,
 	abilities,
+	initialInput = {},
 	onClose,
 	onChangeMappings,
 	onSave,
@@ -131,8 +134,10 @@ export function DataFilterPanel( {
 	// entry per iteration, so its item-level paths need an array prefix to
 	// resolve: "0" targets the first entry, "*" collects from every entry.
 	const upstreamLoops = !! upstream?.loop?.field;
-	const sourceSelectable =
-		!! upstreamAbility?.source_selectable || upstreamLoops;
+	const isReadonlyScalarSource =
+		! isInitialSource &&
+		! upstreamLoops &&
+		( ! upstreamAbility || Boolean( upstreamAbility.source_display ) );
 
 	const scopedSaved = useMemo(
 		() =>
@@ -220,53 +225,24 @@ export function DataFilterPanel( {
 		);
 	}, [ draftMappings, savedMappings ] );
 
-	const sourceOptions = useMemo( () => {
-		if ( isInitialSource || ! upstreamAbility || ! sourceSelectable ) {
-			return [];
-		}
-		if ( upstreamLoops ) {
-			const itemPaths = upstreamAbility.output_paths || [];
-			const options = [
-				{
-					value: '*',
-					label: __( 'All items (whole array)', 'baton' ),
-				},
-				{
-					value: '0',
-					label: upstreamAbility.source_selectable
-						? __( 'First item (whole)', 'baton' )
-						: __( 'First item', 'baton' ),
-				},
-			];
-			itemPaths.forEach( ( p ) => {
-				options.push( {
-					value: `0.${ p.value }`,
-					label: `${ __( 'First item', 'baton' ) } · ${ p.label }`,
-				} );
-			} );
-			itemPaths.forEach( ( p ) => {
-				options.push( {
-					value: `*.${ p.value }`,
-					label: `${ __( 'Each item', 'baton' ) } · ${ p.label }`,
-				} );
-			} );
-			return options;
-		}
-		return ( upstreamAbility.output_paths || [] ).map( ( p ) => ( {
-			value: p.value,
-			label: indentNestedLabel( p.label ),
-		} ) );
-	}, [ isInitialSource, upstreamAbility, upstreamLoops, sourceSelectable ] );
+	const sourceTree = useMemo(
+		() =>
+			buildDataFilterSourceTree( {
+				isInitialSource,
+				upstreamAbility,
+				upstreamLoops,
+				initialInput,
+			} ),
+		[ isInitialSource, upstreamAbility, upstreamLoops, initialInput ]
+	);
 
-	const targetOptions = useMemo( () => {
-		if ( ! downstreamAbility?.target_selectable ) {
-			return [];
-		}
-		return ( downstreamAbility.input_targets || [] ).map( ( t ) => ( {
-			value: t.value,
-			label: indentNestedLabel( t.label ),
-		} ) );
-	}, [ downstreamAbility ] );
+	const targetTree = useMemo(
+		() =>
+			downstreamAbility?.target_selectable
+				? buildAbilityTargetTree( downstreamAbility )
+				: { items: [], tree: [], leafCount: 0, totalItems: 0 },
+		[ downstreamAbility ]
+	);
 
 	const updateMapping = ( rowIndex, field, value ) => {
 		setDraftMappings( ( prev ) =>
@@ -420,49 +396,39 @@ export function DataFilterPanel( {
 				</div>
 			</div>
 			{ mappings.map( ( mapping, rowIndex ) => {
-				let sourceControl;
-				if ( ! isInitialSource && ! sourceSelectable ) {
-					sourceControl = (
-						<div className="baton-mapping-readonly">
-							<div className="baton-mapping-readonly__value">
-								{ upstreamAbility?.source_display?.label ||
-									__( 'Upstream step output', 'baton' ) }
-							</div>
+				const sourceControl = isReadonlyScalarSource ? (
+					<div className="baton-mapping-readonly">
+						<div className="baton-mapping-readonly__value">
+							{ upstreamAbility?.source_display?.label ||
+								__( 'Upstream step output', 'baton' ) }
 						</div>
-					);
-				} else if ( sourceOptions.length > 0 ) {
-					sourceControl = (
-						<SelectControl
-							label={ __( 'Source path', 'baton' ) }
-							hideLabelFromVision
-							__nextHasNoMarginBottom
-							value={ mapping.path || '' }
-							options={ [
-								{
-									value: '',
-									label: __( 'Select path…', 'baton' ),
-								},
-								...sourceOptions,
-							] }
-							onChange={ ( path ) =>
-								updateMapping( rowIndex, 'path', path )
-							}
-						/>
-					);
-				} else {
-					sourceControl = (
-						<TextControl
-							label={ __( 'Source path', 'baton' ) }
-							hideLabelFromVision
-							__nextHasNoMarginBottom
-							value={ mapping.path || '' }
-							placeholder="e.g. id or 0.email"
-							onChange={ ( path ) =>
-								updateMapping( rowIndex, 'path', path )
-							}
-						/>
-					);
-				}
+					</div>
+				) : (
+					<FieldPathPicker
+						mode="select"
+						label={ __( 'Source path', 'baton' ) }
+						hideLabelFromVision
+						value={ mapping.path || '' }
+						tree={ sourceTree.tree }
+						totalItems={ sourceTree.totalItems }
+						leafCount={ sourceTree.leafCount }
+						sourceLabel={ sourceHeading }
+						placeholder={ __( 'Select path…', 'baton' ) }
+						customPlaceholder="e.g. id or 0.email"
+						emptyMessage={
+							isInitialSource
+								? __(
+										'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
+										'baton'
+								  )
+								: undefined
+						}
+						popoverPlacement="bottom-start"
+						onChange={ ( path ) =>
+							updateMapping( rowIndex, 'path', path )
+						}
+					/>
+				);
 
 				return (
 					<div key={ rowIndex } className="baton-mapping-row">
@@ -478,21 +444,21 @@ export function DataFilterPanel( {
 									</div>
 								</div>
 							) : (
-								<SelectControl
+								<FieldPathPicker
+									mode="select"
 									label={ __( 'Target field', 'baton' ) }
 									hideLabelFromVision
-									__nextHasNoMarginBottom
 									value={ mapping.target || '' }
-									options={ [
-										{
-											value: '',
-											label: __(
-												'Select field…',
-												'baton'
-											),
-										},
-										...targetOptions,
-									] }
+									tree={ targetTree.tree }
+									totalItems={ targetTree.totalItems }
+									leafCount={ targetTree.leafCount }
+									sourceLabel={ targetHeading }
+									placeholder={ __(
+										'Select field…',
+										'baton'
+									) }
+									customPlaceholder="e.g. where.type"
+									popoverPlacement="bottom-end"
 									onChange={ ( target ) =>
 										updateMapping(
 											rowIndex,
@@ -583,15 +549,10 @@ export function DataFilterPanel( {
 }
 
 export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
-	const fieldOptions = useMemo( () => {
-		if ( ! ability?.input_targets ) {
-			return [];
-		}
-		return ability.input_targets.map( ( t ) => ( {
-			value: t.value,
-			label: indentNestedLabel( t.label ),
-		} ) );
-	}, [ ability ] );
+	const fieldTree = useMemo(
+		() => buildAbilityTargetTree( ability ),
+		[ ability ]
+	);
 
 	const hasLoop = !! step.loop;
 	const loopField = step.loop?.field || '';
@@ -634,32 +595,20 @@ export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
 							'baton'
 						) }
 					</p>
-					{ fieldOptions.length > 0 ? (
-						<div className="baton-ability-field">
-							<span className="baton-ability-field__label">
-								{ __( 'Iterate over', 'baton' ) }
-							</span>
-							<select
-								className="baton-ability-select"
-								value={ loopField }
-								aria-label={ __( 'Loop field', 'baton' ) }
-								onChange={ ( e ) =>
-									onFieldChange( e.target.value )
-								}
-							>
-								<option value="">
-									{ __( 'Select field…', 'baton' ) }
-								</option>
-								{ fieldOptions.map( ( opt ) => (
-									<option
-										key={ opt.value }
-										value={ opt.value }
-									>
-										{ opt.label }
-									</option>
-								) ) }
-							</select>
-						</div>
+					{ fieldTree.totalItems > 0 ? (
+						<FieldPathPicker
+							mode="select"
+							label={ __( 'Iterate over', 'baton' ) }
+							value={ loopField }
+							tree={ fieldTree.tree }
+							totalItems={ fieldTree.totalItems }
+							leafCount={ fieldTree.leafCount }
+							sourceLabel={ ability?.label || '' }
+							placeholder={ __( 'Select field…', 'baton' ) }
+							customPlaceholder="e.g. ids or where.ids"
+							popoverPlacement="bottom-end"
+							onChange={ onFieldChange }
+						/>
 					) : (
 						<p className="description baton-loop-panel__empty">
 							{ __(

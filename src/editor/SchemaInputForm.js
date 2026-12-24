@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import {
 	Button,
-	Dropdown,
+	ComboboxControl,
 	FormTokenField,
 	Notice,
 	SelectControl,
@@ -20,12 +20,11 @@ import {
 	Tooltip,
 } from '@wordpress/components';
 import { __, _n, sprintf } from '@wordpress/i18n';
-import { ChevronRightIcon } from './icons';
+import FieldPathPicker from './FieldPathPicker';
 import { formatStepInput, parseStepInput, stringifyJson } from './utils';
 import {
 	canUseFormMode,
 	classifyField,
-	filterTokenTree,
 	formatFieldLabel,
 	getFieldDefault,
 	getIncomingWires,
@@ -275,562 +274,6 @@ function NumberArrayField( { value, fieldSpec, onChange } ) {
 }
 
 /**
- * Short display hint for a tree node's JSON Schema type.
- *
- * @param {string} type Schema type name.
- * @return {string}
- */
-function formatTreeTypeHint( type ) {
-	switch ( type ) {
-		case 'integer':
-			return 'int';
-		case 'number':
-			return 'num';
-		case 'boolean':
-			return 'bool';
-		case 'string':
-			return 'str';
-		case 'array':
-			return '[ ]';
-		case 'object':
-			return '{ }';
-		default:
-			return type || '';
-	}
-}
-
-/**
- * Recursive IDE-style collapsible branch inside a token picker step section.
- *
- * Folders (objects / arrays) toggle open/closed on click and expose an inline
- * `{}` button to insert the whole container token; leaf fields insert directly
- * on click and preview their full `{{...}}` token on hover/focus.
- *
- * @param {Object}   props
- * @param {Array}    props.nodes
- * @param {number}   props.depth
- * @param {Object}   props.expandedNodes
- * @param {boolean}  props.forceExpand
- * @param {Function} props.onToggleNode
- * @param {Function} props.onSelectToken
- * @param {Function} props.onPreviewToken
- */
-function TokenTreeBranch( {
-	nodes,
-	depth,
-	expandedNodes,
-	forceExpand,
-	onToggleNode,
-	onSelectToken,
-	onPreviewToken,
-} ) {
-	if ( ! nodes.length ) {
-		return null;
-	}
-
-	return (
-		<ul
-			className={ `baton-token-tree${
-				depth > 0 ? ' baton-token-tree--nested' : ''
-			}` }
-		>
-			{ nodes.map( ( node ) => {
-				const hasChildren = node.children.length > 0;
-				const isOpen =
-					forceExpand || Boolean( expandedNodes[ node.id ] );
-				const typeHint = formatTreeTypeHint( node.type );
-
-				if ( hasChildren ) {
-					return (
-						<li
-							key={ node.id }
-							className="baton-token-tree__branch"
-						>
-							<div className="baton-token-tree__folder-row">
-								<button
-									type="button"
-									className="baton-token-tree__folder-toggle"
-									aria-expanded={ isOpen }
-									onClick={ () => onToggleNode( node.id ) }
-									onMouseEnter={ () =>
-										onPreviewToken( node.token )
-									}
-									onFocus={ () =>
-										onPreviewToken( node.token )
-									}
-								>
-									<span
-										className={ `baton-token-tree__chevron${
-											isOpen ? ' is-open' : ''
-										}` }
-										aria-hidden="true"
-									>
-										{ ChevronRightIcon }
-									</span>
-									<span className="baton-token-tree__name baton-token-tree__name--folder">
-										{ node.label }
-									</span>
-									{ typeHint && (
-										<span className="baton-token-tree__type">
-											{ typeHint }
-										</span>
-									) }
-									{ node.leafCount > 0 && (
-										<span className="baton-token-tree__count">
-											{ node.leafCount }
-										</span>
-									) }
-								</button>
-								<button
-									type="button"
-									className="baton-token-tree__insert-container"
-									onClick={ () =>
-										onSelectToken( node.token )
-									}
-									onMouseEnter={ () =>
-										onPreviewToken( node.token )
-									}
-									onFocus={ () =>
-										onPreviewToken( node.token )
-									}
-									aria-label={ sprintf(
-										/* translators: %s: template token */
-										__( 'Insert %s', 'baton' ),
-										node.token
-									) }
-									title={ sprintf(
-										/* translators: %s: template token */
-										__( 'Insert %s', 'baton' ),
-										node.token
-									) }
-								>
-									{ '{}' }
-								</button>
-							</div>
-							{ isOpen && (
-								<TokenTreeBranch
-									nodes={ node.children }
-									depth={ depth + 1 }
-									expandedNodes={ expandedNodes }
-									forceExpand={ forceExpand }
-									onToggleNode={ onToggleNode }
-									onSelectToken={ onSelectToken }
-									onPreviewToken={ onPreviewToken }
-								/>
-							) }
-						</li>
-					);
-				}
-
-				return (
-					<li key={ node.id } className="baton-token-tree__leaf-item">
-						<button
-							type="button"
-							className="baton-token-tree__leaf"
-							onClick={ () => onSelectToken( node.token ) }
-							onMouseEnter={ () => onPreviewToken( node.token ) }
-							onFocus={ () => onPreviewToken( node.token ) }
-						>
-							<span className="baton-token-tree__name">
-								{ node.label }
-							</span>
-							{ typeHint && (
-								<span className="baton-token-tree__type">
-									{ typeHint }
-								</span>
-							) }
-						</button>
-					</li>
-				);
-			} ) }
-		</ul>
-	);
-}
-
-/**
- * Compact `+ Insert field` (`{}`) token picker popover for freeform string
- * controls. Organizes each upstream step and workflow input into collapsible
- * IDE-style sections with nested expandable objects/arrays, live token preview,
- * search filtering, and custom-path insertion.
- *
- * @param {Object}   props
- * @param {string}   props.fieldId
- * @param {Object}   props.tokenCatalog
- * @param {Function} props.onInsertToken
- */
-function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
-	const [ search, setSearch ] = useState( '' );
-	const [ customPrefix, setCustomPrefix ] = useState(
-		() => tokenCatalog?.sources?.[ 0 ]?.prefix || 'initial'
-	);
-	const [ customPath, setCustomPath ] = useState( '' );
-	const [ customOpen, setCustomOpen ] = useState( false );
-	const [ openSections, setOpenSections ] = useState( {} );
-	const [ expandedNodes, setExpandedNodes ] = useState( {} );
-	const [ previewToken, setPreviewToken ] = useState( '' );
-	const selectionRef = useRef( { start: null, end: null } );
-
-	const groups = useMemo(
-		() => tokenCatalog?.groups || [],
-		[ tokenCatalog?.groups ]
-	);
-	const sources = useMemo(
-		() => tokenCatalog?.sources || [],
-		[ tokenCatalog?.sources ]
-	);
-
-	useEffect( () => {
-		if (
-			sources.length > 0 &&
-			! sources.some( ( s ) => s.prefix === customPrefix )
-		) {
-			setCustomPrefix( sources[ 0 ].prefix );
-		}
-	}, [ sources, customPrefix ] );
-
-	const totalItems = useMemo(
-		() => groups.reduce( ( sum, g ) => sum + g.items.length, 0 ),
-		[ groups ]
-	);
-
-	const needle = search.trim().toLowerCase();
-
-	const filteredGroups = useMemo( () => {
-		if ( ! needle ) {
-			return groups;
-		}
-		return groups
-			.map( ( group ) => {
-				const sectionMatches =
-					group.label.toLowerCase().includes( needle ) ||
-					( group.sublabel || '' ).toLowerCase().includes( needle );
-				const tree = sectionMatches
-					? group.tree
-					: filterTokenTree( group.tree || [], needle );
-				return {
-					...group,
-					tree,
-				};
-			} )
-			.filter( ( group ) => ( group.tree || [] ).length > 0 );
-	}, [ groups, needle ] );
-
-	const isSectionOpen = ( group ) => {
-		if ( needle ) {
-			return true;
-		}
-		if ( Object.prototype.hasOwnProperty.call( openSections, group.id ) ) {
-			return Boolean( openSections[ group.id ] );
-		}
-		return Boolean( group.defaultOpen );
-	};
-
-	const toggleSection = ( group ) => {
-		const currentlyOpen = isSectionOpen( group );
-		setOpenSections( ( prev ) => ( {
-			...prev,
-			[ group.id ]: ! currentlyOpen,
-		} ) );
-	};
-
-	const toggleTreeNode = ( nodeId ) => {
-		setExpandedNodes( ( prev ) => ( {
-			...prev,
-			[ nodeId ]: ! prev[ nodeId ],
-		} ) );
-	};
-
-	const captureSelection = () => {
-		const el = fieldId ? document.getElementById( fieldId ) : null;
-		if (
-			el &&
-			( el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ) &&
-			typeof el.selectionStart === 'number'
-		) {
-			selectionRef.current = {
-				start: el.selectionStart,
-				end: el.selectionEnd,
-			};
-		} else {
-			selectionRef.current = { start: null, end: null };
-		}
-	};
-
-	const isCustomExpanded = customOpen || groups.length === 0;
-
-	const commitToken = ( token, onClose ) => {
-		const { start, end } = selectionRef.current;
-		const nextCursor = onInsertToken( token, start, end );
-		setSearch( '' );
-		setCustomPath( '' );
-		setCustomOpen( false );
-		setPreviewToken( '' );
-		onClose();
-		if ( fieldId && typeof nextCursor === 'number' ) {
-			window.requestAnimationFrame( () => {
-				const el = document.getElementById( fieldId );
-				if (
-					el &&
-					( el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' )
-				) {
-					el.focus();
-					try {
-						el.setSelectionRange( nextCursor, nextCursor );
-					} catch {
-						// Input types like email/url may disallow setSelectionRange in some browsers.
-					}
-				}
-			} );
-		}
-	};
-
-	const cleanCustomPath = customPath
-		.trim()
-		.replace( /^\.+|\.+$/g, '' )
-		.replace( /[^a-zA-Z0-9_.*-]/g, '' );
-	const customPreviewToken =
-		cleanCustomPath && customPrefix
-			? `{{${ customPrefix }.${ cleanCustomPath }}}`
-			: '';
-	const activePreviewToken = previewToken || customPreviewToken;
-
-	const handleCustomInsert = ( onClose ) => {
-		if ( ! cleanCustomPath || ! customPrefix ) {
-			return;
-		}
-		commitToken( `{{${ customPrefix }.${ cleanCustomPath }}}`, onClose );
-	};
-
-	return (
-		<Dropdown
-			className="baton-token-picker"
-			popoverProps={ {
-				placement: 'bottom-end',
-				offset: 6,
-				className: 'baton-token-picker__popover-wrap',
-			} }
-			renderToggle={ ( { isOpen, onToggle } ) => (
-				<button
-					type="button"
-					className={ `baton-token-picker__trigger${
-						isOpen ? ' is-open' : ''
-					}` }
-					aria-expanded={ isOpen }
-					aria-haspopup="dialog"
-					title={ __(
-						'Insert a dynamic field token from upstream output or workflow input',
-						'baton'
-					) }
-					onMouseDown={ captureSelection }
-					onClick={ onToggle }
-				>
-					<span
-						className="baton-token-picker__glyph"
-						aria-hidden="true"
-					>
-						{ '{}' }
-					</span>
-					<span>{ __( 'Insert field', 'baton' ) }</span>
-				</button>
-			) }
-			renderContent={ ( { onClose } ) => (
-				<div
-					className="baton-token-picker__popover"
-					onMouseLeave={ () => setPreviewToken( '' ) }
-				>
-					{ totalItems > 4 && (
-						<div className="baton-token-picker__search-wrap">
-							<input
-								type="search"
-								className="baton-token-picker__search"
-								value={ search }
-								onChange={ ( e ) =>
-									setSearch( e.target.value )
-								}
-								placeholder={ __( 'Filter fields…', 'baton' ) }
-								aria-label={ __(
-									'Filter template fields',
-									'baton'
-								) }
-							/>
-						</div>
-					) }
-
-					<div className="baton-token-picker__list">
-						{ filteredGroups.length > 0 ? (
-							filteredGroups.map( ( group ) => {
-								const open = isSectionOpen( group );
-								return (
-									<div
-										key={ group.id }
-										className="baton-token-picker__section"
-									>
-										<button
-											type="button"
-											className="baton-token-picker__section-toggle"
-											aria-expanded={ open }
-											onClick={ () =>
-												toggleSection( group )
-											}
-										>
-											<span
-												className={ `baton-token-tree__chevron${
-													open ? ' is-open' : ''
-												}` }
-												aria-hidden="true"
-											>
-												{ ChevronRightIcon }
-											</span>
-											<span className="baton-token-picker__section-title">
-												{ group.label }
-											</span>
-											<span className="baton-token-tree__count">
-												{ group.leafCount }
-											</span>
-										</button>
-										{ open && (
-											<div className="baton-token-picker__section-body">
-												<TokenTreeBranch
-													nodes={ group.tree || [] }
-													depth={ 0 }
-													expandedNodes={
-														expandedNodes
-													}
-													forceExpand={ Boolean(
-														needle
-													) }
-													onToggleNode={
-														toggleTreeNode
-													}
-													onSelectToken={ ( token ) =>
-														commitToken(
-															token,
-															onClose
-														)
-													}
-													onPreviewToken={
-														setPreviewToken
-													}
-												/>
-											</div>
-										) }
-									</div>
-								);
-							} )
-						) : (
-							<p className="baton-token-picker__empty">
-								{ needle
-									? __( 'No matching fields found.', 'baton' )
-									: __(
-											'No schema paths detected yet — enter a custom path below.',
-											'baton'
-									  ) }
-							</p>
-						) }
-					</div>
-
-					<div
-						className="baton-token-picker__preview"
-						aria-live="polite"
-					>
-						{ activePreviewToken ? (
-							<code title={ activePreviewToken }>
-								{ activePreviewToken }
-							</code>
-						) : (
-							<span className="baton-token-picker__preview-hint">
-								{ __(
-									'Click a field to insert · expand objects to browse',
-									'baton'
-								) }
-							</span>
-						) }
-					</div>
-
-					{ sources.length > 0 && (
-						<div className="baton-token-picker__custom">
-							<button
-								type="button"
-								className="baton-token-picker__custom-toggle"
-								aria-expanded={ isCustomExpanded }
-								onClick={ () => setCustomOpen( ( v ) => ! v ) }
-							>
-								<span
-									className={ `baton-token-tree__chevron${
-										isCustomExpanded ? ' is-open' : ''
-									}` }
-									aria-hidden="true"
-								>
-									{ ChevronRightIcon }
-								</span>
-								<span>{ __( 'Custom path', 'baton' ) }</span>
-							</button>
-							{ isCustomExpanded && (
-								<div className="baton-token-picker__custom-body">
-									<select
-										className="baton-token-picker__custom-select"
-										value={ customPrefix }
-										aria-label={ __(
-											'Token source',
-											'baton'
-										) }
-										onChange={ ( e ) =>
-											setCustomPrefix( e.target.value )
-										}
-									>
-										{ sources.map( ( src ) => (
-											<option
-												key={ src.prefix }
-												value={ src.prefix }
-											>
-												{ src.label }
-											</option>
-										) ) }
-									</select>
-									<div className="baton-token-picker__custom-row">
-										<input
-											type="text"
-											className="baton-token-picker__custom-input"
-											value={ customPath }
-											placeholder="order.id"
-											aria-label={ __(
-												'Custom dot path',
-												'baton'
-											) }
-											onChange={ ( e ) =>
-												setCustomPath( e.target.value )
-											}
-											onKeyDown={ ( e ) => {
-												if ( e.key === 'Enter' ) {
-													e.preventDefault();
-													handleCustomInsert(
-														onClose
-													);
-												}
-											} }
-										/>
-										<Button
-											variant="secondary"
-											size="small"
-											disabled={ ! cleanCustomPath }
-											onClick={ () =>
-												handleCustomInsert( onClose )
-											}
-										>
-											{ __( 'Insert', 'baton' ) }
-										</Button>
-									</div>
-								</div>
-							) }
-						</div>
-					) }
-				</div>
-			) }
-		/>
-	);
-}
-
-/**
  * Single leaf field header with label, key hint, required/wired/missing badges,
  * optional template token picker, and optional Remove button.
  *
@@ -945,7 +388,8 @@ function FieldHeader( {
 					) }
 					{ showTokenPicker &&
 						typeof onInsertToken === 'function' && (
-							<TemplateTokenPicker
+							<FieldPathPicker
+								mode="insert"
 								fieldId={ fieldId }
 								tokenCatalog={ tokenCatalog }
 								onInsertToken={ onInsertToken }
@@ -1453,13 +897,24 @@ function LeafField( {
  */
 function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 	const [ open, setOpen ] = useState( defaultOpen );
-	const [ selectedKey, setSelectedKey ] = useState( '' );
+	const [ resetKey, setResetKey ] = useState( 0 );
+
+	const comboboxOptions = useMemo(
+		() =>
+			optionalProps.map( ( prop ) => ( {
+				value: prop.key,
+				label: `${ formatFieldLabel( prop.key, prop.schema ) } (${
+					prop.key
+				} · ${ shortTypeHint( prop.schema ) })`,
+			} ) ),
+		[ optionalProps ]
+	);
 
 	if ( ! optionalProps.length ) {
 		return null;
 	}
 
-	const useDropdown = optionalProps.length > 6;
+	const useCombobox = optionalProps.length > 6;
 
 	return (
 		<div className="baton-schema-optional">
@@ -1485,17 +940,22 @@ function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 			</button>
 			{ open && (
 				<div className="baton-schema-optional__body">
-					{ useDropdown ? (
+					{ useCombobox ? (
 						<div className="baton-schema-optional__picker">
-							<select
-								className="baton-schema-optional__select"
-								value={ selectedKey }
-								aria-label={ __(
-									'Add optional field',
+							<ComboboxControl
+								key={ resetKey }
+								label={ __( 'Add optional field', 'baton' ) }
+								hideLabelFromVision
+								__nextHasNoMarginBottom
+								value={ null }
+								allowReset={ false }
+								expandOnFocus
+								placeholder={ __(
+									'Search optional fields…',
 									'baton'
 								) }
-								onChange={ ( event ) => {
-									const key = event.target.value;
+								options={ comboboxOptions }
+								onChange={ ( key ) => {
 									if ( ! key ) {
 										return;
 									}
@@ -1504,24 +964,10 @@ function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 									);
 									if ( found ) {
 										onAddField( found );
+										setResetKey( ( n ) => n + 1 );
 									}
-									setSelectedKey( '' );
 								} }
-							>
-								<option value="">
-									{ __( '+ Add optional field…', 'baton' ) }
-								</option>
-								{ optionalProps.map( ( prop ) => (
-									<option key={ prop.key } value={ prop.key }>
-										{ `${ formatFieldLabel(
-											prop.key,
-											prop.schema
-										) } (${ prop.key } · ${ shortTypeHint(
-											prop.schema
-										) })` }
-									</option>
-								) ) }
-							</select>
+							/>
 						</div>
 					) : (
 						<div className="baton-schema-optional__chips">
