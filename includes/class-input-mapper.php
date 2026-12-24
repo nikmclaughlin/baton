@@ -24,6 +24,21 @@ final class Baton_Input_Mapper {
 	private static $scalar_types = array( 'integer', 'number', 'string', 'boolean' );
 
 	/**
+	 * Maximum recursion depth when interpolating template tokens in nested inputs.
+	 */
+	private const MAX_INTERPOLATE_DEPTH = 10;
+
+	/**
+	 * Matches prefix-scoped Baton template tokens (`{{previous.<path>}}`,
+	 * `{{initial.<path>}}`, `{{steps.<step_id>.<path>}}`, or `{{steps.<step_id>}}`)
+	 * with an optional leading backslash escape (`\{{...}}`).
+	 *
+	 * Arbitrary non-Baton braces (e.g. `{{customer_name}}`) do not match and
+	 * are left untouched.
+	 */
+	public const TEMPLATE_TOKEN_PATTERN = '/(\\\\)?\{\{\s*(previous|initial|steps)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/';
+
+	/**
 	 * Whether the ability input schema is a single scalar value.
 	 *
 	 * @param array<string, mixed> $schema Input schema.
@@ -92,13 +107,200 @@ final class Baton_Input_Mapper {
 		array $initial_input = array(),
 		array $outputs_by_step = array()
 	): array {
+		$interpolated = self::interpolate_input( $static_input, $previous_output, $initial_input, $outputs_by_step );
+		$static_input = $interpolated['input'];
+
 		if ( self::is_scalar_input_schema( $input_schema ) ) {
-			return self::resolve_scalar_input( $static_input, $mappings, $previous_output, $initial_input, $outputs_by_step );
+			$result = self::resolve_scalar_input( $static_input, $mappings, $previous_output, $initial_input, $outputs_by_step );
+			if ( 'string' === self::get_scalar_type( $input_schema ) && is_string( $static_input ) && '' !== $static_input ) {
+				$result['input'] = $static_input;
+			}
+		} else {
+			$static_array = is_array( $static_input ) ? $static_input : array();
+			$result       = self::apply_mappings( $static_array, $mappings, $previous_output, $initial_input, $outputs_by_step );
 		}
 
-		$static_array = is_array( $static_input ) ? $static_input : array();
+		$result['warnings'] = array_merge( $interpolated['warnings'], $result['warnings'] );
 
-		return self::apply_mappings( $static_array, $mappings, $previous_output, $initial_input, $outputs_by_step );
+		return $result;
+	}
+
+	/**
+	 * Convert a resolved value into a predictable string representation for
+	 * template interpolation and string-schema coercion.
+	 *
+	 * @param mixed $value Resolved value.
+	 * @return string
+	 */
+	public static function stringify_value( $value ): string {
+		if ( is_string( $value ) ) {
+			return $value;
+		}
+
+		if ( is_bool( $value ) ) {
+			return $value ? 'true' : 'false';
+		}
+
+		if ( is_int( $value ) || is_float( $value ) ) {
+			return (string) $value;
+		}
+
+		if ( is_array( $value ) || is_object( $value ) ) {
+			$encoded = wp_json_encode( $value );
+			return false !== $encoded ? $encoded : '';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Resolve prefix-scoped Baton template tokens inside a single string value.
+	 *
+	 * Supported roots:
+	 * - `{{previous.<dot.path>}}` (last upstream parent output)
+	 * - `{{initial.<dot.path>}}` (workflow-level initial input)
+	 * - `{{steps.<step_id>.<dot.path>}}` / `{{steps.<step_id>}}` (any upstream step output)
+	 *
+	 * Escaped tokens (`\{{previous.foo}}`) unescape to literal `{{previous.foo}}`.
+	 * Non-Baton braces (e.g. `{{customer_name}}`) are left untouched.
+	 * Unresolved paths degrade cleanly to an empty string and append a warning.
+	 *
+	 * @param string               $template        Raw template string.
+	 * @param mixed                $previous_output Previous step output.
+	 * @param array<string, mixed> $initial_input   Workflow-level input.
+	 * @param array<string, mixed> $outputs_by_step Upstream step outputs keyed by step ID.
+	 * @return array{value: string, warnings: array<int, string>}
+	 */
+	public static function interpolate_string(
+		string $template,
+		$previous_output,
+		array $initial_input = array(),
+		array $outputs_by_step = array()
+	): array {
+		if ( false === strpos( $template, '{{' ) ) {
+			return array(
+				'value'    => $template,
+				'warnings' => array(),
+			);
+		}
+
+		$warnings = array();
+
+		$resolved = preg_replace_callback(
+			self::TEMPLATE_TOKEN_PATTERN,
+			static function ( array $matches ) use ( $previous_output, $initial_input, $outputs_by_step, &$warnings ): string {
+				if ( '' !== $matches[1] ) {
+					return substr( $matches[0], 1 );
+				}
+
+				$full_token = $matches[0];
+				$root       = $matches[2];
+				$raw_path   = $matches[3];
+
+				if ( 'steps' === $root ) {
+					if ( false !== strpos( $raw_path, '.' ) ) {
+						list( $source_key, $dot_path ) = explode( '.', $raw_path, 2 );
+					} else {
+						$source_key = $raw_path;
+						$dot_path   = '';
+					}
+				} else {
+					$source_key = $root;
+					$dot_path   = $raw_path;
+				}
+
+				$source_data = self::resolve_source_data( $source_key, $previous_output, $initial_input, $outputs_by_step );
+
+				if ( null === $source_data ) {
+					$warnings[] = sprintf(
+						/* translators: 1: template token, 2: source label */
+						__( 'Template token "%1$s" could not be resolved: no %2$s data available.', 'baton' ),
+						$full_token,
+						self::source_label( $source_key )
+					);
+					return '';
+				}
+
+				$value = self::get_value_at_path( $source_data, $dot_path );
+
+				if ( null === $value ) {
+					$warnings[] = sprintf(
+						/* translators: 1: template token, 2: dot path, 3: source label */
+						__( 'Template token "%1$s" could not be resolved: path "%2$s" not found in %3$s.', 'baton' ),
+						$full_token,
+						'' !== $dot_path ? $dot_path : $raw_path,
+						self::source_label( $source_key )
+					);
+					return '';
+				}
+
+				return self::stringify_value( $value );
+			},
+			$template
+		);
+
+		return array(
+			'value'    => is_string( $resolved ) ? $resolved : $template,
+			'warnings' => $warnings,
+		);
+	}
+
+	/**
+	 * Recursively interpolate Baton template tokens across string values in a
+	 * step's static input (scalar string, top-level fields, nested objects, and
+	 * string array elements). Non-string primitives are returned untouched.
+	 *
+	 * @param mixed                $input           Static step input value.
+	 * @param mixed                $previous_output Previous step output.
+	 * @param array<string, mixed> $initial_input   Workflow-level input.
+	 * @param array<string, mixed> $outputs_by_step Upstream step outputs keyed by step ID.
+	 * @param int                  $depth           Current recursion depth.
+	 * @return array{input: mixed, warnings: array<int, string>}
+	 */
+	public static function interpolate_input(
+		$input,
+		$previous_output,
+		array $initial_input = array(),
+		array $outputs_by_step = array(),
+		int $depth = 0
+	): array {
+		if ( $depth >= self::MAX_INTERPOLATE_DEPTH ) {
+			return array(
+				'input'    => $input,
+				'warnings' => array(),
+			);
+		}
+
+		if ( is_string( $input ) ) {
+			$interpolated = self::interpolate_string( $input, $previous_output, $initial_input, $outputs_by_step );
+			return array(
+				'input'    => $interpolated['value'],
+				'warnings' => $interpolated['warnings'],
+			);
+		}
+
+		if ( is_array( $input ) ) {
+			$warnings = array();
+			$result   = array();
+
+			foreach ( $input as $key => $item ) {
+				$interpolated   = self::interpolate_input( $item, $previous_output, $initial_input, $outputs_by_step, $depth + 1 );
+				$result[ $key ] = $interpolated['input'];
+				if ( ! empty( $interpolated['warnings'] ) ) {
+					$warnings = array_merge( $warnings, $interpolated['warnings'] );
+				}
+			}
+
+			return array(
+				'input'    => $result,
+				'warnings' => $warnings,
+			);
+		}
+
+		return array(
+			'input'    => $input,
+			'warnings' => array(),
+		);
 	}
 
 	/**

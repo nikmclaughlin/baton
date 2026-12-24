@@ -1466,6 +1466,7 @@ export default function EditorShell( {
 					abilities={ abilities }
 					steps={ steps }
 					edges={ edges }
+					initialInput={ initialInput }
 					onClose={ () => setExpandIoPanel( null ) }
 					onInputChange={ ( stepIndex, input ) =>
 						handleUpdateStep( stepIndex, { input } )

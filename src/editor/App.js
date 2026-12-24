@@ -845,6 +845,7 @@ export default function WorkflowEditor( {
 				abilities={ abilities }
 				steps={ steps }
 				edges={ edges }
+				initialInput={ initialInput }
 				onClose={ () => setIoPanel( null ) }
 				onInputChange={ ( stepIndex, input ) =>
 					updateStep( stepIndex, { input } )

@@ -20,6 +20,322 @@ const MULTILINE_KEY_HINT =
 	/(^|_|-)(content|body|message|description|summary|prompt|template|html|markdown|notes|text|bio)$/i;
 
 /**
+ * Matches prefix-scoped Baton template tokens (`{{previous.<path>}}`,
+ * `{{initial.<path>}}`, `{{steps.<step_id>.<path>}}`, or `{{steps.<step_id>}}`)
+ * with an optional leading backslash escape (`\{{...}}`).
+ * Mirrors PHP `Baton_Input_Mapper::TEMPLATE_TOKEN_PATTERN`.
+ */
+export const TEMPLATE_TOKEN_PATTERN =
+	/(\\)?\{\{\s*(previous|initial|steps)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/g;
+
+/**
+ * Check whether a string contains at least one unescaped valid Baton template
+ * token (`{{previous.*}}`, `{{initial.*}}`, or `{{steps.*}}`).
+ *
+ * @param {*} value Candidate value.
+ * @return {boolean}
+ */
+export function hasTemplateTokens( value ) {
+	if ( typeof value !== 'string' || ! value.includes( '{{' ) ) {
+		return false;
+	}
+	TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+	let match = TEMPLATE_TOKEN_PATTERN.exec( value );
+	while ( match ) {
+		if ( ! match[ 1 ] ) {
+			TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+			return true;
+		}
+		match = TEMPLATE_TOKEN_PATTERN.exec( value );
+	}
+	TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+	return false;
+}
+
+/**
+ * Whether a JSON Schema property & classified field spec represent a freeform
+ * string control eligible for Baton string templating (excludes `enum`,
+ * `const`, and runner-filled `x-baton: context` fields).
+ *
+ * @param {Object|null} propSchema Property JSON Schema.
+ * @param {Object|null} fieldSpec  Output of classifyField().
+ * @return {boolean}
+ */
+export function isTemplatableStringField( propSchema, fieldSpec ) {
+	if ( ! fieldSpec || fieldSpec.kind !== 'string' ) {
+		return false;
+	}
+	if ( isPlainObject( propSchema ) ) {
+		if ( isContextProperty( propSchema ) ) {
+			return false;
+		}
+		if ( isPrimitiveEnum( propSchema.enum ) ) {
+			return false;
+		}
+		if ( propSchema.const !== undefined ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Recursively extract dot paths from a live JSON object (such as workflow
+ * `initial_input`) for populating the template token picker.
+ *
+ * @param {*}      value  Plain JSON object.
+ * @param {string} prefix Current dot-path prefix.
+ * @param {number} depth  Current recursion depth.
+ * @return {Array<{ path: string, type: string }>}
+ */
+export function extractObjectPaths( value, prefix = '', depth = 0 ) {
+	if ( depth >= MAX_SCHEMA_DEPTH || ! isPlainObject( value ) ) {
+		return [];
+	}
+
+	const paths = [];
+	Object.keys( value ).forEach( ( key ) => {
+		if ( ! key ) {
+			return;
+		}
+		const fullPath = prefix ? `${ prefix }.${ key }` : key;
+		const item = value[ key ];
+
+		if ( Array.isArray( item ) ) {
+			paths.push( { path: fullPath, type: 'array' } );
+			if (
+				item.length > 0 &&
+				isPlainObject( item[ 0 ] ) &&
+				depth + 1 < MAX_SCHEMA_DEPTH
+			) {
+				const nested = extractObjectPaths( item[ 0 ], '', depth + 1 );
+				nested.forEach( ( child ) => {
+					paths.push( {
+						path: `${ fullPath }.0.${ child.path }`,
+						type: child.type,
+					} );
+				} );
+				nested.forEach( ( child ) => {
+					paths.push( {
+						path: `${ fullPath }.*.${ child.path }`,
+						type: child.type,
+					} );
+				} );
+			}
+			return;
+		}
+
+		if ( isPlainObject( item ) ) {
+			paths.push( { path: fullPath, type: 'object' } );
+			paths.push( ...extractObjectPaths( item, fullPath, depth + 1 ) );
+			return;
+		}
+
+		paths.push( {
+			path: fullPath,
+			type: item === null ? 'null' : typeof item,
+		} );
+	} );
+
+	return paths;
+}
+
+/**
+ * Build grouped template token suggestions and available custom-path sources
+ * for a step's freeform string inputs.
+ *
+ * - Single direct upstream parent: emits `{{previous.<path>}}` tokens.
+ * - Multiple direct upstream parents (DAG fan-in): emits per-parent
+ *   `{{steps.<step_id>.<path>}}` tokens so each branch is unambiguous.
+ * - Always includes workflow `initial_input` paths as `{{initial.<path>}}`.
+ *
+ * @param {Object}      params
+ * @param {number}      params.stepIndex      0-based step index.
+ * @param {Object[]}    [params.steps]        Workflow steps array.
+ * @param {Object[]}    [params.edges]        Workflow DAG edges array.
+ * @param {Object[]}    [params.abilities]    Abilities catalog.
+ * @param {Object|null} [params.initialInput] Workflow initial_input object.
+ * @return {{ groups: Array<{ id: string, label: string, sourcePrefix: string, items: Array<{ path: string, token: string, label: string, type?: string }> }>, sources: Array<{ prefix: string, label: string }> }}
+ */
+export function getTemplateTokenCatalog( {
+	stepIndex,
+	steps = [],
+	edges = null,
+	abilities = [],
+	initialInput = {},
+} ) {
+	const groups = [];
+	const sources = [];
+	const safeSteps = Array.isArray( steps ) ? steps : [];
+	const safeAbilities = Array.isArray( abilities ) ? abilities : [];
+
+	let parentIds = [];
+	let stepNodeIds = [];
+
+	if ( safeSteps.length > 0 && stepIndex >= 0 ) {
+		stepNodeIds = resolveStepNodeIds( safeSteps );
+		const targetId = stepNodeIds[ stepIndex ];
+
+		if ( Array.isArray( edges ) ) {
+			const graphInfo = topologicalSortSteps( stepNodeIds, edges );
+			parentIds = graphInfo.parentsByStep[ targetId ] || [];
+		} else if ( stepIndex > 0 ) {
+			parentIds = [ stepNodeIds[ stepIndex - 1 ] ];
+		}
+	}
+
+	const buildParentItems = ( parentStep, parentAbility, sourcePrefix ) => {
+		if ( ! parentAbility ) {
+			return [];
+		}
+		const outputPaths = Array.isArray( parentAbility.output_paths )
+			? parentAbility.output_paths
+			: [];
+		const parentLoops = Boolean( parentStep?.loop?.field );
+
+		if ( parentLoops ) {
+			const items = [
+				{
+					path: '*',
+					token: `{{${ sourcePrefix }.*}}`,
+					label: 'All items (*)',
+					type: 'array',
+				},
+				{
+					path: '0',
+					token: `{{${ sourcePrefix }.0}}`,
+					label: 'First item (0)',
+					type: 'object',
+				},
+			];
+			outputPaths.forEach( ( p ) => {
+				items.push( {
+					path: `0.${ p.value }`,
+					token: `{{${ sourcePrefix }.0.${ p.value }}}`,
+					label: `0.${ p.label }`,
+					type: p.type,
+				} );
+			} );
+			outputPaths.forEach( ( p ) => {
+				items.push( {
+					path: `*.${ p.value }`,
+					token: `{{${ sourcePrefix }.*.${ p.value }}}`,
+					label: `*.${ p.label }`,
+					type: p.type,
+				} );
+			} );
+			return items;
+		}
+
+		return outputPaths.map( ( p ) => ( {
+			path: p.value,
+			token: `{{${ sourcePrefix }.${ p.value }}}`,
+			label: p.label,
+			type: p.type,
+		} ) );
+	};
+
+	const isMultiParent = parentIds.length > 1;
+
+	parentIds.forEach( ( parentId ) => {
+		const parentIdx = stepNodeIds.indexOf( parentId );
+		if ( parentIdx < 0 ) {
+			return;
+		}
+		const parentStep = safeSteps[ parentIdx ];
+		const parentAbility = getAbility( safeAbilities, parentStep?.ability );
+		const sourcePrefix = isMultiParent ? `steps.${ parentId }` : 'previous';
+		const stepName = parentAbility?.label
+			? `Step ${ parentIdx + 1 } (${ parentAbility.label })`
+			: `Step ${ parentIdx + 1 }`;
+		const groupLabel = isMultiParent
+			? stepName
+			: `Previous · ${ stepName }`;
+
+		sources.push( {
+			prefix: sourcePrefix,
+			label: groupLabel,
+		} );
+
+		const items = buildParentItems(
+			parentStep,
+			parentAbility,
+			sourcePrefix
+		);
+		if ( items.length > 0 ) {
+			groups.push( {
+				id: `parent-${ parentId }`,
+				label: groupLabel,
+				sourcePrefix,
+				items,
+			} );
+		}
+	} );
+
+	sources.push( {
+		prefix: 'initial',
+		label: 'Workflow input',
+	} );
+
+	const initialPaths = extractObjectPaths( initialInput );
+	if ( initialPaths.length > 0 ) {
+		groups.push( {
+			id: 'initial',
+			label: 'Workflow input',
+			sourcePrefix: 'initial',
+			items: initialPaths.map( ( entry ) => ( {
+				path: entry.path,
+				token: `{{initial.${ entry.path }}}`,
+				label: entry.path,
+				type: entry.type,
+			} ) ),
+		} );
+	}
+
+	return { groups, sources };
+}
+
+/**
+ * Insert a template token into a string at the given cursor/selection range
+ * (falling back to appending at the end when selection indices are absent).
+ *
+ * @param {string}      currentValue   Current field string value.
+ * @param {string}      token          Token string to insert (e.g. `{{previous.id}}`).
+ * @param {number|null} selectionStart Optional selection start offset.
+ * @param {number|null} selectionEnd   Optional selection end offset.
+ * @return {{ value: string, cursor: number }}
+ */
+export function insertTemplateToken(
+	currentValue,
+	token,
+	selectionStart = null,
+	selectionEnd = null
+) {
+	const base = typeof currentValue === 'string' ? currentValue : '';
+	const hasSelection =
+		typeof selectionStart === 'number' &&
+		Number.isFinite( selectionStart ) &&
+		selectionStart >= 0 &&
+		selectionStart <= base.length;
+
+	const start = hasSelection ? selectionStart : base.length;
+	const end =
+		hasSelection &&
+		typeof selectionEnd === 'number' &&
+		Number.isFinite( selectionEnd ) &&
+		selectionEnd >= start &&
+		selectionEnd <= base.length
+			? selectionEnd
+			: start;
+
+	const nextValue = base.slice( 0, start ) + token + base.slice( end );
+	return {
+		value: nextValue,
+		cursor: start + token.length,
+	};
+}
+
+/**
  * Check whether a value is a plain JSON object (non-null, non-array).
  *
  * @param {*} value Candidate value.
@@ -270,6 +586,9 @@ export function classifyField(
 						? propSchema.format
 						: undefined,
 				multiline: isMultilineStringHint( propSchema, key, currentVal ),
+				templatable:
+					propSchema.const === undefined &&
+					! isContextProperty( propSchema ),
 			};
 
 		case 'object':
@@ -878,14 +1197,17 @@ function isRequiredLeafSatisfied( val, keyExists, propSchema ) {
 
 	if ( typeInfo.isMixed ) {
 		if ( typeof val === 'string' ) {
-			return val.trim() !== '';
+			return hasTemplateTokens( val ) || val.trim() !== '';
 		}
 		return true;
 	}
 
 	switch ( typeInfo.primaryType ) {
 		case 'string':
-			return typeof val === 'string' && val.trim() !== '';
+			return (
+				typeof val === 'string' &&
+				( hasTemplateTokens( val ) || val.trim() !== '' )
+			);
 		case 'integer':
 			return typeof val === 'number' && Number.isInteger( val );
 		case 'number':
@@ -937,6 +1259,7 @@ export function validateStepInputs(
 	const result = {
 		missing: [],
 		wired: {},
+		templated: {},
 		constraintIssues: {},
 		collisions: [],
 		isValid: true,
@@ -975,6 +1298,12 @@ export function validateStepInputs(
 		if ( wire ) {
 			result.wired[ '' ] = wire;
 		}
+		if (
+			typeof step.input === 'string' &&
+			hasTemplateTokens( step.input )
+		) {
+			result.templated[ '' ] = true;
+		}
 		return result;
 	}
 
@@ -1003,6 +1332,13 @@ export function validateStepInputs(
 
 			if ( wire ) {
 				result.wired[ path ] = wire;
+			}
+			if (
+				keyExists &&
+				typeof val === 'string' &&
+				hasTemplateTokens( val )
+			) {
+				result.templated[ path ] = true;
 			}
 
 			const nestedVisible = getVisibleProperties( prop.schema );

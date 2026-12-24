@@ -68,7 +68,7 @@ final class Baton_Input_Sanitizer {
 		}
 
 		if ( is_string( $value ) ) {
-			return sanitize_text_field( $value );
+			return sanitize_textarea_field( $value );
 		}
 
 		if ( null === $value ) {

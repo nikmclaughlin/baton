@@ -155,7 +155,9 @@ final class Baton_Workflow_CPT {
 	 * @param array<string, mixed> $definition Definition array.
 	 */
 	public static function save_definition( int $post_id, array $definition ): void {
-		update_post_meta( $post_id, self::META_DEFINITION, $definition );
+		// update_post_meta() expects slashed input and immediately runs wp_unslash(),
+		// so slash the array to preserve backslashes (e.g. `\{{previous.foo}}`).
+		update_post_meta( $post_id, self::META_DEFINITION, wp_slash( $definition ) );
 	}
 
 	/**
@@ -391,7 +393,10 @@ final class Baton_Workflow_CPT {
 
 		foreach ( $kept_raw_steps as $idx => $step ) {
 			$ability     = sanitize_text_field( (string) $step['ability'] );
-			$input       = Baton_Input_Sanitizer::sanitize_input_array( $step['input'] ?? array() );
+			$raw_input   = $step['input'] ?? array();
+			$input       = is_array( $raw_input )
+				? Baton_Input_Sanitizer::sanitize_input_array( $raw_input )
+				: Baton_Input_Sanitizer::sanitize_json_value( $raw_input );
 			$own_step_id = $resolved_ids['ids_by_index'][ $idx ] ?? '';
 			$other_ids   = array_values(
 				array_filter(

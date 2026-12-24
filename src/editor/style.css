@@ -1903,6 +1903,12 @@ body.admin-bar .baton-studio {
 	color: #b32d2e;
 }
 
+.baton-schema-badge--templated {
+	background: #f0f6fc;
+	border: 1px solid #c5d9ed;
+	color: #135e96;
+}
+
 .baton-schema-field__remove-btn {
 	display: inline-flex;
 	align-items: center;
@@ -2142,6 +2148,196 @@ body.admin-bar .baton-studio {
 }
 
 .baton-schema-optional__select:focus {
+	border-color: var(--wp-admin-theme-color, #2271b1);
+	box-shadow: 0 0 0 1px var(--wp-admin-theme-color, #2271b1);
+	outline: none;
+}
+
+/* Template token picker for freeform string controls */
+.baton-token-picker {
+	display: inline-flex;
+}
+
+.baton-token-picker__trigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 1px 6px;
+	border: 1px solid #c3c4c7;
+	border-radius: 3px;
+	background: #fff;
+	color: #1d2327;
+	font-size: 10.5px;
+	font-weight: 500;
+	line-height: 1.4;
+	cursor: pointer;
+	font-family: inherit;
+	white-space: nowrap;
+}
+
+.baton-token-picker__trigger:hover,
+.baton-token-picker__trigger.is-open {
+	border-color: var(--wp-admin-theme-color, #2271b1);
+	color: var(--wp-admin-theme-color, #2271b1);
+	background: #f0f6fc;
+}
+
+.baton-token-picker__trigger:focus-visible {
+	outline: 1.5px solid var(--wp-admin-theme-color, #2271b1);
+	outline-offset: 1px;
+}
+
+.baton-token-picker__glyph {
+	font-family: Menlo, Consolas, monaco, monospace;
+	font-size: 10px;
+	font-weight: 700;
+	color: var(--wp-admin-theme-color, #2271b1);
+}
+
+.baton-token-picker__popover {
+	width: 280px;
+	max-width: 90vw;
+	display: flex;
+	flex-direction: column;
+	font-size: 12px;
+	color: #1d2327;
+}
+
+.baton-token-picker__search-wrap {
+	padding: 8px 8px 6px;
+	border-bottom: 1px solid #e2e4e7;
+}
+
+.baton-token-picker__search {
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 28px;
+	padding: 3px 8px;
+	border: 1px solid #949494;
+	border-radius: 2px;
+	font-size: 12px;
+	font-family: inherit;
+}
+
+.baton-token-picker__search:focus {
+	border-color: var(--wp-admin-theme-color, #2271b1);
+	box-shadow: 0 0 0 1px var(--wp-admin-theme-color, #2271b1);
+	outline: none;
+}
+
+.baton-token-picker__list {
+	max-height: 220px;
+	overflow-y: auto;
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.baton-token-picker__group {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.baton-token-picker__group-label {
+	font-size: 10px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: #646970;
+	padding: 2px 6px 3px;
+}
+
+.baton-token-picker__item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	border: 0;
+	border-radius: 3px;
+	background: transparent;
+	padding: 5px 6px;
+	text-align: left;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11.5px;
+	color: #1d2327;
+}
+
+.baton-token-picker__item:hover,
+.baton-token-picker__item:focus-visible {
+	background: #f0f6fc;
+	color: var(--wp-admin-theme-color, #2271b1);
+	outline: none;
+}
+
+.baton-token-picker__item-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+
+.baton-token-picker__item-token {
+	flex-shrink: 0;
+	max-width: 135px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 10px;
+	color: #646970;
+	background: #f0f0f1;
+	padding: 1px 4px;
+	border-radius: 2px;
+}
+
+.baton-token-picker__empty {
+	margin: 4px 6px;
+	font-size: 11px;
+	color: #646970;
+	line-height: 1.4;
+}
+
+.baton-token-picker__custom {
+	border-top: 1px solid #e2e4e7;
+	padding: 6px 8px 8px;
+	background: #fafafa;
+}
+
+.baton-token-picker__custom-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-top: 2px;
+}
+
+.baton-token-picker__custom-select {
+	max-width: 96px;
+	min-height: 26px;
+	padding: 2px 4px;
+	border: 1px solid #949494;
+	border-radius: 2px;
+	background: #fff;
+	font-size: 11px;
+	font-family: inherit;
+}
+
+.baton-token-picker__custom-input {
+	flex: 1;
+	min-width: 0;
+	min-height: 26px;
+	padding: 2px 6px;
+	border: 1px solid #949494;
+	border-radius: 2px;
+	background: #fff;
+	font-size: 11.5px;
+	font-family: Menlo, Consolas, monaco, monospace;
+}
+
+.baton-token-picker__custom-select:focus,
+.baton-token-picker__custom-input:focus {
 	border-color: var(--wp-admin-theme-color, #2271b1);
 	box-shadow: 0 0 0 1px var(--wp-admin-theme-color, #2271b1);
 	outline: none;

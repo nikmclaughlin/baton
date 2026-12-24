@@ -136,7 +136,8 @@ final class Baton_Workflow_Runner {
 				$step_initial_input,
 				$mappings,
 				$input_schema,
-				$outputs_by_step
+				$outputs_by_step,
+				$initial_input
 			);
 
 			// Runner-filled execution context (run_id, workflow_id, step_id)
@@ -416,13 +417,14 @@ final class Baton_Workflow_Runner {
 	/**
 	 * Resolve input for a step.
 	 *
-	 * @param mixed                             $static_input     Static step input.
-	 * @param bool                              $use_previous     Whether to merge previous output.
-	 * @param mixed                             $previous_output  Previous step output.
-	 * @param array<string, mixed>              $initial_input    Workflow initial input (for steps wired from input).
-	 * @param array<int, array<string, string>> $mappings         Field-level input mappings.
-	 * @param array<string, mixed>              $input_schema     Ability input schema.
-	 * @param array<string, mixed>              $outputs_by_step  Upstream step outputs keyed by step ID.
+	 * @param mixed                             $static_input           Static step input.
+	 * @param bool                              $use_previous           Whether to merge previous output.
+	 * @param mixed                             $previous_output        Previous step output.
+	 * @param array<string, mixed>              $initial_input          Workflow initial input (for steps wired from input).
+	 * @param array<int, array<string, string>> $mappings               Field-level input mappings.
+	 * @param array<string, mixed>              $input_schema           Ability input schema.
+	 * @param array<string, mixed>              $outputs_by_step        Upstream step outputs keyed by step ID.
+	 * @param array<string, mixed>|null         $template_initial_input Optional workflow-level initial input for `{{initial.*}}` template tokens.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_step_input(
@@ -432,10 +434,24 @@ final class Baton_Workflow_Runner {
 		array $initial_input = array(),
 		array $mappings = array(),
 		array $input_schema = array(),
-		array $outputs_by_step = array()
+		array $outputs_by_step = array(),
+		?array $template_initial_input = null
 	): array {
-		$warnings     = array();
-		$has_mappings = ! empty( $mappings );
+		$warnings         = array();
+		$has_mappings     = ! empty( $mappings );
+		$template_initial = null !== $template_initial_input ? $template_initial_input : $initial_input;
+
+		// Interpolate Baton template tokens in author-written static step.input
+		// values before merging Data Filters or upstream payloads so runtime data
+		// from upstream steps is never double-interpolated.
+		$interpolated = Baton_Input_Mapper::interpolate_input(
+			$static_input,
+			$previous_output,
+			$template_initial,
+			$outputs_by_step
+		);
+		$static_input = $interpolated['input'];
+		$warnings     = array_merge( $warnings, $interpolated['warnings'] );
 
 		if ( Baton_Input_Mapper::is_scalar_input_schema( $input_schema ) ) {
 			$resolved = Baton_Input_Mapper::resolve_scalar_input(
@@ -446,9 +462,14 @@ final class Baton_Workflow_Runner {
 				$outputs_by_step
 			);
 
+			$scalar_input = $resolved['input'];
+			if ( 'string' === Baton_Input_Mapper::get_scalar_type( $input_schema ) && is_string( $static_input ) && '' !== $static_input ) {
+				$scalar_input = $static_input;
+			}
+
 			return array(
-				'input'    => $resolved['input'],
-				'warnings' => $resolved['warnings'],
+				'input'    => $scalar_input,
+				'warnings' => array_merge( $warnings, $resolved['warnings'] ),
 			);
 		}
 
@@ -618,18 +639,8 @@ final class Baton_Workflow_Runner {
 		$non_null_types = self::extract_non_null_schema_types( $schema );
 
 		if ( array( 'string' ) === $non_null_types ) {
-			if ( is_string( $value ) ) {
-				return $value;
-			}
-			if ( is_bool( $value ) ) {
-				return $value ? 'true' : 'false';
-			}
-			if ( is_int( $value ) || is_float( $value ) ) {
-				return (string) $value;
-			}
-			if ( is_array( $value ) || is_object( $value ) ) {
-				$encoded = wp_json_encode( $value );
-				return false !== $encoded ? $encoded : '';
+			if ( is_string( $value ) || is_bool( $value ) || is_int( $value ) || is_float( $value ) || is_array( $value ) || is_object( $value ) ) {
+				return Baton_Input_Mapper::stringify_value( $value );
 			}
 			return $value;
 		}
