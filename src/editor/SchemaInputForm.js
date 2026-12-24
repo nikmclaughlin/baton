@@ -330,7 +330,6 @@ function TokenTreeBranch( {
 			className={ `baton-token-tree${
 				depth > 0 ? ' baton-token-tree--nested' : ''
 			}` }
-			role={ depth === 0 ? 'tree' : 'group' }
 		>
 			{ nodes.map( ( node ) => {
 				const hasChildren = node.children.length > 0;
@@ -343,13 +342,12 @@ function TokenTreeBranch( {
 						<li
 							key={ node.id }
 							className="baton-token-tree__branch"
-							role="treeitem"
-							aria-expanded={ isOpen }
 						>
 							<div className="baton-token-tree__folder-row">
 								<button
 									type="button"
 									className="baton-token-tree__folder-toggle"
+									aria-expanded={ isOpen }
 									onClick={ () => onToggleNode( node.id ) }
 									onMouseEnter={ () =>
 										onPreviewToken( node.token )
@@ -357,7 +355,6 @@ function TokenTreeBranch( {
 									onFocus={ () =>
 										onPreviewToken( node.token )
 									}
-									title={ node.token }
 								>
 									<span
 										className="baton-token-tree__chevron"
@@ -421,18 +418,13 @@ function TokenTreeBranch( {
 				}
 
 				return (
-					<li
-						key={ node.id }
-						className="baton-token-tree__leaf-item"
-						role="treeitem"
-					>
+					<li key={ node.id } className="baton-token-tree__leaf-item">
 						<button
 							type="button"
 							className="baton-token-tree__leaf"
 							onClick={ () => onSelectToken( node.token ) }
 							onMouseEnter={ () => onPreviewToken( node.token ) }
 							onFocus={ () => onPreviewToken( node.token ) }
-							title={ node.token }
 						>
 							<span className="baton-token-tree__name">
 								{ node.label }
