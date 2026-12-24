@@ -679,6 +679,7 @@ export function IoDetailPanel( {
 	abilities,
 	steps,
 	edges,
+	initialInput,
 	onClose,
 	onInputChange,
 	onSave,
@@ -763,6 +764,7 @@ export function IoDetailPanel( {
 						steps={ steps }
 						edges={ edges }
 						abilities={ abilities }
+						initialInput={ initialInput }
 						onChange={ ( nextInput ) =>
 							onInputChange( panel.stepIndex, nextInput )
 						}

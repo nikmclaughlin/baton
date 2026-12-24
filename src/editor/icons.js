@@ -6,6 +6,18 @@
  * every icon sharply instead of filling stroke interiors.
  */
 
+export const ChevronRightIcon = (
+	<svg
+		width="14"
+		height="14"
+		viewBox="0 0 24 24"
+		fill="currentColor"
+		aria-hidden="true"
+	>
+		<path d="M10.6 6L9.4 7l4.6 5-4.6 5 1.2 1 5.4-6z" />
+	</svg>
+);
+
 export const PlusIcon = (
 	<svg
 		width="20"

@@ -972,4 +972,197 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( array(), Baton_Input_Mapper::schema_property_keys( array() ) );
 	}
 
+	public function test_interpolate_string_resolves_previous_and_initial_tokens(): void {
+		$previous = array(
+			'order_number' => 1042,
+			'customer'     => array(
+				'name' => 'Ada Lovelace',
+			),
+			'items'        => array(
+				array( 'sku' => 'WIDGET-A' ),
+				array( 'sku' => 'WIDGET-B' ),
+			),
+		);
+		$initial  = array(
+			'store' => array( 'name' => 'Acme' ),
+		);
+
+		$result = Baton_Input_Mapper::interpolate_string(
+			'Order #{{previous.order_number}}: placed by {{previous.customer.name}} at {{initial.store.name}} ({{previous.items.1.sku}})',
+			$previous,
+			$initial
+		);
+
+		$this->assertSame(
+			'Order #1042: placed by Ada Lovelace at Acme (WIDGET-B)',
+			$result['value']
+		);
+		$this->assertSame( array(), $result['warnings'] );
+	}
+
+	public function test_interpolate_string_resolves_steps_prefix_and_scalar_step(): void {
+		$outputs = array(
+			'fetch_order' => array( 'order' => array( 'id' => 99 ) ),
+			'upper_step'  => 'PRIORITY',
+		);
+
+		$result = Baton_Input_Mapper::interpolate_string(
+			'[{{steps.upper_step}}] Order #{{steps.fetch_order.order.id}}',
+			null,
+			array(),
+			$outputs
+		);
+
+		$this->assertSame( '[PRIORITY] Order #99', $result['value'] );
+		$this->assertSame( array(), $result['warnings'] );
+	}
+
+	public function test_interpolate_string_leaves_non_baton_braces_untouched(): void {
+		$template = 'Hello {{customer_name}}, see {{order.id}} and {{previous}} and {{previous.}}';
+		$result   = Baton_Input_Mapper::interpolate_string(
+			$template,
+			array( 'foo' => 'bar' ),
+			array( 'customer_name' => 'ShouldNotReplace' )
+		);
+
+		$this->assertSame( $template, $result['value'] );
+		$this->assertSame( array(), $result['warnings'] );
+	}
+
+	public function test_interpolate_string_unescapes_escaped_baton_tokens(): void {
+		$result = Baton_Input_Mapper::interpolate_string(
+			'Literal \{{previous.foo}}, \{{initial.bar}}, \{{steps.s1.baz}} — live {{previous.foo}}',
+			array( 'foo' => 'RESOLVED' ),
+			array( 'bar' => 'INIT' ),
+			array( 's1' => array( 'baz' => 'STEP' ) )
+		);
+
+		$this->assertSame(
+			'Literal {{previous.foo}}, {{initial.bar}}, {{steps.s1.baz}} — live RESOLVED',
+			$result['value']
+		);
+		$this->assertSame( array(), $result['warnings'] );
+	}
+
+	public function test_interpolate_string_degrades_cleanly_on_unresolved_paths(): void {
+		$no_prev = Baton_Input_Mapper::interpolate_string(
+			'Order #{{previous.order_id}} ready',
+			null,
+			array()
+		);
+		$this->assertSame( 'Order # ready', $no_prev['value'] );
+		$this->assertCount( 1, $no_prev['warnings'] );
+		$this->assertStringContainsString( '{{previous.order_id}}', $no_prev['warnings'][0] );
+
+		$missing_path = Baton_Input_Mapper::interpolate_string(
+			'Order #{{previous.id}} ({{previous.missing_field}})',
+			array( 'id' => 77 ),
+			array()
+		);
+		$this->assertSame( 'Order #77 ()', $missing_path['value'] );
+		$this->assertCount( 1, $missing_path['warnings'] );
+		$this->assertStringContainsString( 'missing_field', $missing_path['warnings'][0] );
+	}
+
+	public function test_interpolate_string_stringifies_non_string_values_predictably(): void {
+		$previous = array(
+			'count'   => 42,
+			'price'   => 19.95,
+			'paid'    => true,
+			'shipped' => false,
+			'ids'     => array( 101, 202 ),
+			'meta'    => array( 'tier' => 'gold' ),
+		);
+
+		$result = Baton_Input_Mapper::interpolate_string(
+			'n={{previous.count}} p={{previous.price}} paid={{previous.paid}} shipped={{previous.shipped}} ids={{previous.ids}} meta={{previous.meta}}',
+			$previous
+		);
+
+		$this->assertSame(
+			'n=42 p=19.95 paid=true shipped=false ids=[101,202] meta={"tier":"gold"}',
+			$result['value']
+		);
+		$this->assertSame( array(), $result['warnings'] );
+	}
+
+	public function test_interpolate_input_walks_nested_objects_arrays_and_scalars(): void {
+		$static = array(
+			'title'   => 'Order #{{previous.id}}',
+			'count'   => 5,
+			'enabled' => true,
+			'nested'  => array(
+				'recipient' => '{{previous.email}}',
+				'tags'      => array( 'env-{{initial.env}}', 'id-{{previous.id}}' ),
+			),
+		);
+
+		$result = Baton_Input_Mapper::interpolate_input(
+			$static,
+			array(
+				'id'    => 123,
+				'email' => 'buyer@example.com',
+			),
+			array( 'env' => 'prod' )
+		);
+
+		$this->assertSame(
+			array(
+				'title'   => 'Order #123',
+				'count'   => 5,
+				'enabled' => true,
+				'nested'  => array(
+					'recipient' => 'buyer@example.com',
+					'tags'      => array( 'env-prod', 'id-123' ),
+				),
+			),
+			$result['input']
+		);
+		$this->assertSame( array(), $result['warnings'] );
+
+		$scalar = Baton_Input_Mapper::interpolate_input(
+			'Hello {{previous.name}}',
+			array( 'name' => 'World' )
+		);
+		$this->assertSame( 'Hello World', $scalar['input'] );
+	}
+
+	public function test_resolve_input_interpolates_scalar_string_and_preserves_mapping_safety(): void {
+		$scalar_res = Baton_Input_Mapper::resolve_input(
+			array( 'type' => 'string' ),
+			'{{previous.count}}',
+			array(),
+			array( 'count' => 42 )
+		);
+		$this->assertSame( '42', $scalar_res['input'] );
+		$this->assertSame( array(), $scalar_res['warnings'] );
+
+		// Mapped runtime data containing Baton-like braces must never be interpolated.
+		$obj_res = Baton_Input_Mapper::resolve_input(
+			array(
+				'type'       => 'object',
+				'properties' => array(
+					'summary' => array( 'type' => 'string' ),
+					'raw'     => array( 'type' => 'string' ),
+				),
+			),
+			array(
+				'summary' => 'Note: {{previous.note}}',
+			),
+			array(
+				array(
+					'source' => 'previous',
+					'path'   => 'note',
+					'target' => 'raw',
+				),
+			),
+			array( 'note' => '{{initial.secret}}' ),
+			array( 'secret' => 'TOP_SECRET' )
+		);
+
+		$this->assertSame( 'Note: {{initial.secret}}', $obj_res['input']['summary'] );
+		$this->assertSame( '{{initial.secret}}', $obj_res['input']['raw'] );
+		$this->assertSame( array(), $obj_res['warnings'] );
+	}
+
 }

@@ -10,26 +10,35 @@
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import {
 	Button,
+	Dropdown,
 	FormTokenField,
 	Notice,
 	SelectControl,
 	TextareaControl,
 	TextControl,
 	ToggleControl,
+	Tooltip,
 } from '@wordpress/components';
 import { __, _n, sprintf } from '@wordpress/i18n';
+import { ChevronRightIcon } from './icons';
 import { formatStepInput, parseStepInput, stringifyJson } from './utils';
 import {
 	canUseFormMode,
 	classifyField,
+	filterTokenTree,
 	formatFieldLabel,
 	getFieldDefault,
 	getIncomingWires,
 	getRequiredObjectPaths,
+	getTemplateTokenCatalog,
 	getVisibleProperties,
 	hasDescendantWire,
+	hasTemplateTokens,
+	insertTemplateToken,
+	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
 	isPlainObject,
+	isTemplatableStringField,
 	normalizeSchemaTypes,
 	removePathKey,
 	setPathValue,
@@ -266,16 +275,577 @@ function NumberArrayField( { value, fieldSpec, onChange } ) {
 }
 
 /**
+ * Short display hint for a tree node's JSON Schema type.
+ *
+ * @param {string} type Schema type name.
+ * @return {string}
+ */
+function formatTreeTypeHint( type ) {
+	switch ( type ) {
+		case 'integer':
+			return 'int';
+		case 'number':
+			return 'num';
+		case 'boolean':
+			return 'bool';
+		case 'string':
+			return 'str';
+		case 'array':
+			return '[ ]';
+		case 'object':
+			return '{ }';
+		default:
+			return type || '';
+	}
+}
+
+/**
+ * Recursive IDE-style collapsible branch inside a token picker step section.
+ *
+ * Folders (objects / arrays) toggle open/closed on click and expose an inline
+ * `{}` button to insert the whole container token; leaf fields insert directly
+ * on click and preview their full `{{...}}` token on hover/focus.
+ *
+ * @param {Object}   props
+ * @param {Array}    props.nodes
+ * @param {number}   props.depth
+ * @param {Object}   props.expandedNodes
+ * @param {boolean}  props.forceExpand
+ * @param {Function} props.onToggleNode
+ * @param {Function} props.onSelectToken
+ * @param {Function} props.onPreviewToken
+ */
+function TokenTreeBranch( {
+	nodes,
+	depth,
+	expandedNodes,
+	forceExpand,
+	onToggleNode,
+	onSelectToken,
+	onPreviewToken,
+} ) {
+	if ( ! nodes.length ) {
+		return null;
+	}
+
+	return (
+		<ul
+			className={ `baton-token-tree${
+				depth > 0 ? ' baton-token-tree--nested' : ''
+			}` }
+		>
+			{ nodes.map( ( node ) => {
+				const hasChildren = node.children.length > 0;
+				const isOpen =
+					forceExpand || Boolean( expandedNodes[ node.id ] );
+				const typeHint = formatTreeTypeHint( node.type );
+
+				if ( hasChildren ) {
+					return (
+						<li
+							key={ node.id }
+							className="baton-token-tree__branch"
+						>
+							<div className="baton-token-tree__folder-row">
+								<button
+									type="button"
+									className="baton-token-tree__folder-toggle"
+									aria-expanded={ isOpen }
+									onClick={ () => onToggleNode( node.id ) }
+									onMouseEnter={ () =>
+										onPreviewToken( node.token )
+									}
+									onFocus={ () =>
+										onPreviewToken( node.token )
+									}
+								>
+									<span
+										className={ `baton-token-tree__chevron${
+											isOpen ? ' is-open' : ''
+										}` }
+										aria-hidden="true"
+									>
+										{ ChevronRightIcon }
+									</span>
+									<span className="baton-token-tree__name baton-token-tree__name--folder">
+										{ node.label }
+									</span>
+									{ typeHint && (
+										<span className="baton-token-tree__type">
+											{ typeHint }
+										</span>
+									) }
+									{ node.leafCount > 0 && (
+										<span className="baton-token-tree__count">
+											{ node.leafCount }
+										</span>
+									) }
+								</button>
+								<button
+									type="button"
+									className="baton-token-tree__insert-container"
+									onClick={ () =>
+										onSelectToken( node.token )
+									}
+									onMouseEnter={ () =>
+										onPreviewToken( node.token )
+									}
+									onFocus={ () =>
+										onPreviewToken( node.token )
+									}
+									aria-label={ sprintf(
+										/* translators: %s: template token */
+										__( 'Insert %s', 'baton' ),
+										node.token
+									) }
+									title={ sprintf(
+										/* translators: %s: template token */
+										__( 'Insert %s', 'baton' ),
+										node.token
+									) }
+								>
+									{ '{}' }
+								</button>
+							</div>
+							{ isOpen && (
+								<TokenTreeBranch
+									nodes={ node.children }
+									depth={ depth + 1 }
+									expandedNodes={ expandedNodes }
+									forceExpand={ forceExpand }
+									onToggleNode={ onToggleNode }
+									onSelectToken={ onSelectToken }
+									onPreviewToken={ onPreviewToken }
+								/>
+							) }
+						</li>
+					);
+				}
+
+				return (
+					<li key={ node.id } className="baton-token-tree__leaf-item">
+						<button
+							type="button"
+							className="baton-token-tree__leaf"
+							onClick={ () => onSelectToken( node.token ) }
+							onMouseEnter={ () => onPreviewToken( node.token ) }
+							onFocus={ () => onPreviewToken( node.token ) }
+						>
+							<span className="baton-token-tree__name">
+								{ node.label }
+							</span>
+							{ typeHint && (
+								<span className="baton-token-tree__type">
+									{ typeHint }
+								</span>
+							) }
+						</button>
+					</li>
+				);
+			} ) }
+		</ul>
+	);
+}
+
+/**
+ * Compact `+ Insert field` (`{}`) token picker popover for freeform string
+ * controls. Organizes each upstream step and workflow input into collapsible
+ * IDE-style sections with nested expandable objects/arrays, live token preview,
+ * search filtering, and custom-path insertion.
+ *
+ * @param {Object}   props
+ * @param {string}   props.fieldId
+ * @param {Object}   props.tokenCatalog
+ * @param {Function} props.onInsertToken
+ */
+function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
+	const [ search, setSearch ] = useState( '' );
+	const [ customPrefix, setCustomPrefix ] = useState(
+		() => tokenCatalog?.sources?.[ 0 ]?.prefix || 'initial'
+	);
+	const [ customPath, setCustomPath ] = useState( '' );
+	const [ customOpen, setCustomOpen ] = useState( false );
+	const [ openSections, setOpenSections ] = useState( {} );
+	const [ expandedNodes, setExpandedNodes ] = useState( {} );
+	const [ previewToken, setPreviewToken ] = useState( '' );
+	const selectionRef = useRef( { start: null, end: null } );
+
+	const groups = useMemo(
+		() => tokenCatalog?.groups || [],
+		[ tokenCatalog?.groups ]
+	);
+	const sources = useMemo(
+		() => tokenCatalog?.sources || [],
+		[ tokenCatalog?.sources ]
+	);
+
+	useEffect( () => {
+		if (
+			sources.length > 0 &&
+			! sources.some( ( s ) => s.prefix === customPrefix )
+		) {
+			setCustomPrefix( sources[ 0 ].prefix );
+		}
+	}, [ sources, customPrefix ] );
+
+	const totalItems = useMemo(
+		() => groups.reduce( ( sum, g ) => sum + g.items.length, 0 ),
+		[ groups ]
+	);
+
+	const needle = search.trim().toLowerCase();
+
+	const filteredGroups = useMemo( () => {
+		if ( ! needle ) {
+			return groups;
+		}
+		return groups
+			.map( ( group ) => {
+				const sectionMatches =
+					group.label.toLowerCase().includes( needle ) ||
+					( group.sublabel || '' ).toLowerCase().includes( needle );
+				const tree = sectionMatches
+					? group.tree
+					: filterTokenTree( group.tree || [], needle );
+				return {
+					...group,
+					tree,
+				};
+			} )
+			.filter( ( group ) => ( group.tree || [] ).length > 0 );
+	}, [ groups, needle ] );
+
+	const isSectionOpen = ( group ) => {
+		if ( needle ) {
+			return true;
+		}
+		if ( Object.prototype.hasOwnProperty.call( openSections, group.id ) ) {
+			return Boolean( openSections[ group.id ] );
+		}
+		return Boolean( group.defaultOpen );
+	};
+
+	const toggleSection = ( group ) => {
+		const currentlyOpen = isSectionOpen( group );
+		setOpenSections( ( prev ) => ( {
+			...prev,
+			[ group.id ]: ! currentlyOpen,
+		} ) );
+	};
+
+	const toggleTreeNode = ( nodeId ) => {
+		setExpandedNodes( ( prev ) => ( {
+			...prev,
+			[ nodeId ]: ! prev[ nodeId ],
+		} ) );
+	};
+
+	const captureSelection = () => {
+		const el = fieldId ? document.getElementById( fieldId ) : null;
+		if (
+			el &&
+			( el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ) &&
+			typeof el.selectionStart === 'number'
+		) {
+			selectionRef.current = {
+				start: el.selectionStart,
+				end: el.selectionEnd,
+			};
+		} else {
+			selectionRef.current = { start: null, end: null };
+		}
+	};
+
+	const isCustomExpanded = customOpen || groups.length === 0;
+
+	const commitToken = ( token, onClose ) => {
+		const { start, end } = selectionRef.current;
+		const nextCursor = onInsertToken( token, start, end );
+		setSearch( '' );
+		setCustomPath( '' );
+		setCustomOpen( false );
+		setPreviewToken( '' );
+		onClose();
+		if ( fieldId && typeof nextCursor === 'number' ) {
+			window.requestAnimationFrame( () => {
+				const el = document.getElementById( fieldId );
+				if (
+					el &&
+					( el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' )
+				) {
+					el.focus();
+					try {
+						el.setSelectionRange( nextCursor, nextCursor );
+					} catch {
+						// Input types like email/url may disallow setSelectionRange in some browsers.
+					}
+				}
+			} );
+		}
+	};
+
+	const cleanCustomPath = customPath
+		.trim()
+		.replace( /^\.+|\.+$/g, '' )
+		.replace( /[^a-zA-Z0-9_.*-]/g, '' );
+	const customPreviewToken =
+		cleanCustomPath && customPrefix
+			? `{{${ customPrefix }.${ cleanCustomPath }}}`
+			: '';
+	const activePreviewToken = previewToken || customPreviewToken;
+
+	const handleCustomInsert = ( onClose ) => {
+		if ( ! cleanCustomPath || ! customPrefix ) {
+			return;
+		}
+		commitToken( `{{${ customPrefix }.${ cleanCustomPath }}}`, onClose );
+	};
+
+	return (
+		<Dropdown
+			className="baton-token-picker"
+			popoverProps={ {
+				placement: 'bottom-end',
+				offset: 6,
+				className: 'baton-token-picker__popover-wrap',
+			} }
+			renderToggle={ ( { isOpen, onToggle } ) => (
+				<button
+					type="button"
+					className={ `baton-token-picker__trigger${
+						isOpen ? ' is-open' : ''
+					}` }
+					aria-expanded={ isOpen }
+					aria-haspopup="dialog"
+					title={ __(
+						'Insert a dynamic field token from upstream output or workflow input',
+						'baton'
+					) }
+					onMouseDown={ captureSelection }
+					onClick={ onToggle }
+				>
+					<span
+						className="baton-token-picker__glyph"
+						aria-hidden="true"
+					>
+						{ '{}' }
+					</span>
+					<span>{ __( 'Insert field', 'baton' ) }</span>
+				</button>
+			) }
+			renderContent={ ( { onClose } ) => (
+				<div
+					className="baton-token-picker__popover"
+					onMouseLeave={ () => setPreviewToken( '' ) }
+				>
+					{ totalItems > 4 && (
+						<div className="baton-token-picker__search-wrap">
+							<input
+								type="search"
+								className="baton-token-picker__search"
+								value={ search }
+								onChange={ ( e ) =>
+									setSearch( e.target.value )
+								}
+								placeholder={ __( 'Filter fields…', 'baton' ) }
+								aria-label={ __(
+									'Filter template fields',
+									'baton'
+								) }
+							/>
+						</div>
+					) }
+
+					<div className="baton-token-picker__list">
+						{ filteredGroups.length > 0 ? (
+							filteredGroups.map( ( group ) => {
+								const open = isSectionOpen( group );
+								return (
+									<div
+										key={ group.id }
+										className="baton-token-picker__section"
+									>
+										<button
+											type="button"
+											className="baton-token-picker__section-toggle"
+											aria-expanded={ open }
+											onClick={ () =>
+												toggleSection( group )
+											}
+										>
+											<span
+												className={ `baton-token-tree__chevron${
+													open ? ' is-open' : ''
+												}` }
+												aria-hidden="true"
+											>
+												{ ChevronRightIcon }
+											</span>
+											<span className="baton-token-picker__section-title">
+												{ group.label }
+											</span>
+											<span className="baton-token-tree__count">
+												{ group.leafCount }
+											</span>
+										</button>
+										{ open && (
+											<div className="baton-token-picker__section-body">
+												<TokenTreeBranch
+													nodes={ group.tree || [] }
+													depth={ 0 }
+													expandedNodes={
+														expandedNodes
+													}
+													forceExpand={ Boolean(
+														needle
+													) }
+													onToggleNode={
+														toggleTreeNode
+													}
+													onSelectToken={ ( token ) =>
+														commitToken(
+															token,
+															onClose
+														)
+													}
+													onPreviewToken={
+														setPreviewToken
+													}
+												/>
+											</div>
+										) }
+									</div>
+								);
+							} )
+						) : (
+							<p className="baton-token-picker__empty">
+								{ needle
+									? __( 'No matching fields found.', 'baton' )
+									: __(
+											'No schema paths detected yet — enter a custom path below.',
+											'baton'
+									  ) }
+							</p>
+						) }
+					</div>
+
+					<div
+						className="baton-token-picker__preview"
+						aria-live="polite"
+					>
+						{ activePreviewToken ? (
+							<code title={ activePreviewToken }>
+								{ activePreviewToken }
+							</code>
+						) : (
+							<span className="baton-token-picker__preview-hint">
+								{ __(
+									'Click a field to insert · expand objects to browse',
+									'baton'
+								) }
+							</span>
+						) }
+					</div>
+
+					{ sources.length > 0 && (
+						<div className="baton-token-picker__custom">
+							<button
+								type="button"
+								className="baton-token-picker__custom-toggle"
+								aria-expanded={ isCustomExpanded }
+								onClick={ () => setCustomOpen( ( v ) => ! v ) }
+							>
+								<span
+									className={ `baton-token-tree__chevron${
+										isCustomExpanded ? ' is-open' : ''
+									}` }
+									aria-hidden="true"
+								>
+									{ ChevronRightIcon }
+								</span>
+								<span>{ __( 'Custom path', 'baton' ) }</span>
+							</button>
+							{ isCustomExpanded && (
+								<div className="baton-token-picker__custom-body">
+									<select
+										className="baton-token-picker__custom-select"
+										value={ customPrefix }
+										aria-label={ __(
+											'Token source',
+											'baton'
+										) }
+										onChange={ ( e ) =>
+											setCustomPrefix( e.target.value )
+										}
+									>
+										{ sources.map( ( src ) => (
+											<option
+												key={ src.prefix }
+												value={ src.prefix }
+											>
+												{ src.label }
+											</option>
+										) ) }
+									</select>
+									<div className="baton-token-picker__custom-row">
+										<input
+											type="text"
+											className="baton-token-picker__custom-input"
+											value={ customPath }
+											placeholder="order.id"
+											aria-label={ __(
+												'Custom dot path',
+												'baton'
+											) }
+											onChange={ ( e ) =>
+												setCustomPath( e.target.value )
+											}
+											onKeyDown={ ( e ) => {
+												if ( e.key === 'Enter' ) {
+													e.preventDefault();
+													handleCustomInsert(
+														onClose
+													);
+												}
+											} }
+										/>
+										<Button
+											variant="secondary"
+											size="small"
+											disabled={ ! cleanCustomPath }
+											onClick={ () =>
+												handleCustomInsert( onClose )
+											}
+										>
+											{ __( 'Insert', 'baton' ) }
+										</Button>
+									</div>
+								</div>
+							) }
+						</div>
+					) }
+				</div>
+			) }
+		/>
+	);
+}
+
+/**
  * Single leaf field header with label, key hint, required/wired/missing badges,
- * and optional Remove button.
+ * optional template token picker, and optional Remove button.
  *
  * @param {Object}   props
  * @param {string}   props.label
  * @param {string}   props.propKey
  * @param {string}   props.fieldId
+ * @param {string}   [props.description]
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
+ * @param {boolean}  [props.isTemplated]
  * @param {Object}   [props.wire]
+ * @param {boolean}  [props.showTokenPicker]
+ * @param {Object}   [props.tokenCatalog]
+ * @param {Function} [props.onInsertToken]
  * @param {boolean}  props.canRemove
  * @param {Function} [props.onRemove]
  */
@@ -283,45 +853,48 @@ function FieldHeader( {
 	label,
 	propKey,
 	fieldId,
+	description,
 	required,
 	isMissing,
+	isTemplated,
 	wire,
+	showTokenPicker,
+	tokenCatalog,
+	onInsertToken,
 	canRemove,
 	onRemove,
 } ) {
 	const showRawKey = propKey && label.toLowerCase() !== propKey.toLowerCase();
+	const hasStatusOrPicker = Boolean(
+		wire ||
+			( isTemplated && ! wire ) ||
+			( isMissing && ! wire ) ||
+			( showTokenPicker && typeof onInsertToken === 'function' )
+	);
 
 	return (
 		<div className="baton-schema-field__head">
-			<label className="baton-schema-field__label" htmlFor={ fieldId }>
-				<span>{ label }</span>
-				{ required && ! wire && (
-					<span
-						className="baton-schema-field__req-mark"
-						title={ __( 'Required', 'baton' ) }
-						aria-label={ __( 'Required', 'baton' ) }
-					>
-						*
-					</span>
-				) }
-				{ showRawKey && (
-					<code className="baton-schema-field__key">{ propKey }</code>
-				) }
-			</label>
-			<div className="baton-schema-field__badges">
-				{ wire && (
-					<span
-						className="baton-schema-badge baton-schema-badge--wired"
-						title={ formatWireTitle( wire ) }
-					>
-						{ formatWireLabel( wire ) }
-					</span>
-				) }
-				{ isMissing && ! wire && (
-					<span className="baton-schema-badge baton-schema-badge--missing">
-						{ __( 'Required', 'baton' ) }
-					</span>
-				) }
+			<div className="baton-schema-field__title-row">
+				<label
+					className="baton-schema-field__label"
+					htmlFor={ fieldId }
+				>
+					<span>{ label }</span>
+					{ required && ! wire && (
+						<span
+							className="baton-schema-field__req-mark"
+							title={ __( 'Required', 'baton' ) }
+							aria-label={ __( 'Required', 'baton' ) }
+						>
+							*
+						</span>
+					) }
+					{ showRawKey && (
+						<code className="baton-schema-field__key">
+							{ propKey }
+						</code>
+					) }
+				</label>
 				{ canRemove && typeof onRemove === 'function' && (
 					<button
 						type="button"
@@ -341,6 +914,45 @@ function FieldHeader( {
 					</button>
 				) }
 			</div>
+			{ description && (
+				<p className="baton-schema-field__help">{ description }</p>
+			) }
+			{ hasStatusOrPicker && (
+				<div className="baton-schema-field__badges">
+					{ wire && (
+						<span
+							className="baton-schema-badge baton-schema-badge--wired"
+							title={ formatWireTitle( wire ) }
+						>
+							{ formatWireLabel( wire ) }
+						</span>
+					) }
+					{ isTemplated && ! wire && (
+						<span
+							className="baton-schema-badge baton-schema-badge--templated"
+							title={ __(
+								'Contains dynamic template tokens resolved at run time.',
+								'baton'
+							) }
+						>
+							{ __( 'Templated', 'baton' ) }
+						</span>
+					) }
+					{ isMissing && ! wire && (
+						<span className="baton-schema-badge baton-schema-badge--missing">
+							{ __( 'Required', 'baton' ) }
+						</span>
+					) }
+					{ showTokenPicker &&
+						typeof onInsertToken === 'function' && (
+							<TemplateTokenPicker
+								fieldId={ fieldId }
+								tokenCatalog={ tokenCatalog }
+								onInsertToken={ onInsertToken }
+							/>
+						) }
+				</div>
+			) }
 		</div>
 	);
 }
@@ -360,7 +972,9 @@ function FieldHeader( {
  * @param {boolean}  props.required
  * @param {boolean}  props.isMissing
  * @param {Object}   [props.wire]
+ * @param {boolean}  [props.isScalar]
  * @param {Object}   [props.constraintIssue]
+ * @param {Object}   [props.tokenCatalog]
  * @param {boolean}  props.canRemove
  * @param {Function} props.onValueChange
  * @param {Function} [props.onRemove]
@@ -376,11 +990,15 @@ function LeafField( {
 	required,
 	isMissing,
 	wire,
+	isScalar = false,
 	constraintIssue,
+	tokenCatalog,
 	canRemove,
 	onValueChange,
 	onRemove,
 } ) {
+	const [ overrideInfoOpen, setOverrideInfoOpen ] = useState( false );
+
 	const helpText =
 		typeof propSchema?.description === 'string'
 			? propSchema.description
@@ -388,6 +1006,43 @@ function LeafField( {
 	const placeholderWhenWired = wire
 		? __( 'Supplied by Data Filter (optional fallback)', 'baton' )
 		: undefined;
+	const showTokenPicker = isTemplatableStringField( propSchema, fieldSpec );
+	const isTemplated =
+		showTokenPicker &&
+		typeof value === 'string' &&
+		hasTemplateTokens( value );
+	const isOverridden = isFieldOverriddenByWire( {
+		value,
+		hasKey,
+		wire,
+		isScalar,
+	} );
+	const overriddenMessage = isTemplated
+		? __(
+				'Overridden by Data Filter — this template is ignored at run time unless the mapped path is missing. Remove the Data Filter mapping to use this template.',
+				'baton'
+		  )
+		: __(
+				'Overridden by Data Filter — this value is ignored at run time unless the mapped path is missing.',
+				'baton'
+		  );
+
+	const handleInsertToken = ( token, selectionStart, selectionEnd ) => {
+		let currentStr = '';
+		if ( typeof value === 'string' ) {
+			currentStr = value;
+		} else if ( value !== undefined && value !== null ) {
+			currentStr = String( value );
+		}
+		const { value: nextVal, cursor } = insertTemplateToken(
+			currentStr,
+			token,
+			selectionStart,
+			selectionEnd
+		);
+		onValueChange( nextVal );
+		return cursor;
+	};
 
 	const renderControl = () => {
 		switch ( fieldSpec.kind ) {
@@ -716,21 +1371,60 @@ function LeafField( {
 		<div
 			className={ `baton-schema-field${
 				isMissing && ! wire ? ' is-missing' : ''
-			}${ wire ? ' is-wired' : '' }` }
+			}${ wire ? ' is-wired' : '' }${
+				isOverridden ? ' is-overridden' : ''
+			}` }
 		>
 			<FieldHeader
 				label={ label }
 				propKey={ propKey }
 				fieldId={ fieldId }
+				description={ helpText || minMaxHintText }
 				required={ required }
 				isMissing={ isMissing }
+				isTemplated={ isTemplated }
 				wire={ wire }
+				showTokenPicker={ showTokenPicker }
+				tokenCatalog={ tokenCatalog }
+				onInsertToken={ handleInsertToken }
 				canRemove={ canRemove }
 				onRemove={ onRemove }
 			/>
 			<div className="baton-schema-field__control">
 				{ renderControl() }
 			</div>
+			{ isOverridden && (
+				<div className="baton-schema-field__override-row">
+					<Tooltip text={ overriddenMessage }>
+						<button
+							type="button"
+							className="baton-schema-badge baton-schema-badge--overridden"
+							aria-expanded={ overrideInfoOpen }
+							onClick={ () =>
+								setOverrideInfoOpen( ( v ) => ! v )
+							}
+						>
+							<span>
+								{ __( 'Overridden by filter', 'baton' ) }
+							</span>
+							<span
+								className="baton-schema-badge__hint"
+								aria-hidden="true"
+							>
+								?
+							</span>
+						</button>
+					</Tooltip>
+					{ overrideInfoOpen && (
+						<p
+							className="baton-schema-field__warning"
+							role="status"
+						>
+							{ overriddenMessage }
+						</p>
+					) }
+				</div>
+			) }
 			{ isMissing && ! wire && (
 				<p className="baton-schema-field__error">
 					{ __(
@@ -743,12 +1437,6 @@ function LeafField( {
 				<p className="baton-schema-field__error">
 					{ constraintMessage }
 				</p>
-			) }
-			{ helpText && (
-				<p className="baton-schema-field__help">{ helpText }</p>
-			) }
-			{ ! helpText && minMaxHintText && (
-				<p className="baton-schema-field__help">{ minMaxHintText }</p>
 			) }
 		</div>
 	);
@@ -880,6 +1568,7 @@ function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
  * @param {string}   props.idPrefix
  * @param {Object}   props.validation
  * @param {Array}    props.wires
+ * @param {Object}   [props.tokenCatalog]
  * @param {Function} props.onSetPath
  * @param {Function} props.onRemovePath
  */
@@ -891,6 +1580,7 @@ function ObjectFieldsGroup( {
 	idPrefix,
 	validation,
 	wires,
+	tokenCatalog,
 	onSetPath,
 	onRemovePath,
 } ) {
@@ -967,6 +1657,7 @@ function ObjectFieldsGroup( {
 					idPrefix={ idPrefix }
 					validation={ validation }
 					wires={ wires }
+					tokenCatalog={ tokenCatalog }
 					onSetPath={ onSetPath }
 					onRemovePath={ onRemovePath }
 				/>
@@ -987,6 +1678,7 @@ function ObjectFieldsGroup( {
 				isMissing={ isMissing }
 				wire={ wire }
 				constraintIssue={ constraintIssue }
+				tokenCatalog={ tokenCatalog }
 				canRemove={ ! prop.required && hasOwn }
 				onValueChange={ ( nextVal ) => onSetPath( fullPath, nextVal ) }
 				onRemove={ () => onRemovePath( fullPath ) }
@@ -1032,6 +1724,7 @@ function ObjectFieldsGroup( {
  * @param {string}   props.idPrefix
  * @param {Object}   props.validation
  * @param {Array}    props.wires
+ * @param {Object}   [props.tokenCatalog]
  * @param {Function} props.onSetPath
  * @param {Function} props.onRemovePath
  */
@@ -1048,6 +1741,7 @@ function NestedObjectFieldset( {
 	idPrefix,
 	validation,
 	wires,
+	tokenCatalog,
 	onSetPath,
 	onRemovePath,
 } ) {
@@ -1169,6 +1863,7 @@ function NestedObjectFieldset( {
 						idPrefix={ idPrefix }
 						validation={ validation }
 						wires={ wires }
+						tokenCatalog={ tokenCatalog }
 						onSetPath={ onSetPath }
 						onRemovePath={ onRemovePath }
 					/>
@@ -1189,6 +1884,7 @@ function NestedObjectFieldset( {
  * @param {Object[]} [props.steps]             Full workflow steps array (for DAG wire resolution).
  * @param {Object[]} [props.edges]             Full workflow edges array (for DAG wire resolution).
  * @param {Object[]} [props.abilities]         Full abilities catalog (for upstream step labels).
+ * @param {Object}   [props.initialInput]      Workflow initial_input object (for `{{initial.*}}` tokens).
  * @param {Function} props.onChange            Called with the updated step.input value.
  * @param {Function} [props.onJsonErrorChange] Notifies parent when Raw JSON syntax is invalid.
  * @param {boolean}  [props.compact]           Compact layout for narrow Inspector sidebar.
@@ -1201,6 +1897,7 @@ export default function SchemaInputForm( {
 	steps,
 	edges,
 	abilities,
+	initialInput,
 	onChange,
 	onJsonErrorChange,
 	compact = false,
@@ -1273,6 +1970,18 @@ export default function SchemaInputForm( {
 	const requiredObjectPaths = useMemo(
 		() => getRequiredObjectPaths( schema ),
 		[ schema ]
+	);
+
+	const tokenCatalog = useMemo(
+		() =>
+			getTemplateTokenCatalog( {
+				stepIndex,
+				steps,
+				edges,
+				abilities,
+				initialInput,
+			} ),
+		[ stepIndex, steps, edges, abilities, initialInput ]
 	);
 
 	// Count any extra top-level keys not declared in schema.properties so users
@@ -1407,6 +2116,8 @@ export default function SchemaInputForm( {
 					required={ false }
 					isMissing={ false }
 					wire={ wire }
+					isScalar
+					tokenCatalog={ tokenCatalog }
 					canRemove={ hasVal }
 					onValueChange={ ( nextVal ) => commitValue( nextVal ) }
 					onRemove={ () => commitValue( '' ) }
@@ -1511,6 +2222,7 @@ export default function SchemaInputForm( {
 							idPrefix={ idPrefix }
 							validation={ validation }
 							wires={ wires }
+							tokenCatalog={ tokenCatalog }
 							onSetPath={ handleSetPath }
 							onRemovePath={ handleRemovePath }
 						/>

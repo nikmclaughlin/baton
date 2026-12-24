@@ -2,12 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	buildTokenTree,
 	canUseFormMode,
 	classifyField,
+	extractObjectPaths,
+	filterTokenTree,
 	getFieldDefault,
 	getRequiredObjectPaths,
+	getTemplateTokenCatalog,
 	getVisibleProperties,
+	hasTemplateTokens,
+	insertTemplateToken,
+	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
+	isTemplatableStringField,
 	removePathKey,
 	setPathValue,
 	validateStepInputs,
@@ -395,4 +403,398 @@ test( 'isFormCompatibleObjectValue treats PHP empty-array serialization ([]) as 
 	assert.equal( isFormCompatibleObjectValue( [] ), true );
 	assert.equal( isFormCompatibleObjectValue( [ 1, 2 ] ), false );
 	assert.equal( isFormCompatibleObjectValue( 'scalar' ), false );
+} );
+
+test( 'hasTemplateTokens detects unescaped Baton tokens and ignores non-Baton or escaped braces', () => {
+	assert.equal( hasTemplateTokens( 'Order #{{previous.order.id}}' ), true );
+	assert.equal( hasTemplateTokens( '{{initial.customer_email}}' ), true );
+	assert.equal( hasTemplateTokens( '{{steps.fetch_order.id}}' ), true );
+	assert.equal( hasTemplateTokens( '{{ previous.order_number }}' ), true );
+	assert.equal( hasTemplateTokens( '{{customer_name}}' ), false );
+	assert.equal( hasTemplateTokens( '\\{{previous.order.id}}' ), false );
+	assert.equal(
+		hasTemplateTokens( '\\{{previous.foo}} and {{initial.bar}}' ),
+		true
+	);
+	assert.equal( hasTemplateTokens( '' ), false );
+	assert.equal( hasTemplateTokens( 42 ), false );
+} );
+
+test( 'isTemplatableStringField includes freeform strings and excludes enum, const, context, and non-strings', () => {
+	const freeform = { type: 'string' };
+	assert.equal(
+		isTemplatableStringField( freeform, classifyField( freeform ) ),
+		true
+	);
+
+	const formatted = { type: 'string', format: 'email' };
+	assert.equal(
+		isTemplatableStringField( formatted, classifyField( formatted ) ),
+		true
+	);
+
+	const enumProp = { type: 'string', enum: [ 'publish', 'draft' ] };
+	assert.equal(
+		isTemplatableStringField( enumProp, classifyField( enumProp ) ),
+		false
+	);
+
+	const constProp = { type: 'string', const: 'fixed' };
+	assert.equal(
+		isTemplatableStringField( constProp, classifyField( constProp ) ),
+		false
+	);
+	assert.equal( classifyField( constProp ).templatable, false );
+
+	const ctxProp = { type: 'string', 'x-baton': 'context' };
+	assert.equal(
+		isTemplatableStringField( ctxProp, classifyField( ctxProp ) ),
+		false
+	);
+
+	const intProp = { type: 'integer' };
+	assert.equal(
+		isTemplatableStringField( intProp, classifyField( intProp ) ),
+		false
+	);
+} );
+
+test( 'extractObjectPaths extracts flat, nested, and array-of-object paths from initialInput', () => {
+	const paths = extractObjectPaths( {
+		order_id: 123,
+		customer: { name: 'Ada', email: 'ada@example.com' },
+		items: [ { sku: 'A1' } ],
+	} );
+
+	assert.deepEqual(
+		paths.map( ( p ) => p.path ),
+		[
+			'order_id',
+			'customer',
+			'customer.name',
+			'customer.email',
+			'items',
+			'items.0.sku',
+			'items.*.sku',
+		]
+	);
+} );
+
+test( 'getTemplateTokenCatalog builds previous, steps.<id> fan-in, and initial token groups', () => {
+	const abilities = [
+		{
+			slug: 'shop/get-order',
+			label: 'Get Order',
+			output_paths: [
+				{ value: 'order.id', label: 'order.id', type: 'integer' },
+				{
+					value: 'order.customer.name',
+					label: 'order.customer.name',
+					type: 'string',
+				},
+			],
+		},
+		{
+			slug: 'shop/get-shipping',
+			label: 'Get Shipping',
+			output_paths: [
+				{ value: 'carrier', label: 'carrier', type: 'string' },
+			],
+		},
+		{
+			slug: 'baton/log',
+			label: 'Log entry',
+			output_paths: [],
+		},
+	];
+
+	// Linear single-parent workflow -> {{previous.*}} + {{initial.*}}.
+	const linearCatalog = getTemplateTokenCatalog( {
+		stepIndex: 1,
+		steps: [
+			{ id: 's1', ability: 'shop/get-order' },
+			{ id: 's2', ability: 'baton/log' },
+		],
+		edges: [
+			{ source: 'input', target: 's1' },
+			{ source: 's1', target: 's2' },
+		],
+		abilities,
+		initialInput: { actor: 'admin' },
+	} );
+
+	assert.equal( linearCatalog.groups.length, 2 );
+	assert.equal( linearCatalog.groups[ 0 ].sourcePrefix, 'previous' );
+	assert.deepEqual(
+		linearCatalog.groups[ 0 ].items.map( ( i ) => i.token ),
+		[ '{{previous.order.id}}', '{{previous.order.customer.name}}' ]
+	);
+	assert.equal( linearCatalog.groups[ 1 ].sourcePrefix, 'initial' );
+	assert.deepEqual(
+		linearCatalog.groups[ 1 ].items.map( ( i ) => i.token ),
+		[ '{{initial.actor}}' ]
+	);
+
+	// Multi-parent DAG fan-in -> {{steps.<id>.*}} per parent + {{initial.*}}.
+	const fanInCatalog = getTemplateTokenCatalog( {
+		stepIndex: 2,
+		steps: [
+			{ id: 'ord', ability: 'shop/get-order' },
+			{ id: 'ship', ability: 'shop/get-shipping' },
+			{ id: 'log', ability: 'baton/log' },
+		],
+		edges: [
+			{ source: 'input', target: 'ord' },
+			{ source: 'input', target: 'ship' },
+			{ source: 'ord', target: 'log' },
+			{ source: 'ship', target: 'log' },
+		],
+		abilities,
+		initialInput: {},
+	} );
+
+	assert.equal( fanInCatalog.groups.length, 2 );
+	assert.equal( fanInCatalog.groups[ 0 ].sourcePrefix, 'steps.ord' );
+	assert.equal(
+		fanInCatalog.groups[ 0 ].items[ 0 ].token,
+		'{{steps.ord.order.id}}'
+	);
+	assert.equal( fanInCatalog.groups[ 1 ].sourcePrefix, 'steps.ship' );
+	assert.equal(
+		fanInCatalog.groups[ 1 ].items[ 0 ].token,
+		'{{steps.ship.carrier}}'
+	);
+} );
+
+test( 'insertTemplateToken inserts at cursor, replaces selection, and appends by default', () => {
+	assert.deepEqual(
+		insertTemplateToken( 'Order # placed', '{{previous.id}}', 7, 7 ),
+		{ value: 'Order #{{previous.id}} placed', cursor: 22 }
+	);
+
+	assert.deepEqual(
+		insertTemplateToken( 'Order #XXX placed', '{{previous.id}}', 7, 10 ),
+		{ value: 'Order #{{previous.id}} placed', cursor: 22 }
+	);
+
+	assert.deepEqual( insertTemplateToken( 'Hi ', '{{initial.name}}' ), {
+		value: 'Hi {{initial.name}}',
+		cursor: 19,
+	} );
+} );
+
+test( 'validateStepInputs treats strings containing valid template tokens as populated', () => {
+	const logAbility = {
+		slug: 'baton/log',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			required: [ 'message' ],
+			properties: {
+				message: { type: 'string' },
+				recipient: { type: 'string', format: 'email' },
+			},
+		},
+	};
+
+	const templatedStep = {
+		input: {
+			message: '{{previous.order.id}}',
+			recipient: '{{previous.order.customer.email}}',
+		},
+		input_mappings: [],
+	};
+
+	const res = validateStepInputs( templatedStep, logAbility, 1 );
+	assert.equal( res.isValid, true );
+	assert.deepEqual( res.missing, [] );
+	assert.deepEqual( res.constraintIssues, {} );
+	assert.equal( res.templated.message, true );
+	assert.equal( res.templated.recipient, true );
+} );
+
+test( 'buildTokenTree nests objects, hoists sole wildcard array wrappers, and filters recursively', () => {
+	const items = [
+		{ path: 'orders', token: '{{previous.orders}}', label: 'orders', type: 'array' },
+		{ path: 'orders.*', token: '{{previous.orders.*}}', label: 'orders.*', type: 'array' },
+		{ path: 'orders.*.id', token: '{{previous.orders.*.id}}', label: 'orders.*.id', type: 'integer' },
+		{ path: 'orders.*.billing', token: '{{previous.orders.*.billing}}', label: 'orders.*.billing', type: 'object' },
+		{ path: 'orders.*.billing.email', token: '{{previous.orders.*.billing.email}}', label: 'orders.*.billing.email', type: 'string' },
+		{ path: 'orders.*.billing.first_name', token: '{{previous.orders.*.billing.first_name}}', label: 'orders.*.billing.first_name', type: 'string' },
+		{ path: 'total', token: '{{previous.total}}', label: 'total', type: 'integer' },
+	];
+
+	const tree = buildTokenTree( items, 'previous' );
+	assert.deepEqual(
+		tree.map( ( n ) => n.key ),
+		[ 'orders', 'total' ]
+	);
+
+	// Sole `*` wrapper is hoisted so `orders` expands directly into `id` & `billing`.
+	const ordersNode = tree[ 0 ];
+	assert.equal( ordersNode.type, 'array' );
+	assert.equal( ordersNode.token, '{{previous.orders}}' );
+	assert.equal( ordersNode.leafCount, 3 );
+	assert.deepEqual(
+		ordersNode.children.map( ( c ) => c.key ),
+		[ 'id', 'billing' ]
+	);
+	assert.equal( ordersNode.children[ 0 ].token, '{{previous.orders.*.id}}' );
+
+	const billingNode = ordersNode.children[ 1 ];
+	assert.equal( billingNode.leafCount, 2 );
+	assert.deepEqual(
+		billingNode.children.map( ( c ) => c.token ),
+		[ '{{previous.orders.*.billing.email}}', '{{previous.orders.*.billing.first_name}}' ]
+	);
+
+	// Filtering for `email` keeps only the orders -> billing -> email path.
+	const filtered = filterTokenTree( tree, 'email' );
+	assert.deepEqual(
+		filtered.map( ( n ) => n.key ),
+		[ 'orders' ]
+	);
+	assert.deepEqual(
+		filtered[ 0 ].children.map( ( n ) => n.key ),
+		[ 'billing' ]
+	);
+	assert.deepEqual(
+		filtered[ 0 ].children[ 0 ].children.map( ( n ) => n.key ),
+		[ 'email' ]
+	);
+} );
+
+test( 'getTemplateTokenCatalog includes earlier upstream ancestors as collapsed steps.<id> sections', () => {
+	const abilities = [
+		{
+			slug: 'core/get-user-info',
+			label: 'Get User Information',
+			output_paths: [
+				{ value: 'id', label: 'id', type: 'integer' },
+				{ value: 'name', label: 'name', type: 'string' },
+			],
+		},
+		{
+			slug: 'woocommerce/orders-query',
+			label: 'Query orders',
+			output_paths: [
+				{ value: 'total', label: 'total', type: 'integer' },
+			],
+		},
+		{
+			slug: 'baton/log',
+			label: 'Log entry',
+			output_paths: [],
+		},
+	];
+
+	const catalog = getTemplateTokenCatalog( {
+		stepIndex: 2,
+		steps: [
+			{ id: 'user_step', ability: 'core/get-user-info' },
+			{ id: 'orders_step', ability: 'woocommerce/orders-query' },
+			{ id: 'log_step', ability: 'baton/log' },
+		],
+		edges: [
+			{ source: 'input', target: 'user_step' },
+			{ source: 'user_step', target: 'orders_step' },
+			{ source: 'orders_step', target: 'log_step' },
+		],
+		abilities,
+		initialInput: {},
+	} );
+
+	assert.equal( catalog.groups.length, 2 );
+	// Direct parent is open by default with `previous` prefix.
+	assert.equal( catalog.groups[ 0 ].sourcePrefix, 'previous' );
+	assert.equal( catalog.groups[ 0 ].defaultOpen, true );
+	assert.equal( catalog.groups[ 0 ].tree[ 0 ].token, '{{previous.total}}' );
+
+	// Earlier ancestor (Step 1) is collapsed by default with `steps.user_step` prefix.
+	assert.equal( catalog.groups[ 1 ].sourcePrefix, 'steps.user_step' );
+	assert.equal( catalog.groups[ 1 ].defaultOpen, false );
+	assert.deepEqual(
+		catalog.groups[ 1 ].tree.map( ( n ) => n.token ),
+		[ '{{steps.user_step.id}}', '{{steps.user_step.name}}' ]
+	);
+
+	// Custom-path source options pair readable step labels with internal prefixes.
+	assert.deepEqual( catalog.sources, [
+		{ prefix: 'previous', label: 'Previous · Step 2 · Query orders' },
+		{
+			prefix: 'steps.user_step',
+			label: 'Step 1 · Get User Information',
+		},
+		{ prefix: 'initial', label: 'Workflow input' },
+	] );
+} );
+
+test( 'isFieldOverriddenByWire flags non-empty static/templated object fields wired by a Data Filter', () => {
+	const wire = {
+		target: 'message',
+		sourceKind: 'step',
+		upstreamStepNumber: 2,
+		sourcePath: 'total',
+	};
+
+	// Templated string + Data Filter wire -> overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire,
+		} ),
+		true
+	);
+
+	// Plain static string + Data Filter wire -> overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Static fallback',
+			hasKey: true,
+			wire,
+		} ),
+		true
+	);
+
+	// Empty placeholder string on a wired field -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: '',
+			hasKey: true,
+			wire,
+		} ),
+		false
+	);
+
+	// Unwired field -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire: null,
+		} ),
+		false
+	);
+
+	// Legacy use_previous_output (static wins) -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire: { ...wire, isLegacyPrevious: true },
+		} ),
+		false
+	);
+
+	// Scalar ability (static scalar wins over mapping) -> NOT overridden.
+	assert.equal(
+		isFieldOverriddenByWire( {
+			value: 'Total: {{previous.total}}',
+			hasKey: true,
+			wire,
+			isScalar: true,
+		} ),
+		false
+	);
 } );

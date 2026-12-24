@@ -610,4 +610,73 @@ class Test_Utility_Abilities extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'No saved value found for label', $clean_miss->get_error_message() );
 		$this->assertStringNotContainsString( 'Storage error:', $clean_miss->get_error_message() );
 	}
+
+	/**
+	 * Workflow string templating works out of the box with baton/log.message
+	 * and baton/save-output.label without any utility-specific schema changes.
+	 */
+	public function test_utilities_receive_interpolated_string_templates_in_workflows(): void {
+		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
+			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
+		}
+		$registration_error = baton_tests_ensure_abilities_registered();
+		if ( '' !== $registration_error ) {
+			$this->fail( $registration_error );
+		}
+
+		$definition = array(
+			'initial_input' => array(
+				'channel' => 'checkout',
+			),
+			'steps'         => array(
+				array(
+					'id'      => 'produce',
+					'ability' => 'baton-test/order-producer',
+					'input'   => array(),
+				),
+				array(
+					'id'      => 'log_order',
+					'ability' => 'baton/log',
+					'input'   => array(
+						'message' => 'Order #{{previous.order.id}}: placed by {{previous.order.customer.name}} via {{initial.channel}}',
+					),
+				),
+				array(
+					'id'      => 'save_order',
+					'ability' => 'baton/save-output',
+					'input'   => array(
+						'label' => 'order-{{steps.produce.order.id}}',
+						'value' => 'Logged {{previous.logged}}',
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition, 55 );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertCount( 3, $report['steps'] );
+		$this->assertTrue( $report['steps'][1]['output']['logged'] );
+		$this->assertSame( 'order-123', $report['steps'][2]['output']['label'] );
+
+		global $wpdb;
+		$log_id = (int) $report['steps'][1]['output']['id'];
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test helper.
+		$log_row = $wpdb->get_row(
+			$wpdb->prepare(
+				'SELECT label, value FROM ' . Baton_Saved_Values::table_name() . ' WHERE id = %d', // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- identifier from plugin prefix.
+				$log_id
+			),
+			ARRAY_A
+		);
+
+		$expected_message = 'Order #123: placed by Test Buyer via checkout';
+		$this->assertSame( $expected_message, $log_row['label'] );
+		$stored_log = json_decode( (string) $log_row['value'], true );
+		$this->assertSame( $expected_message, $stored_log['message'] );
+
+		$saved = Baton_Saved_Values::find( 'order-123', 55 );
+		$this->assertIsArray( $saved );
+		$this->assertSame( 'Logged true', $saved['value'] );
+	}
 }

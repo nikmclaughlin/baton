@@ -1171,4 +1171,160 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		);
 	}
 
+	public function test_string_templating_resolves_top_level_nested_and_scalar_inputs(): void {
+		$definition = array(
+			'initial_input' => array(
+				'env' => 'prod',
+			),
+			'steps'         => array(
+				array(
+					'id'      => 'order',
+					'ability' => 'baton-test/order-producer',
+					'input'   => array(),
+				),
+				array(
+					'id'      => 'nested_echo',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'headline' => 'Order #{{previous.order.id}} ({{previous.order.status}})',
+						'nested'   => array(
+							'to'      => '{{previous.order.customer.email}}',
+							'subject' => '[{{initial.env}}] Thanks, {{previous.order.customer.name}}!',
+							'literal' => 'Keep {{customer_name}} and \{{previous.order.id}}',
+						),
+					),
+				),
+				array(
+					'id'      => 'scalar_upper',
+					'ability' => 'baton-test/uppercase',
+					'input'   => '{{previous.headline}} / {{initial.env}}',
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertCount( 3, $report['steps'] );
+
+		$step2_out = $report['steps'][1]['output'];
+		$this->assertSame( 'Order #123 (processing)', $step2_out['headline'] );
+		$this->assertSame( 'buyer@example.com', $step2_out['nested']['to'] );
+		$this->assertSame( '[prod] Thanks, Test Buyer!', $step2_out['nested']['subject'] );
+		$this->assertSame( 'Keep {{customer_name}} and {{previous.order.id}}', $step2_out['nested']['literal'] );
+		$this->assertSame( array(), $report['steps'][1]['warnings'] );
+
+		$this->assertSame( 'ORDER #123 (PROCESSING) / PROD', $report['steps'][2]['output'] );
+		$this->assertSame( array(), $report['steps'][2]['warnings'] );
+	}
+
+	public function test_string_templating_unresolved_tokens_warn_without_aborting(): void {
+		$definition = array(
+			'initial_input' => array(),
+			'steps'         => array(
+				array(
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'greeting' => 'Hello {{previous.missing}} / {{initial.absent}}',
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertSame( 'Hello  / ', $report['steps'][0]['output']['greeting'] );
+		$this->assertCount( 2, $report['steps'][0]['warnings'] );
+		$this->assertStringContainsString( '{{previous.missing}}', $report['steps'][0]['warnings'][0] );
+		$this->assertStringContainsString( '{{initial.absent}}', $report['steps'][0]['warnings'][1] );
+	}
+
+	public function test_string_templating_supports_steps_prefix_across_dag_fan_in(): void {
+		$definition = array(
+			'initial_input' => array( 'currency' => 'USD' ),
+			'steps'         => array(
+				array(
+					'id'      => 'left',
+					'ability' => 'baton-test/multiply',
+					'input'   => array( 'number' => 5, 'factor' => 4 ),
+				),
+				array(
+					'id'      => 'right',
+					'ability' => 'baton-test/append-tag',
+					'input'   => array( 'text' => 'Invoice', 'tag' => 'paid' ),
+				),
+				array(
+					'id'      => 'join',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'summary' => '{{steps.right.text}}: {{steps.left.result}} {{initial.currency}}',
+					),
+				),
+			),
+			'edges'         => array(
+				array( 'source' => 'input', 'target' => 'left' ),
+				array( 'source' => 'input', 'target' => 'right' ),
+				array( 'source' => 'left', 'target' => 'join' ),
+				array( 'source' => 'right', 'target' => 'join' ),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertSame( 'Invoice [paid]: 20 USD', $report['steps'][2]['output']['summary'] );
+		$this->assertSame( array(), $report['steps'][2]['warnings'] );
+	}
+
+	public function test_save_definition_preserves_escaped_tokens_and_scalar_string_templates(): void {
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_title'  => 'Template Persistence Test',
+				'post_status' => 'publish',
+			)
+		);
+
+		$definition = array(
+			'initial_input' => array( 'name' => 'Baton' ),
+			'steps'         => array(
+				array(
+					'id'      => 'step_obj',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'text' => "Line 1: \\{{initial.name}}\nLine 2: {{initial.name}}",
+					),
+				),
+				array(
+					'id'      => 'step_scalar',
+					'ability' => 'baton-test/uppercase',
+					'input'   => 'hi {{initial.name}}',
+				),
+			),
+		);
+
+		Baton_Workflow_CPT::save_definition( $post_id, $definition );
+		$reloaded = Baton_Workflow_CPT::get_definition( $post_id );
+
+		$this->assertSame(
+			"Line 1: \\{{initial.name}}\nLine 2: {{initial.name}}",
+			$reloaded['steps'][0]['input']['text']
+		);
+		$this->assertSame( 'hi {{initial.name}}', $reloaded['steps'][1]['input'] );
+
+		$report = Baton_Workflow_Runner::run( $reloaded );
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertSame(
+			"Line 1: {{initial.name}}\nLine 2: Baton",
+			$report['steps'][0]['output']['text']
+		);
+		$this->assertSame( 'HI BATON', $report['steps'][1]['output'] );
+
+		wp_delete_post( $post_id, true );
+	}
+
 }

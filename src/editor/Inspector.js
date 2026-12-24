@@ -449,6 +449,7 @@ function StepTab( {
 	steps,
 	edges,
 	abilities,
+	initialInput,
 	runReport,
 	onUpdateStep,
 	onDuplicateStep,
@@ -562,6 +563,7 @@ function StepTab( {
 					steps={ steps }
 					edges={ edges }
 					abilities={ abilities }
+					initialInput={ initialInput }
 					onChange={ ( nextInput ) =>
 						onUpdateStep( stepIndex, { input: nextInput } )
 					}
@@ -1281,6 +1283,7 @@ export default function Inspector( {
 						steps={ steps }
 						edges={ edges }
 						abilities={ abilities }
+						initialInput={ initialInput }
 						runReport={ runReport }
 						onUpdateStep={ onUpdateStep }
 						onDuplicateStep={ onDuplicateStep }
