@@ -86,11 +86,27 @@ function RunConsoleTab( {
 		copyWithFeedback( 'trace', payload );
 	};
 
-	const handleCopyStepOutput = ( key, output ) => {
-		if ( output === undefined ) {
+	const handleCopyJson = ( key, value ) => {
+		if ( value === undefined ) {
 			return;
 		}
-		copyWithFeedback( key, stringifyJson( output ) );
+		copyWithFeedback( key, stringifyJson( value ) );
+	};
+
+	const handlePreKeyDown = ( event ) => {
+		if (
+			( event.metaKey || event.ctrlKey ) &&
+			! event.altKey &&
+			! event.shiftKey &&
+			event.key.toLowerCase() === 'a'
+		) {
+			const selection =
+				event.currentTarget.ownerDocument?.defaultView?.getSelection?.();
+			if ( selection ) {
+				event.preventDefault();
+				selection.selectAllChildren( event.currentTarget );
+			}
+		}
 	};
 
 	// Keep the test input synced to workflow initialInput until the user types
@@ -265,7 +281,13 @@ function RunConsoleTab( {
 							{ reportSteps.map( ( step, idx ) => {
 								const stepIdx = Number( step?.index ?? idx );
 								const stepCopyKey = `step-${ idx }`;
+								const stepInputCopyKey = `step-${ idx }-input`;
+								const stepOutputCopyKey = `step-${ idx }-output`;
 								const isStepCopied = copiedKey === stepCopyKey;
+								const isInputCopied =
+									copiedKey === stepInputCopyKey;
+								const isOutputCopied =
+									copiedKey === stepOutputCopyKey;
 								const warnings = Array.isArray( step?.warnings )
 									? step.warnings
 									: [];
@@ -318,52 +340,47 @@ function RunConsoleTab( {
 												</span>
 											) }
 											<span className="baton-console__step-actions">
-												{ step?.output !==
-													undefined && (
-													<button
-														type="button"
-														className="baton-console__step-btn"
-														aria-label={
-															isStepCopied
-																? sprintf(
-																		/* translators: %d: 1-based step number */
-																		__(
-																			'Copied Step %d output',
-																			'baton'
-																		),
-																		stepIdx +
-																			1
-																  )
-																: sprintf(
-																		/* translators: %d: 1-based step number */
-																		__(
-																			'Copy Step %d output',
-																			'baton'
-																		),
-																		stepIdx +
-																			1
-																  )
-														}
-														onClick={ ( event ) => {
-															event.preventDefault();
-															event.stopPropagation();
-															handleCopyStepOutput(
-																stepCopyKey,
-																step.output
-															);
-														} }
-													>
-														{ isStepCopied
-															? __(
-																	'Copied',
-																	'baton'
+												<button
+													type="button"
+													className="baton-console__step-btn"
+													aria-label={
+														isStepCopied
+															? sprintf(
+																	/* translators: %d: 1-based step number */
+																	__(
+																		'Copied Step %d data',
+																		'baton'
+																	),
+																	stepIdx + 1
 															  )
-															: __(
-																	'Copy output',
-																	'baton'
-															  ) }
-													</button>
-												) }
+															: sprintf(
+																	/* translators: %d: 1-based step number */
+																	__(
+																		'Copy Step %d data',
+																		'baton'
+																	),
+																	stepIdx + 1
+															  )
+													}
+													onClick={ ( event ) => {
+														event.preventDefault();
+														event.stopPropagation();
+														handleCopyJson(
+															stepCopyKey,
+															step
+														);
+													} }
+												>
+													{ isStepCopied
+														? __(
+																'Copied',
+																'baton'
+														  )
+														: __(
+																'Copy step',
+																'baton'
+														  ) }
+												</button>
 												<button
 													type="button"
 													className="baton-console__step-btn baton-console__inspect-btn"
@@ -402,13 +419,71 @@ function RunConsoleTab( {
 											) ) }
 											{ step?.input !== undefined && (
 												<>
-													<div className="baton-console__io-label">
-														{ __(
-															'Resolved input',
-															'baton'
-														) }
+													<div className="baton-console__io-head">
+														<span className="baton-console__io-label">
+															{ __(
+																'Resolved input',
+																'baton'
+															) }
+														</span>
+														<button
+															type="button"
+															className="baton-console__link-btn"
+															aria-label={
+																isInputCopied
+																	? sprintf(
+																			/* translators: %d: 1-based step number */
+																			__(
+																				'Copied Step %d resolved input',
+																				'baton'
+																			),
+																			stepIdx +
+																				1
+																	  )
+																	: sprintf(
+																			/* translators: %d: 1-based step number */
+																			__(
+																				'Copy Step %d resolved input',
+																				'baton'
+																			),
+																			stepIdx +
+																				1
+																	  )
+															}
+															onClick={ () =>
+																handleCopyJson(
+																	stepInputCopyKey,
+																	step.input
+																)
+															}
+														>
+															{ isInputCopied
+																? __(
+																		'Copied',
+																		'baton'
+																  )
+																: __(
+																		'Copy',
+																		'baton'
+																  ) }
+														</button>
 													</div>
-													<pre className="baton-console__pre">
+													{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
+													<pre
+														className="baton-console__pre"
+														tabIndex={ 0 }
+														aria-label={ sprintf(
+															/* translators: %d: 1-based step number */
+															__(
+																'Step %d resolved input JSON',
+																'baton'
+															),
+															stepIdx + 1
+														) }
+														onKeyDown={
+															handlePreKeyDown
+														}
+													>
 														{ stringifyJson(
 															step.input
 														) }
@@ -417,13 +492,71 @@ function RunConsoleTab( {
 											) }
 											{ step?.output !== undefined && (
 												<>
-													<div className="baton-console__io-label">
-														{ __(
-															'Output',
-															'baton'
-														) }
+													<div className="baton-console__io-head">
+														<span className="baton-console__io-label">
+															{ __(
+																'Output',
+																'baton'
+															) }
+														</span>
+														<button
+															type="button"
+															className="baton-console__link-btn"
+															aria-label={
+																isOutputCopied
+																	? sprintf(
+																			/* translators: %d: 1-based step number */
+																			__(
+																				'Copied Step %d output',
+																				'baton'
+																			),
+																			stepIdx +
+																				1
+																	  )
+																	: sprintf(
+																			/* translators: %d: 1-based step number */
+																			__(
+																				'Copy Step %d output',
+																				'baton'
+																			),
+																			stepIdx +
+																				1
+																	  )
+															}
+															onClick={ () =>
+																handleCopyJson(
+																	stepOutputCopyKey,
+																	step.output
+																)
+															}
+														>
+															{ isOutputCopied
+																? __(
+																		'Copied',
+																		'baton'
+																  )
+																: __(
+																		'Copy',
+																		'baton'
+																  ) }
+														</button>
 													</div>
-													<pre className="baton-console__pre">
+													{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
+													<pre
+														className="baton-console__pre"
+														tabIndex={ 0 }
+														aria-label={ sprintf(
+															/* translators: %d: 1-based step number */
+															__(
+																'Step %d output JSON',
+																'baton'
+															),
+															stepIdx + 1
+														) }
+														onKeyDown={
+															handlePreKeyDown
+														}
+													>
 														{ stringifyJson(
 															step.output
 														) }
