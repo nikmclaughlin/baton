@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
 	buildAbilityTargetTree,
 	buildDataFilterSourceTree,
-	buildOptionalFieldsTree,
 	buildTokenTree,
 	canUseFormMode,
 	classifyField,
@@ -1019,41 +1018,6 @@ test( 'getAncestorNodeIdsForPath and hasTreePath locate nested paths for auto-ex
 	assert.equal( hasTreePath( tree, 'orders' ), true );
 	assert.equal( hasTreePath( tree, 'orders.*.billing.email' ), true );
 	assert.equal( hasTreePath( tree, 'custom.path' ), false );
-} );
-
-test( 'buildOptionalFieldsTree formats human-readable labels and filters by label or raw key', () => {
-	const optionalProps = [
-		{
-			key: 'billing_email',
-			schema: { type: 'string', format: 'email' },
-		},
-		{
-			key: 'order_status',
-			schema: { type: 'string', enum: [ 'pending', 'completed' ] },
-		},
-		{
-			key: 'per_page',
-			schema: { type: 'integer', minimum: 1 },
-		},
-	];
-
-	const res = buildOptionalFieldsTree( optionalProps );
-	assert.equal( res.totalItems, 3 );
-	assert.equal( res.tree[ 0 ].label, 'Billing email' );
-	assert.equal( res.tree[ 0 ].path, 'billing_email' );
-	assert.equal( res.tree[ 0 ].type, 'string' );
-	assert.equal( res.tree[ 1 ].type, 'enum' );
-	assert.equal( res.tree[ 2 ].type, 'integer' );
-
-	// Search matches both human label and raw snake_case key.
-	assert.deepEqual(
-		filterTokenTree( res.tree, 'billing_email' ).map( ( n ) => n.path ),
-		[ 'billing_email' ]
-	);
-	assert.deepEqual(
-		filterTokenTree( res.tree, 'order status' ).map( ( n ) => n.path ),
-		[ 'order_status' ]
-	);
 } );
 
 test( 'sanitizeCustomFieldPath trims dots, strips unsafe characters, and honors allowWildcard', () => {

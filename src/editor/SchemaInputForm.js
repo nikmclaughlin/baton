@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import {
 	Button,
+	ComboboxControl,
 	FormTokenField,
 	Notice,
 	SelectControl,
@@ -22,7 +23,6 @@ import { __, _n, sprintf } from '@wordpress/i18n';
 import FieldPathPicker from './FieldPathPicker';
 import { formatStepInput, parseStepInput, stringifyJson } from './utils';
 import {
-	buildOptionalFieldsTree,
 	canUseFormMode,
 	classifyField,
 	formatFieldLabel,
@@ -897,8 +897,16 @@ function LeafField( {
  */
 function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 	const [ open, setOpen ] = useState( defaultOpen );
-	const optionalTree = useMemo(
-		() => buildOptionalFieldsTree( optionalProps ),
+	const [ resetKey, setResetKey ] = useState( 0 );
+
+	const comboboxOptions = useMemo(
+		() =>
+			optionalProps.map( ( prop ) => ( {
+				value: prop.key,
+				label: `${ formatFieldLabel( prop.key, prop.schema ) } (${
+					prop.key
+				} · ${ shortTypeHint( prop.schema ) })`,
+			} ) ),
 		[ optionalProps ]
 	);
 
@@ -906,7 +914,7 @@ function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 		return null;
 	}
 
-	const usePopover = optionalProps.length > 6;
+	const useCombobox = optionalProps.length > 6;
 
 	return (
 		<div className="baton-schema-optional">
@@ -932,29 +940,31 @@ function OptionalFieldPicker( { optionalProps, defaultOpen, onAddField } ) {
 			</button>
 			{ open && (
 				<div className="baton-schema-optional__body">
-					{ usePopover ? (
+					{ useCombobox ? (
 						<div className="baton-schema-optional__picker">
-							<FieldPathPicker
-								mode="select"
+							<ComboboxControl
+								key={ resetKey }
 								label={ __( 'Add optional field', 'baton' ) }
 								hideLabelFromVision
-								value=""
-								tree={ optionalTree.tree }
-								totalItems={ optionalTree.totalItems }
-								leafCount={ optionalTree.leafCount }
+								__nextHasNoMarginBottom
+								value={ null }
+								allowReset={ false }
+								expandOnFocus
 								placeholder={ __(
-									'+ Add optional field…',
+									'Search optional fields…',
 									'baton'
 								) }
-								allowCustomPath={ false }
-								clearable={ false }
-								popoverPlacement="bottom-end"
+								options={ comboboxOptions }
 								onChange={ ( key ) => {
+									if ( ! key ) {
+										return;
+									}
 									const found = optionalProps.find(
 										( p ) => p.key === key
 									);
 									if ( found ) {
 										onAddField( found );
+										setResetKey( ( n ) => n + 1 );
 									}
 								} }
 							/>

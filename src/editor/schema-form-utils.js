@@ -213,8 +213,8 @@ function countTreeLeaves( nodes ) {
  * carry template tokens (`{{prefix.path}}`); when omitted or empty, nodes carry
  * raw dot paths (`orders.*.id`, `where.type`) for Select-mode pickers.
  *
- * @param {Array<{ path: string, token?: string, label?: string, displayLabel?: string, type?: string }>} items        Flat path items.
- * @param {string}                                                                                        sourcePrefix Optional template token root prefix.
+ * @param {Array<{ path: string, token?: string, label?: string, type?: string }>} items        Flat path items.
+ * @param {string}                                                                 sourcePrefix Optional template token root prefix.
  * @return {Array<{ id: string, key: string, label: string, path: string, token: string, type: string, children: Array, leafCount: number }>}
  */
 export function buildTokenTree( items, sourcePrefix = '' ) {
@@ -265,10 +265,7 @@ export function buildTokenTree( items, sourcePrefix = '' ) {
 				node = {
 					id: buildNodeId( accPath ),
 					key: seg,
-					label:
-						isTarget && item.displayLabel
-							? item.displayLabel
-							: formatSegmentLabel( seg ),
+					label: formatSegmentLabel( seg ),
 					path: accPath,
 					token: buildNodeToken(
 						accPath,
@@ -283,9 +280,6 @@ export function buildTokenTree( items, sourcePrefix = '' ) {
 				parent.children.push( node );
 			} else if ( isTarget ) {
 				node.token = buildNodeToken( accPath, item.token );
-				if ( item.displayLabel ) {
-					node.label = item.displayLabel;
-				}
 				if ( item.type ) {
 					node.type = item.type;
 				}
@@ -592,44 +586,6 @@ export function buildAbilityTargetTree( ability ) {
 		label: t.label,
 		type: t.type,
 	} ) );
-	const tree = buildTokenTree( items, '' );
-	return {
-		items,
-		tree,
-		leafCount: countTreeLeaves( tree ),
-		totalItems: items.length,
-	};
-}
-
-/**
- * Build a flat, searchable field tree for SchemaInputForm's optional-property
- * picker when an object level declares more than 6 optional properties.
- *
- * @param {Array<{ key: string, schema: Object }>} optionalProps Inactive optional properties.
- * @return {{ items: Array, tree: Array, leafCount: number, totalItems: number }}
- */
-export function buildOptionalFieldsTree( optionalProps ) {
-	if ( ! Array.isArray( optionalProps ) || optionalProps.length === 0 ) {
-		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
-	}
-	const items = optionalProps.map( ( prop ) => {
-		let type = 'json';
-		if ( Array.isArray( prop.schema?.enum ) && prop.schema.enum.length ) {
-			type = 'enum';
-		} else {
-			const info = normalizeSchemaTypes( prop.schema );
-			if ( info.isMixed ) {
-				type = 'any';
-			} else if ( info.primaryType ) {
-				type = info.primaryType;
-			}
-		}
-		return {
-			path: prop.key,
-			displayLabel: formatFieldLabel( prop.key, prop.schema ),
-			type,
-		};
-	} );
 	const tree = buildTokenTree( items, '' );
 	return {
 		items,

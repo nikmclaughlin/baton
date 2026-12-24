@@ -8,10 +8,9 @@
  * - `mode="insert"` (SchemaInputForm string templating): compact `{}` button
  *   trigger, multi-step collapsible sections (`Previous`, earlier upstream
  *   steps, `Workflow input`), inserts `{{prefix.path}}` at the input cursor.
- * - `mode="select"` (Data Filters, Loop, large Optional Field lists):
- *   combobox-style trigger displaying the selected dot path (with clear
- *   action), single-source collapsible tree, selects raw dot paths
- *   (`orders.*.id`, `where.type`).
+ * - `mode="select"` (Data Filters and Loop): combobox-style trigger displaying
+ *   the selected dot path (with clear action), single-source collapsible tree,
+ *   selects raw dot paths (`orders.*.id`, `where.type`).
  */
 
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
