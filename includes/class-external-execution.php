@@ -19,12 +19,13 @@ if ( ! defined( 'ABSPATH' ) ) {
  * ability's execute callback), and writes a saved-values log row for every
  * such run.
  *
- * The REST channel is observed (core owns the run controller): the
- * rest_request_before_callbacks / rest_request_after_callbacks filters
- * bracket the window (permission callback + handler) in which the workflow
- * ability executes. The marker is keyed by request object, so concurrent or
- * nested internal dispatches in the same PHP process cannot bleed into each
- * other and sequential requests clean up after themselves.
+ * The REST channel is observed (core owns the run controller): a late
+ * rest_dispatch_request filter executes core's matched run callback inside a
+ * try/finally block while tagging the WP_REST_Request object's attributes and
+ * tracking it via WeakReference (with a shutdown reset as belt-and-braces).
+ * That guarantees immediate cleanup even if an exception or Error escapes
+ * mid-dispatch, avoids spl_object_id() reuse hazards, and keeps concurrent or
+ * nested internal dispatches isolated.
  *
  * Baton-owned channels that call the runner directly (B3: WP-CLI's
  * `wp baton run`, B4: MCP tool calls whose tool handler Baton itself
@@ -43,61 +44,98 @@ final class Baton_External_Execution {
 	private const RUN_ROUTE_PATTERN = '#^wp-abilities/v1/abilities/(?P<name>[a-zA-Z0-9\-\/]+?)/run$#';
 
 	/**
-	 * Workflow ability names currently executing under the core abilities
-	 * run route, keyed by request object id.
-	 *
-	 * @var array<int, string>
+	 * WP_REST_Request attribute key storing the matched workflow ability name
+	 * while the request is executing under the core Abilities run route.
 	 */
-	private static $rest_dispatching = array();
+	public const REQUEST_ATTRIBUTE = '_baton_external_rest_ability';
+
+	/**
+	 * Weak references to WP_REST_Request objects currently executing under
+	 * the core Abilities run route, keyed by monotonic dispatch token.
+	 *
+	 * The marker itself lives on each WP_REST_Request's attributes; holding
+	 * only WeakReferences avoids spl_object_id() reuse hazards and ensures
+	 * markers die automatically with their request object.
+	 *
+	 * @var array<int, WeakReference<WP_REST_Request>>
+	 */
+	private static $active_requests = array();
+
+	/**
+	 * Monotonic dispatch token counter so concurrent or nested dispatches
+	 * never collide on array keys.
+	 *
+	 * @var int
+	 */
+	private static $next_token = 0;
 
 	/**
 	 * Register hooks.
 	 */
 	public static function register(): void {
-		add_filter( 'rest_request_before_callbacks', array( self::class, 'mark_rest_dispatching' ), 10, 3 );
-		add_filter( 'rest_request_after_callbacks', array( self::class, 'unmark_rest_dispatching' ), 10, 3 );
+		add_filter( 'rest_dispatch_request', array( self::class, 'dispatch_rest_ability' ), PHP_INT_MAX, 4 );
+		add_action( 'shutdown', array( self::class, 'reset' ) );
 	}
 
 	/**
-	 * Flag a matched request that runs a Baton workflow ability's run route.
+	 * Execute a matched Baton workflow ability's core REST run handler while
+	 * marking the WP_REST_Request object in a try/finally block.
 	 *
-	 * Fires for every matched REST request — even when the permission
-	 * callback later refuses — so the marker is cleared by the paired
-	 * after-callbacks filter in every dispatch outcome.
+	 * Runs late on `rest_dispatch_request` so earlier filters (caching,
+	 * halting, auth wrappers) can short-circuit first. Marking on the
+	 * request's own attributes inside try/finally guarantees immediate
+	 * cleanup even if an exception or Error escapes mid-dispatch (where
+	 * WP_REST_Server::dispatch() skips both rest_request_after_callbacks
+	 * and popping its internal $dispatching_requests reference).
 	 *
-	 * @param WP_REST_Response|WP_Error|mixed $response Current response (untouched).
-	 * @param array<string, mixed>            $handler  Matched route handler.
-	 * @param WP_REST_Request                 $request  Request being dispatched.
-	 * @return mixed Unchanged response.
+	 * @param mixed                $dispatch_result Prior dispatch result, or null to continue.
+	 * @param WP_REST_Request      $request         Request being dispatched.
+	 * @param string               $route           Matched route regex.
+	 * @param array<string, mixed> $handler         Matched route handler.
+	 * @return mixed Dispatch result.
 	 */
-	public static function mark_rest_dispatching( $response, $handler, $request ) {
-		if ( ! $request instanceof WP_REST_Request ) {
-			return $response;
+	public static function dispatch_rest_ability( $dispatch_result, $request, $route, $handler ) {
+		if ( null !== $dispatch_result || ! $request instanceof WP_REST_Request ) {
+			return $dispatch_result;
 		}
 
 		$ability_name = self::workflow_ability_name_from_route( $request );
-
-		if ( null !== $ability_name ) {
-			self::$rest_dispatching[ spl_object_id( $request ) ] = $ability_name;
+		if ( null === $ability_name ) {
+			return $dispatch_result;
 		}
 
-		return $response;
-	}
-
-	/**
-	 * Clear the per-request flag.
-	 *
-	 * @param WP_REST_Response|WP_Error|mixed $response Response after callbacks (untouched).
-	 * @param array<string, mixed>            $handler  Matched route handler.
-	 * @param WP_REST_Request|mixed           $request  Request that finished.
-	 * @return mixed Unchanged response.
-	 */
-	public static function unmark_rest_dispatching( $response, $handler, $request ) {
-		if ( $request instanceof WP_REST_Request ) {
-			unset( self::$rest_dispatching[ spl_object_id( $request ) ] );
+		if ( ! is_array( $handler ) || empty( $handler['callback'] ) || ! is_callable( $handler['callback'] ) ) {
+			return $dispatch_result;
 		}
 
-		return $response;
+		$attributes         = $request->get_attributes();
+		$had_attribute      = array_key_exists( self::REQUEST_ATTRIBUTE, $attributes );
+		$previous_attribute = $had_attribute ? $attributes[ self::REQUEST_ATTRIBUTE ] : null;
+
+		$attributes[ self::REQUEST_ATTRIBUTE ] = $ability_name;
+		$request->set_attributes( $attributes );
+
+		$token                           = ++self::$next_token;
+		self::$active_requests[ $token ] = WeakReference::create( $request );
+
+		try {
+			$result = call_user_func( $handler['callback'], $request );
+		} finally {
+			unset( self::$active_requests[ $token ] );
+
+			$current_attributes = $request->get_attributes();
+			if ( $had_attribute ) {
+				$current_attributes[ self::REQUEST_ATTRIBUTE ] = $previous_attribute;
+			} else {
+				unset( $current_attributes[ self::REQUEST_ATTRIBUTE ] );
+			}
+			$request->set_attributes( $current_attributes );
+		}
+
+		// A null return from rest_dispatch_request tells WP_REST_Server to
+		// invoke $handler['callback'] a second time; normalize null to an
+		// empty response to match WP_REST_Server::respond_to_request().
+		return null === $result ? rest_ensure_response( null ) : $result;
 	}
 
 	/**
@@ -109,7 +147,41 @@ final class Baton_External_Execution {
 	 * @return bool
 	 */
 	public static function is_rest_triggered( string $ability_name ): bool {
-		return in_array( $ability_name, self::$rest_dispatching, true );
+		foreach ( self::$active_requests as $token => $ref ) {
+			$request = $ref->get();
+
+			if ( ! $request instanceof WP_REST_Request ) {
+				unset( self::$active_requests[ $token ] );
+				continue;
+			}
+
+			$attributes = $request->get_attributes();
+			if ( isset( $attributes[ self::REQUEST_ATTRIBUTE ] ) && $ability_name === $attributes[ self::REQUEST_ATTRIBUTE ] ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Clear any active REST dispatch markers (belt-and-braces shutdown guard).
+	 */
+	public static function reset(): void {
+		foreach ( self::$active_requests as $ref ) {
+			$request = $ref->get();
+			if ( ! $request instanceof WP_REST_Request ) {
+				continue;
+			}
+
+			$attributes = $request->get_attributes();
+			if ( array_key_exists( self::REQUEST_ATTRIBUTE, $attributes ) ) {
+				unset( $attributes[ self::REQUEST_ATTRIBUTE ] );
+				$request->set_attributes( $attributes );
+			}
+		}
+
+		self::$active_requests = array();
 	}
 
 	/**
