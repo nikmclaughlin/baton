@@ -207,6 +207,7 @@ src/
   editor/NodeView.js      # Freeform 2D node canvas (@ui-sdk/core) + Ability Inserter
   editor/canvas-engine.js # @ui-sdk/core viewport/move/connect/lasso/snap/auto-arrange engine
   editor/Inspector.js     # Collapsible right Inspector (Workflow | Input / Step / Data filter)
+  editor/FieldPathPicker.js    # Shared collapsible nested field tree picker (Insert & Select modes)
   editor/SchemaInputForm.js    # WP-native schema-driven static input form + Form/JSON toggle
   editor/schema-form-utils.js  # Pure JSON Schema introspection, path helpers & wire-aware validation
   editor/ConsoleDrawer.js # Collapsible bottom Dev Console drawer (Run tab + registered tabs)
@@ -276,7 +277,7 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 1. **Minimize scope** — Baton is a thin orchestration layer; avoid reimplementing ability logic that belongs in other plugins.
 2. **Abilities API first** — Gate features on `function_exists( 'wp_get_abilities' )`; do not assume abilities from specific plugins except in docs/examples.
 3. **Editor changes** — Always run `npm run build` and commit updated `build/` if the repo ships prebuilt assets.
-4. **Select controls** — Use native `<select>` + `<optgroup>` for grouped ability lists; use `SelectControl` only for flat option lists (e.g. mapping source/target).
+4. **Select & picker controls** — Use `FieldPathPicker` (`src/editor/FieldPathPicker.js`) for nested schema paths (string templating, Data Filter source/target, Loop "Iterate over"); use WP `ComboboxControl` for long flat lists (`> 6` optional fields); use `SelectControl` for short flat lists (e.g. schema enums); use native `<select>` + `<optgroup>` for grouped ability lists.
 5. **Secrets** — Never commit API keys; workflow definitions may contain site-specific static input.
 6. **Tests** — `composer test` via wp-env (`npm run test:php`); manual smoke: save workflow, run from edit screen, nest `baton/workflow-{id}` in another workflow. Test DDL on `baton_saved_values` must go through the shared `Baton_Test_Table_State_Trait::drop_baton_table()` (the PHPUnit harness rewrites `DROP TABLE` to `DROP TEMPORARY TABLE`, which cannot remove the real table wp-env's tests-environment plugin activation creates).
 7. **WP 6.9 registration gate** — Save-time ability registration is a `_doing_it_wrong` no-op outside `wp_abilities_api_init` (see the note above); when writing tests around workflow saves, expect those notices and don't assert the ability exists immediately after save.
