@@ -363,14 +363,6 @@ final class Baton_Admin {
 			array( 'baton-admin' ),
 			BATON_VERSION
 		);
-		// Built editor CSS (wp-scripts emits style-index.css from src/editor/style.css).
-		// Enqueued only on edit/new screens.
-		wp_register_style(
-			'baton-editor-build',
-			BATON_URL . 'build/style-index.css',
-			array( 'baton-editor' ),
-			BATON_VERSION
-		);
 
 		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : 'list'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
@@ -428,13 +420,26 @@ final class Baton_Admin {
 			return;
 		}
 
-		$asset = include $asset_file;
+		$asset         = include $asset_file;
+		$asset_version = isset( $asset['version'] ) && is_string( $asset['version'] )
+			? $asset['version']
+			: BATON_VERSION;
+
+		// Built editor CSS (wp-scripts emits style-index.css from src/editor/style.css).
+		// Version with the webpack asset hash (matching build/index.js) so browser
+		// caches never pair newly built JS markup with stale pre-build CSS.
+		wp_register_style(
+			'baton-editor-build',
+			BATON_URL . 'build/style-index.css',
+			array( 'baton-editor' ),
+			$asset_version
+		);
 
 		wp_enqueue_script(
 			'baton-editor',
 			$script_url,
 			$asset['dependencies'],
-			$asset['version'],
+			$asset_version,
 			true
 		);
 

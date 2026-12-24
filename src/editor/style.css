@@ -2194,27 +2194,34 @@ body.admin-bar .baton-studio {
 	color: var(--wp-admin-theme-color, #2271b1);
 }
 
+.baton-token-picker__popover-wrap .components-popover__content {
+	padding: 0;
+}
+
 .baton-token-picker__popover {
-	width: 280px;
+	width: 310px;
 	max-width: 90vw;
 	display: flex;
 	flex-direction: column;
 	font-size: 12px;
 	color: #1d2327;
+	background: #fff;
 }
 
 .baton-token-picker__search-wrap {
-	padding: 8px 8px 6px;
+	padding: 8px;
 	border-bottom: 1px solid #e2e4e7;
 }
 
 .baton-token-picker__search {
 	width: 100%;
 	box-sizing: border-box;
-	min-height: 28px;
-	padding: 3px 8px;
-	border: 1px solid #949494;
-	border-radius: 2px;
+	min-height: 30px;
+	padding: 4px 8px;
+	border: 1px solid #8c8f94;
+	border-radius: 3px;
+	background: #fff;
+	color: #1d2327;
 	font-size: 12px;
 	font-family: inherit;
 }
@@ -2226,7 +2233,7 @@ body.admin-bar .baton-studio {
 }
 
 .baton-token-picker__list {
-	max-height: 220px;
+	max-height: 240px;
 	overflow-y: auto;
 	padding: 6px;
 	display: flex;
@@ -2251,18 +2258,19 @@ body.admin-bar .baton-studio {
 
 .baton-token-picker__item {
 	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
 	width: 100%;
 	border: 0;
 	border-radius: 3px;
 	background: transparent;
-	padding: 5px 6px;
+	padding: 5px 8px;
 	text-align: left;
 	cursor: pointer;
 	font-family: inherit;
-	font-size: 11.5px;
+	font-size: 12px;
+	line-height: 1.3;
 	color: #1d2327;
 }
 
@@ -2274,23 +2282,27 @@ body.admin-bar .baton-studio {
 }
 
 .baton-token-picker__item-label {
+	width: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	min-width: 0;
+	font-weight: 500;
 }
 
 .baton-token-picker__item-token {
-	flex-shrink: 0;
-	max-width: 135px;
+	max-width: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: 10px;
+	font-size: 10.5px;
 	color: #646970;
-	background: #f0f0f1;
-	padding: 1px 4px;
-	border-radius: 2px;
+	background: transparent;
+	padding: 0;
+}
+
+.baton-token-picker__item:hover .baton-token-picker__item-token,
+.baton-token-picker__item:focus-visible .baton-token-picker__item-token {
+	color: var(--wp-admin-theme-color, #2271b1);
 }
 
 .baton-token-picker__empty {
