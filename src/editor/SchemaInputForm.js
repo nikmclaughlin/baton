@@ -1419,7 +1419,7 @@ function LeafField( {
 			{ helpText && (
 				<p className="baton-schema-field__help">
 					<span className="baton-schema-field__help-source">
-						{ __( 'From ability:', 'baton' ) }
+						{ __( 'Field description:', 'baton' ) }
 					</span>{ ' ' }
 					{ helpText }
 				</p>
@@ -1842,7 +1842,7 @@ function NestedObjectFieldset( {
 						propSchema.description && (
 							<p className="baton-schema-group__desc">
 								<span className="baton-schema-field__help-source">
-									{ __( 'From ability:', 'baton' ) }
+									{ __( 'Field description:', 'baton' ) }
 								</span>{ ' ' }
 								{ propSchema.description }
 							</p>
