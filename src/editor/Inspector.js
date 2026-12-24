@@ -37,6 +37,7 @@ import {
 } from './extensions';
 import {
 	applyAbilityChange,
+	copyTextToClipboard,
 	getAbility,
 	indentNestedLabel,
 	sanitizeMappingsForSave,
@@ -54,52 +55,37 @@ import {
 function CopyChip( { value, label } ) {
 	const [ copied, setCopied ] = useState( false );
 	const timerRef = useRef( null );
+	const mountedRef = useRef( true );
 
 	useEffect( () => {
+		mountedRef.current = true;
 		return () => {
+			mountedRef.current = false;
 			if ( timerRef.current ) {
 				window.clearTimeout( timerRef.current );
 			}
 		};
 	}, [] );
 
-	const markCopied = () => {
-		setCopied( true );
-		if ( timerRef.current ) {
-			window.clearTimeout( timerRef.current );
-		}
-		timerRef.current = window.setTimeout( () => setCopied( false ), 1800 );
-	};
-
-	const fallbackCopy = ( text ) => {
-		const area = document.createElement( 'textarea' );
-		area.value = text;
-		area.setAttribute( 'readonly', '' );
-		area.style.position = 'fixed';
-		area.style.opacity = '0';
-		document.body.appendChild( area );
-		area.select();
-		try {
-			if ( document.execCommand( 'copy' ) ) {
-				markCopied();
-			}
-		} finally {
-			document.body.removeChild( area );
-		}
-	};
-
 	const handleCopy = () => {
 		if ( ! value ) {
 			return;
 		}
-		if ( navigator.clipboard?.writeText ) {
-			navigator.clipboard
-				.writeText( value )
-				.then( markCopied )
-				.catch( () => fallbackCopy( value ) );
-			return;
-		}
-		fallbackCopy( value );
+		copyTextToClipboard( value ).then( ( ok ) => {
+			if ( ! ok || ! mountedRef.current ) {
+				return;
+			}
+			setCopied( true );
+			if ( timerRef.current ) {
+				window.clearTimeout( timerRef.current );
+			}
+			timerRef.current = window.setTimeout( () => {
+				if ( mountedRef.current ) {
+					setCopied( false );
+				}
+				timerRef.current = null;
+			}, 1800 );
+		} );
 	};
 
 	return (

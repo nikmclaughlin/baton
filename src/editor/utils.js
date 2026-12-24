@@ -58,6 +58,50 @@ export function stringifyJson( value ) {
 	return JSON.stringify( value, null, 2 );
 }
 
+function fallbackCopyText( text ) {
+	if ( typeof document === 'undefined' || ! document.body ) {
+		return false;
+	}
+	const area = document.createElement( 'textarea' );
+	area.value = text;
+	area.setAttribute( 'readonly', '' );
+	area.style.position = 'fixed';
+	area.style.opacity = '0';
+	document.body.appendChild( area );
+	area.select();
+	try {
+		return Boolean( document.execCommand( 'copy' ) );
+	} catch {
+		return false;
+	} finally {
+		document.body.removeChild( area );
+	}
+}
+
+/**
+ * Copy a string to the clipboard using the Clipboard API with an
+ * `execCommand( 'copy' )` fallback for non-secure or restricted contexts.
+ *
+ * @param {string} text Text to copy.
+ * @return {Promise<boolean>} Resolves true when the copy succeeded.
+ */
+export function copyTextToClipboard( text ) {
+	if ( typeof text !== 'string' || ! text ) {
+		return Promise.resolve( false );
+	}
+	if (
+		typeof navigator !== 'undefined' &&
+		navigator.clipboard &&
+		typeof navigator.clipboard.writeText === 'function'
+	) {
+		return Promise.resolve()
+			.then( () => navigator.clipboard.writeText( text ) )
+			.then( () => true )
+			.catch( () => fallbackCopyText( text ) );
+	}
+	return Promise.resolve( fallbackCopyText( text ) );
+}
+
 /**
  * Indent a dot-path label to visually convey nesting depth.
  *

@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { copyTextToClipboard } from '../../src/editor/utils.js';
+
+function withGlobals( overrides, fn ) {
+	const descriptors = new Map();
+	for ( const [ key, value ] of Object.entries( overrides ) ) {
+		descriptors.set(
+			key,
+			Object.getOwnPropertyDescriptor( globalThis, key )
+		);
+		Object.defineProperty( globalThis, key, {
+			value,
+			configurable: true,
+			writable: true,
+		} );
+	}
+	return Promise.resolve()
+		.then( fn )
+		.finally( () => {
+			for ( const [ key, desc ] of descriptors.entries() ) {
+				if ( desc ) {
+					Object.defineProperty( globalThis, key, desc );
+				} else {
+					delete globalThis[ key ];
+				}
+			}
+		} );
+}
+
+function createFakeDocument( execCommandImpl ) {
+	const appended = [];
+	const removed = [];
+	const doc = {
+		body: {
+			appendChild( el ) {
+				appended.push( el );
+			},
+			removeChild( el ) {
+				removed.push( el );
+			},
+		},
+		createElement( tag ) {
+			return {
+				tag,
+				value: '',
+				style: {},
+				attrs: {},
+				selected: false,
+				setAttribute( name, val ) {
+					this.attrs[ name ] = val;
+				},
+				select() {
+					this.selected = true;
+				},
+			};
+		},
+		execCommand: execCommandImpl,
+	};
+	return { doc, appended, removed };
+}
+
+test( 'copyTextToClipboard returns false for empty or non-string input', async () => {
+	assert.equal( await copyTextToClipboard( '' ), false );
+	assert.equal( await copyTextToClipboard( null ), false );
+	assert.equal( await copyTextToClipboard( undefined ), false );
+	assert.equal( await copyTextToClipboard( 123 ), false );
+} );
+
+test( 'copyTextToClipboard uses navigator.clipboard.writeText when available', async () => {
+	const writes = [];
+	await withGlobals(
+		{
+			navigator: {
+				clipboard: {
+					writeText( text ) {
+						writes.push( text );
+						return Promise.resolve();
+					},
+				},
+			},
+		},
+		async () => {
+			const ok = await copyTextToClipboard( '{"ok":true}' );
+			assert.equal( ok, true );
+			assert.deepEqual( writes, [ '{"ok":true}' ] );
+		}
+	);
+} );
+
+test( 'copyTextToClipboard falls back to document.execCommand when clipboard.writeText rejects', async () => {
+	const commands = [];
+	const { doc, appended, removed } = createFakeDocument( ( cmd ) => {
+		commands.push( cmd );
+		return true;
+	} );
+
+	await withGlobals(
+		{
+			navigator: {
+				clipboard: {
+					writeText() {
+						return Promise.reject(
+							new Error( 'NotAllowedError' )
+						);
+					},
+				},
+			},
+			document: doc,
+		},
+		async () => {
+			const ok = await copyTextToClipboard( '{"step":1}' );
+			assert.equal( ok, true );
+			assert.deepEqual( commands, [ 'copy' ] );
+			assert.equal( appended.length, 1 );
+			assert.equal( removed.length, 1 );
+			assert.equal( appended[ 0 ], removed[ 0 ] );
+			assert.equal( appended[ 0 ].value, '{"step":1}' );
+			assert.equal( appended[ 0 ].selected, true );
+		}
+	);
+} );
+
+test( 'copyTextToClipboard uses fallback when navigator.clipboard is unavailable', async () => {
+	const { doc, appended, removed } = createFakeDocument( () => true );
+
+	await withGlobals(
+		{
+			navigator: {},
+			document: doc,
+		},
+		async () => {
+			const ok = await copyTextToClipboard( 'baton/workflow-42' );
+			assert.equal( ok, true );
+			assert.equal( appended.length, 1 );
+			assert.equal( removed.length, 1 );
+			assert.equal( appended[ 0 ].value, 'baton/workflow-42' );
+		}
+	);
+} );
+
+test( 'copyTextToClipboard returns false and still cleans up textarea when execCommand fails or throws', async () => {
+	const failing = createFakeDocument( () => false );
+	await withGlobals(
+		{
+			navigator: {},
+			document: failing.doc,
+		},
+		async () => {
+			assert.equal( await copyTextToClipboard( 'payload' ), false );
+			assert.equal( failing.appended.length, 1 );
+			assert.equal( failing.removed.length, 1 );
+		}
+	);
+
+	const throwing = createFakeDocument( () => {
+		throw new Error( 'execCommand blocked' );
+	} );
+	await withGlobals(
+		{
+			navigator: {},
+			document: throwing.doc,
+		},
+		async () => {
+			assert.equal( await copyTextToClipboard( 'payload' ), false );
+			assert.equal( throwing.appended.length, 1 );
+			assert.equal( throwing.removed.length, 1 );
+		}
+	);
+} );
