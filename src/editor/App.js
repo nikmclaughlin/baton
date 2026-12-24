@@ -833,6 +833,7 @@ export default function WorkflowEditor( {
 					steps={ steps }
 					edges={ edges }
 					abilities={ abilities }
+					initialInput={ initialInput }
 					onClose={ () => setActiveFilter( null ) }
 					onChangeMappings={ changeMappings }
 					onSave={ onSave }

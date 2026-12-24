@@ -21,15 +21,19 @@ import {
 	Button,
 	Notice,
 	PanelBody,
-	SelectControl,
 	TextareaControl,
 	TextControl,
 	ToggleControl,
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { AbilitySelect, LoopPanel, defaultMappingRow } from './components';
+import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import { validateStepInputs } from './schema-form-utils';
+import {
+	buildAbilityTargetTree,
+	buildDataFilterSourceTree,
+	validateStepInputs,
+} from './schema-form-utils';
 import {
 	StepInspectorSlot,
 	WorkflowInspectorSlot,
@@ -40,7 +44,6 @@ import {
 	copyTextToClipboard,
 	getAbility,
 	handleScopedSelectAllKeyDown,
-	indentNestedLabel,
 	sanitizeMappingsForSave,
 	stringifyJson,
 } from './utils';
@@ -684,6 +687,7 @@ function DataFilterTab( {
 	steps,
 	edges,
 	abilities,
+	initialInput,
 	onUpdateStep,
 	onDisconnectEdge,
 	onExpandFilterModal,
@@ -716,8 +720,10 @@ function DataFilterTab( {
 		? getAbility( abilities, upstream.ability )
 		: null;
 	const upstreamLoops = Boolean( upstream?.loop?.field );
-	const sourceSelectable =
-		Boolean( upstreamAbility?.source_selectable ) || upstreamLoops;
+	const isReadonlyScalarSource =
+		! isInitialSource &&
+		! upstreamLoops &&
+		( ! upstreamAbility || Boolean( upstreamAbility.source_display ) );
 
 	const upstreamLabel = useMemo( () => {
 		if ( isInitialSource ) {
@@ -851,51 +857,24 @@ function DataFilterTab( {
 		blankRow,
 	] );
 
-	const sourceOptions = useMemo( () => {
-		if ( isInitialSource || ! upstreamAbility || ! sourceSelectable ) {
-			return [];
-		}
-		if ( upstreamLoops ) {
-			const itemPaths = upstreamAbility.output_paths || [];
-			const opts = [
-				{
-					value: '*',
-					label: __( 'All items (whole array)', 'baton' ),
-				},
-				{
-					value: '0',
-					label: __( 'First item', 'baton' ),
-				},
-			];
-			itemPaths.forEach( ( p ) => {
-				opts.push( {
-					value: `0.${ p.value }`,
-					label: `${ __( 'First item', 'baton' ) } · ${ p.label }`,
-				} );
-			} );
-			itemPaths.forEach( ( p ) => {
-				opts.push( {
-					value: `*.${ p.value }`,
-					label: `${ __( 'Each item', 'baton' ) } · ${ p.label }`,
-				} );
-			} );
-			return opts;
-		}
-		return ( upstreamAbility.output_paths || [] ).map( ( p ) => ( {
-			value: p.value,
-			label: indentNestedLabel( p.label ),
-		} ) );
-	}, [ isInitialSource, upstreamAbility, upstreamLoops, sourceSelectable ] );
+	const sourceTree = useMemo(
+		() =>
+			buildDataFilterSourceTree( {
+				isInitialSource,
+				upstreamAbility,
+				upstreamLoops,
+				initialInput,
+			} ),
+		[ isInitialSource, upstreamAbility, upstreamLoops, initialInput ]
+	);
 
-	const targetOptions = useMemo( () => {
-		if ( ! downstreamAbility?.target_selectable ) {
-			return [];
-		}
-		return ( downstreamAbility.input_targets || [] ).map( ( t ) => ( {
-			value: t.value,
-			label: indentNestedLabel( t.label ),
-		} ) );
-	}, [ downstreamAbility ] );
+	const targetTree = useMemo(
+		() =>
+			downstreamAbility?.target_selectable
+				? buildAbilityTargetTree( downstreamAbility )
+				: { items: [], tree: [], leafCount: 0, totalItems: 0 },
+		[ downstreamAbility ]
+	);
 
 	const commitRows = ( nextRows ) => {
 		setRows( nextRows );
@@ -982,39 +961,46 @@ function DataFilterTab( {
 									key={ `map-${ rowIndex }` }
 									className="baton-inspector__mapping-card"
 								>
-									{ sourceOptions.length > 0 ? (
-										<SelectControl
-											label={ __(
-												'Source path',
-												'baton'
-											) }
-											value={ row.path }
-											options={ [
-												{
-													value: '',
-													label: __(
-														'Select field…',
+									{ isReadonlyScalarSource ? (
+										<div className="baton-mapping-readonly">
+											<span className="baton-field-picker__label">
+												{ __( 'Source path', 'baton' ) }
+											</span>
+											<div className="baton-mapping-readonly__value">
+												{ upstreamAbility
+													?.source_display?.label ||
+													__(
+														'Upstream step output',
 														'baton'
-													),
-												},
-												...sourceOptions,
-											] }
-											onChange={ ( val ) =>
-												updateRow(
-													rowIndex,
-													'path',
-													val
-												)
-											}
-										/>
+													) }
+											</div>
+										</div>
 									) : (
-										<TextControl
+										<FieldPathPicker
+											mode="select"
 											label={ __(
 												'Source path',
 												'baton'
 											) }
 											value={ row.path }
-											placeholder="e.g. id or 0.email"
+											tree={ sourceTree.tree }
+											totalItems={ sourceTree.totalItems }
+											leafCount={ sourceTree.leafCount }
+											sourceLabel={ upstreamLabel }
+											placeholder={ __(
+												'Select field…',
+												'baton'
+											) }
+											customPlaceholder="e.g. id or 0.email"
+											emptyMessage={
+												isInitialSource
+													? __(
+															'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
+															'baton'
+													  )
+													: undefined
+											}
+											popoverPlacement="bottom-end"
 											onChange={ ( val ) =>
 												updateRow(
 													rowIndex,
@@ -1026,22 +1012,23 @@ function DataFilterTab( {
 									) }
 
 									{ downstreamAbility?.target_selectable ? (
-										<SelectControl
+										<FieldPathPicker
+											mode="select"
 											label={ __(
 												'Target input',
 												'baton'
 											) }
 											value={ row.target }
-											options={ [
-												{
-													value: '',
-													label: __(
-														'Select field…',
-														'baton'
-													),
-												},
-												...targetOptions,
-											] }
+											tree={ targetTree.tree }
+											totalItems={ targetTree.totalItems }
+											leafCount={ targetTree.leafCount }
+											sourceLabel={ downstreamLabel }
+											placeholder={ __(
+												'Select field…',
+												'baton'
+											) }
+											customPlaceholder="e.g. where.type"
+											popoverPlacement="bottom-end"
 											onChange={ ( val ) =>
 												updateRow(
 													rowIndex,
@@ -1302,6 +1289,7 @@ export default function Inspector( {
 						steps={ steps }
 						edges={ edges }
 						abilities={ abilities }
+						initialInput={ initialInput }
 						onUpdateStep={ onUpdateStep }
 						onDisconnectEdge={ onDisconnectEdge }
 						onExpandFilterModal={ onExpandFilterModal }

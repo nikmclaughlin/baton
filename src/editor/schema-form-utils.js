@@ -205,15 +205,19 @@ function countTreeLeaves( nodes ) {
 }
 
 /**
- * Convert a flat list of dot-path token items into a collapsible IDE-style
- * nested tree, hoisting single wildcard `*` array wrappers so users expand
- * `orders` directly into its item properties (`id`, `number`, `billing`, …).
+ * Convert a flat list of dot-path items into a collapsible IDE-style nested
+ * tree, hoisting single wildcard `*` array wrappers so users expand `orders`
+ * directly into its item properties (`id`, `number`, `billing`, …).
  *
- * @param {Array<{ path: string, token: string, label: string, type?: string }>} items        Flat token items.
- * @param {string}                                                               sourcePrefix Token root prefix (`previous`, `initial`, `steps.<id>`).
+ * When `sourcePrefix` is provided (`previous`, `initial`, `steps.<id>`), nodes
+ * carry template tokens (`{{prefix.path}}`); when omitted or empty, nodes carry
+ * raw dot paths (`orders.*.id`, `where.type`) for Select-mode pickers.
+ *
+ * @param {Array<{ path: string, token?: string, label?: string, displayLabel?: string, type?: string }>} items        Flat path items.
+ * @param {string}                                                                                        sourcePrefix Optional template token root prefix.
  * @return {Array<{ id: string, key: string, label: string, path: string, token: string, type: string, children: Array, leafCount: number }>}
  */
-export function buildTokenTree( items, sourcePrefix ) {
+export function buildTokenTree( items, sourcePrefix = '' ) {
 	if ( ! Array.isArray( items ) || items.length === 0 ) {
 		return [];
 	}
@@ -228,6 +232,16 @@ export function buildTokenTree( items, sourcePrefix ) {
 			return 'First item (0)';
 		}
 		return segment;
+	};
+
+	const buildNodeId = ( accPath ) =>
+		sourcePrefix ? `${ sourcePrefix }:${ accPath }` : accPath;
+
+	const buildNodeToken = ( accPath, itemToken ) => {
+		if ( itemToken ) {
+			return itemToken;
+		}
+		return sourcePrefix ? `{{${ sourcePrefix }.${ accPath }}}` : accPath;
 	};
 
 	items.forEach( ( item ) => {
@@ -249,11 +263,17 @@ export function buildTokenTree( items, sourcePrefix ) {
 
 			if ( ! node ) {
 				node = {
-					id: `${ sourcePrefix }:${ accPath }`,
+					id: buildNodeId( accPath ),
 					key: seg,
-					label: formatSegmentLabel( seg ),
+					label:
+						isTarget && item.displayLabel
+							? item.displayLabel
+							: formatSegmentLabel( seg ),
 					path: accPath,
-					token: `{{${ sourcePrefix }.${ accPath }}}`,
+					token: buildNodeToken(
+						accPath,
+						isTarget ? item.token : undefined
+					),
 					type: isTarget ? item.type || 'string' : 'object',
 					childrenMap: new Map(),
 					children: [],
@@ -262,7 +282,10 @@ export function buildTokenTree( items, sourcePrefix ) {
 				parent.childrenMap.set( seg, node );
 				parent.children.push( node );
 			} else if ( isTarget ) {
-				node.token = item.token || node.token;
+				node.token = buildNodeToken( accPath, item.token );
+				if ( item.displayLabel ) {
+					node.label = item.displayLabel;
+				}
 				if ( item.type ) {
 					node.type = item.type;
 				}
@@ -344,6 +367,279 @@ export function filterTokenTree( nodes, query ) {
 }
 
 /**
+ * Sanitize a user-entered custom dot path (mirroring PHP `Baton_Input_Mapper`).
+ *
+ * @param {string}  rawPath                 Raw path entered by the user.
+ * @param {Object}  [options]               Sanitization options.
+ * @param {boolean} [options.allowWildcard] Whether `*` wildcard segments are allowed.
+ * @return {string}
+ */
+export function sanitizeCustomFieldPath(
+	rawPath,
+	{ allowWildcard = true } = {}
+) {
+	if ( typeof rawPath !== 'string' ) {
+		return '';
+	}
+	return rawPath
+		.trim()
+		.split( '.' )
+		.map( ( seg ) => {
+			if ( allowWildcard && seg === '*' ) {
+				return '*';
+			}
+			return seg.replace( /[^a-zA-Z0-9_-]/g, '' );
+		} )
+		.filter( Boolean )
+		.join( '.' );
+}
+
+/**
+ * Collect the ancestor folder `id`s that must be expanded to reveal a target
+ * dot path inside a nested field tree.
+ *
+ * @param {Array}  nodes      Tree nodes from buildTokenTree().
+ * @param {string} targetPath Selected dot path (e.g. `orders.*.billing.email`).
+ * @return {string[]} Ancestor folder node IDs.
+ */
+export function getAncestorNodeIdsForPath( nodes, targetPath ) {
+	if ( ! Array.isArray( nodes ) || ! targetPath ) {
+		return [];
+	}
+
+	const walk = ( list, trail ) => {
+		for ( let i = 0; i < list.length; i += 1 ) {
+			const node = list[ i ];
+			if ( node.path === targetPath ) {
+				return trail;
+			}
+			if ( node.children.length > 0 ) {
+				const found = walk( node.children, [ ...trail, node.id ] );
+				if ( found ) {
+					return found;
+				}
+			}
+		}
+		return null;
+	};
+
+	return walk( nodes, [] ) || [];
+}
+
+/**
+ * Check whether an exact dot path exists anywhere in a nested field tree.
+ *
+ * @param {Array}  nodes      Tree nodes from buildTokenTree().
+ * @param {string} targetPath Dot path to check.
+ * @return {boolean}
+ */
+export function hasTreePath( nodes, targetPath ) {
+	if ( ! Array.isArray( nodes ) || ! targetPath ) {
+		return false;
+	}
+	for ( let i = 0; i < nodes.length; i += 1 ) {
+		const node = nodes[ i ];
+		if ( node.path === targetPath ) {
+			return true;
+		}
+		if (
+			node.children.length > 0 &&
+			hasTreePath( node.children, targetPath )
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Build raw path items from an upstream ability's output_paths, adding looped
+ * `0.*` and `*.*` array-iteration prefixes when the upstream step loops.
+ *
+ * @param {Object|null} ability      Upstream ability catalog entry.
+ * @param {boolean}     loops        Whether the upstream step has an active loop.
+ * @param {string}      sourcePrefix Optional template token prefix (`previous`, `steps.<id>`).
+ * @return {Array<{ path: string, token?: string, label: string, type?: string }>}
+ */
+function buildUpstreamOutputItems( ability, loops, sourcePrefix = '' ) {
+	if ( ! ability ) {
+		return [];
+	}
+	const outputPaths = Array.isArray( ability.output_paths )
+		? ability.output_paths
+		: [];
+	const makeToken = ( path ) =>
+		sourcePrefix ? `{{${ sourcePrefix }.${ path }}}` : path;
+
+	if ( loops ) {
+		const firstItemType =
+			outputPaths.length > 0
+				? 'object'
+				: normalizeSchemaTypes( ability.output_schema ).primaryType ||
+				  '';
+		const items = [
+			{
+				path: '*',
+				token: makeToken( '*' ),
+				label: 'All items (*)',
+				type: 'array',
+			},
+			{
+				path: '0',
+				token: makeToken( '0' ),
+				label: 'First item (0)',
+				type: firstItemType,
+			},
+		];
+		outputPaths.forEach( ( p ) => {
+			items.push( {
+				path: `0.${ p.value }`,
+				token: makeToken( `0.${ p.value }` ),
+				label: `0.${ p.label }`,
+				type: p.type,
+			} );
+		} );
+		outputPaths.forEach( ( p ) => {
+			items.push( {
+				path: `*.${ p.value }`,
+				token: makeToken( `*.${ p.value }` ),
+				label: `*.${ p.label }`,
+				type: p.type,
+			} );
+		} );
+		return items;
+	}
+
+	return outputPaths.map( ( p ) => ( {
+		path: p.value,
+		token: makeToken( p.value ),
+		label: p.label,
+		type: p.type,
+	} ) );
+}
+
+/**
+ * Build a single-source nested field tree for Data Filter Source path pickers
+ * (supporting Workflow input live paths, looped upstream `0.*` / `*.*`
+ * prefixes, and structured ability output_paths).
+ *
+ * @param {Object}      params
+ * @param {boolean}     params.isInitialSource   Whether the edge originates from Workflow input.
+ * @param {Object|null} [params.upstreamAbility] Upstream ability catalog entry.
+ * @param {boolean}     [params.upstreamLoops]   Whether the upstream step loops.
+ * @param {Object|null} [params.initialInput]    Live workflow `initial_input` object.
+ * @return {{ items: Array, tree: Array, leafCount: number, totalItems: number }}
+ */
+export function buildDataFilterSourceTree( {
+	isInitialSource = false,
+	upstreamAbility = null,
+	upstreamLoops = false,
+	initialInput = {},
+} ) {
+	if ( isInitialSource ) {
+		const initialPaths = extractObjectPaths( initialInput );
+		const items = initialPaths.map( ( entry ) => ( {
+			path: entry.path,
+			label: entry.path,
+			type: entry.type,
+		} ) );
+		const tree = buildTokenTree( items, '' );
+		return {
+			items,
+			tree,
+			leafCount: countTreeLeaves( tree ),
+			totalItems: items.length,
+		};
+	}
+
+	if (
+		! upstreamAbility ||
+		( ! upstreamAbility.source_selectable && ! upstreamLoops )
+	) {
+		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
+	}
+
+	const items = buildUpstreamOutputItems(
+		upstreamAbility,
+		Boolean( upstreamLoops ),
+		''
+	);
+	const tree = buildTokenTree( items, '' );
+	return {
+		items,
+		tree,
+		leafCount: countTreeLeaves( tree ),
+		totalItems: items.length,
+	};
+}
+
+/**
+ * Build a single-source nested field tree from an ability's `input_targets`
+ * (used by Data Filter Target pickers and the Loop "Iterate over" picker).
+ *
+ * @param {Object|null} ability Ability catalog entry.
+ * @return {{ items: Array, tree: Array, leafCount: number, totalItems: number }}
+ */
+export function buildAbilityTargetTree( ability ) {
+	const targets = Array.isArray( ability?.input_targets )
+		? ability.input_targets
+		: [];
+	if ( targets.length === 0 ) {
+		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
+	}
+	const items = targets.map( ( t ) => ( {
+		path: t.value,
+		label: t.label,
+		type: t.type,
+	} ) );
+	const tree = buildTokenTree( items, '' );
+	return {
+		items,
+		tree,
+		leafCount: countTreeLeaves( tree ),
+		totalItems: items.length,
+	};
+}
+
+/**
+ * Build a flat, searchable field tree for SchemaInputForm's optional-property
+ * picker when an object level declares more than 6 optional properties.
+ *
+ * @param {Array<{ key: string, schema: Object }>} optionalProps Inactive optional properties.
+ * @return {{ items: Array, tree: Array, leafCount: number, totalItems: number }}
+ */
+export function buildOptionalFieldsTree( optionalProps ) {
+	if ( ! Array.isArray( optionalProps ) || optionalProps.length === 0 ) {
+		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
+	}
+	const items = optionalProps.map( ( prop ) => {
+		let type = 'json';
+		if ( Array.isArray( prop.schema?.enum ) && prop.schema.enum.length ) {
+			type = 'enum';
+		} else {
+			const info = normalizeSchemaTypes( prop.schema );
+			if ( info.isMixed ) {
+				type = 'any';
+			} else if ( info.primaryType ) {
+				type = info.primaryType;
+			}
+		}
+		return {
+			path: prop.key,
+			displayLabel: formatFieldLabel( prop.key, prop.schema ),
+			type,
+		};
+	} );
+	const tree = buildTokenTree( items, '' );
+	return {
+		items,
+		tree,
+		leafCount: countTreeLeaves( tree ),
+		totalItems: items.length,
+	};
+}
+
+/**
  * Build grouped template token suggestions (both flat items and nested tree
  * nodes) plus available custom-path sources for a step's freeform string inputs.
  *
@@ -407,56 +703,12 @@ export function getTemplateTokenCatalog( {
 		}
 	}
 
-	const buildParentItems = ( parentStep, parentAbility, sourcePrefix ) => {
-		if ( ! parentAbility ) {
-			return [];
-		}
-		const outputPaths = Array.isArray( parentAbility.output_paths )
-			? parentAbility.output_paths
-			: [];
-		const parentLoops = Boolean( parentStep?.loop?.field );
-
-		if ( parentLoops ) {
-			const items = [
-				{
-					path: '*',
-					token: `{{${ sourcePrefix }.*}}`,
-					label: 'All items (*)',
-					type: 'array',
-				},
-				{
-					path: '0',
-					token: `{{${ sourcePrefix }.0}}`,
-					label: 'First item (0)',
-					type: 'object',
-				},
-			];
-			outputPaths.forEach( ( p ) => {
-				items.push( {
-					path: `0.${ p.value }`,
-					token: `{{${ sourcePrefix }.0.${ p.value }}}`,
-					label: `0.${ p.label }`,
-					type: p.type,
-				} );
-			} );
-			outputPaths.forEach( ( p ) => {
-				items.push( {
-					path: `*.${ p.value }`,
-					token: `{{${ sourcePrefix }.*.${ p.value }}}`,
-					label: `*.${ p.label }`,
-					type: p.type,
-				} );
-			} );
-			return items;
-		}
-
-		return outputPaths.map( ( p ) => ( {
-			path: p.value,
-			token: `{{${ sourcePrefix }.${ p.value }}}`,
-			label: p.label,
-			type: p.type,
-		} ) );
-	};
+	const buildParentItems = ( parentStep, parentAbility, sourcePrefix ) =>
+		buildUpstreamOutputItems(
+			parentAbility,
+			Boolean( parentStep?.loop?.field ),
+			sourcePrefix
+		);
 
 	const isMultiParent = directParentIds.length > 1;
 

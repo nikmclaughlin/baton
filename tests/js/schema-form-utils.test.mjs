@@ -2,21 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	buildAbilityTargetTree,
+	buildDataFilterSourceTree,
+	buildOptionalFieldsTree,
 	buildTokenTree,
 	canUseFormMode,
 	classifyField,
 	extractObjectPaths,
 	filterTokenTree,
+	getAncestorNodeIdsForPath,
 	getFieldDefault,
 	getRequiredObjectPaths,
 	getTemplateTokenCatalog,
 	getVisibleProperties,
 	hasTemplateTokens,
+	hasTreePath,
 	insertTemplateToken,
 	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
 	isTemplatableStringField,
 	removePathKey,
+	sanitizeCustomFieldPath,
 	setPathValue,
 	validateStepInputs,
 } from '../../src/editor/schema-form-utils.js';
@@ -615,13 +621,48 @@ test( 'validateStepInputs treats strings containing valid template tokens as pop
 
 test( 'buildTokenTree nests objects, hoists sole wildcard array wrappers, and filters recursively', () => {
 	const items = [
-		{ path: 'orders', token: '{{previous.orders}}', label: 'orders', type: 'array' },
-		{ path: 'orders.*', token: '{{previous.orders.*}}', label: 'orders.*', type: 'array' },
-		{ path: 'orders.*.id', token: '{{previous.orders.*.id}}', label: 'orders.*.id', type: 'integer' },
-		{ path: 'orders.*.billing', token: '{{previous.orders.*.billing}}', label: 'orders.*.billing', type: 'object' },
-		{ path: 'orders.*.billing.email', token: '{{previous.orders.*.billing.email}}', label: 'orders.*.billing.email', type: 'string' },
-		{ path: 'orders.*.billing.first_name', token: '{{previous.orders.*.billing.first_name}}', label: 'orders.*.billing.first_name', type: 'string' },
-		{ path: 'total', token: '{{previous.total}}', label: 'total', type: 'integer' },
+		{
+			path: 'orders',
+			token: '{{previous.orders}}',
+			label: 'orders',
+			type: 'array',
+		},
+		{
+			path: 'orders.*',
+			token: '{{previous.orders.*}}',
+			label: 'orders.*',
+			type: 'array',
+		},
+		{
+			path: 'orders.*.id',
+			token: '{{previous.orders.*.id}}',
+			label: 'orders.*.id',
+			type: 'integer',
+		},
+		{
+			path: 'orders.*.billing',
+			token: '{{previous.orders.*.billing}}',
+			label: 'orders.*.billing',
+			type: 'object',
+		},
+		{
+			path: 'orders.*.billing.email',
+			token: '{{previous.orders.*.billing.email}}',
+			label: 'orders.*.billing.email',
+			type: 'string',
+		},
+		{
+			path: 'orders.*.billing.first_name',
+			token: '{{previous.orders.*.billing.first_name}}',
+			label: 'orders.*.billing.first_name',
+			type: 'string',
+		},
+		{
+			path: 'total',
+			token: '{{previous.total}}',
+			label: 'total',
+			type: 'integer',
+		},
 	];
 
 	const tree = buildTokenTree( items, 'previous' );
@@ -645,7 +686,10 @@ test( 'buildTokenTree nests objects, hoists sole wildcard array wrappers, and fi
 	assert.equal( billingNode.leafCount, 2 );
 	assert.deepEqual(
 		billingNode.children.map( ( c ) => c.token ),
-		[ '{{previous.orders.*.billing.email}}', '{{previous.orders.*.billing.first_name}}' ]
+		[
+			'{{previous.orders.*.billing.email}}',
+			'{{previous.orders.*.billing.first_name}}',
+		]
 	);
 
 	// Filtering for `email` keeps only the orders -> billing -> email path.
@@ -797,4 +841,233 @@ test( 'isFieldOverriddenByWire flags non-empty static/templated object fields wi
 		} ),
 		false
 	);
+} );
+
+test( 'buildDataFilterSourceTree surfaces live initialInput paths, structured outputs, and looped 0.*/ *.* prefixes', () => {
+	// 1. Workflow input (initialInput) -> live collapsible tree.
+	const initialResult = buildDataFilterSourceTree( {
+		isInitialSource: true,
+		initialInput: {
+			order_id: 42,
+			customer: { email: 'ada@example.com', name: 'Ada' },
+			items: [ { sku: 'ABC' } ],
+		},
+	} );
+	assert.deepEqual(
+		initialResult.tree.map( ( n ) => n.key ),
+		[ 'order_id', 'customer', 'items' ]
+	);
+	assert.equal( initialResult.tree[ 0 ].path, 'order_id' );
+	assert.equal( initialResult.tree[ 0 ].token, 'order_id' );
+	assert.equal( initialResult.tree[ 1 ].leafCount, 2 );
+	assert.deepEqual(
+		initialResult.tree[ 1 ].children.map( ( c ) => c.path ),
+		[ 'customer.email', 'customer.name' ]
+	);
+	// Array of objects exposes both First item (0) and Each item (*).
+	assert.deepEqual(
+		initialResult.tree[ 2 ].children.map( ( c ) => c.key ),
+		[ '0', '*' ]
+	);
+
+	// Empty initialInput -> empty tree (triggers auto-expanded Custom path).
+	const emptyInitial = buildDataFilterSourceTree( {
+		isInitialSource: true,
+		initialInput: {},
+	} );
+	assert.deepEqual( emptyInitial.tree, [] );
+	assert.equal( emptyInitial.totalItems, 0 );
+
+	// 2. Structured upstream ability with wildcard array hoisting.
+	const ordersAbility = {
+		slug: 'woocommerce/orders-query',
+		source_selectable: true,
+		output_paths: [
+			{ value: 'orders', label: 'orders', type: 'array' },
+			{ value: 'orders.*', label: 'orders.*', type: 'array' },
+			{ value: 'orders.*.id', label: 'orders.*.id', type: 'integer' },
+			{
+				value: 'orders.*.billing',
+				label: 'orders.*.billing',
+				type: 'object',
+			},
+			{
+				value: 'orders.*.billing.email',
+				label: 'orders.*.billing.email',
+				type: 'string',
+			},
+		],
+	};
+	const structuredResult = buildDataFilterSourceTree( {
+		isInitialSource: false,
+		upstreamAbility: ordersAbility,
+		upstreamLoops: false,
+	} );
+	assert.equal( structuredResult.tree.length, 1 );
+	assert.equal( structuredResult.tree[ 0 ].key, 'orders' );
+	assert.equal( structuredResult.tree[ 0 ].path, 'orders' );
+	assert.deepEqual(
+		structuredResult.tree[ 0 ].children.map( ( c ) => c.path ),
+		[ 'orders.*.id', 'orders.*.billing' ]
+	);
+	assert.equal(
+		structuredResult.tree[ 0 ].children[ 1 ].children[ 0 ].path,
+		'orders.*.billing.email'
+	);
+
+	// 3. Looped upstream step adds Each item (*) and First item (0) branches.
+	const loopedResult = buildDataFilterSourceTree( {
+		isInitialSource: false,
+		upstreamAbility: ordersAbility,
+		upstreamLoops: true,
+	} );
+	assert.deepEqual(
+		loopedResult.tree.map( ( n ) => n.key ),
+		[ '*', '0' ]
+	);
+	assert.equal( loopedResult.tree[ 0 ].path, '*' );
+	assert.equal( loopedResult.tree[ 1 ].path, '0' );
+	// Sole wildcard inside `0.orders.*` still hoists cleanly.
+	assert.equal(
+		loopedResult.tree[ 1 ].children[ 0 ].children[ 0 ].path,
+		'0.orders.*.id'
+	);
+	assert.equal(
+		loopedResult.tree[ 0 ].children[ 0 ].children[ 0 ].path,
+		'*.orders.*.id'
+	);
+
+	// 4. Looped scalar upstream ability still offers * (array) and 0 (scalar type).
+	const loopedScalar = buildDataFilterSourceTree( {
+		isInitialSource: false,
+		upstreamAbility: {
+			slug: 'test/double',
+			source_selectable: false,
+			output_paths: [],
+			output_schema: { type: 'integer' },
+		},
+		upstreamLoops: true,
+	} );
+	assert.deepEqual(
+		loopedScalar.tree.map( ( n ) => ( { path: n.path, type: n.type } ) ),
+		[
+			{ path: '*', type: 'array' },
+			{ path: '0', type: 'integer' },
+		]
+	);
+} );
+
+test( 'buildAbilityTargetTree builds collapsible target trees for Data Filter targets and Loop', () => {
+	const ability = {
+		slug: 'woocommerce/create-order',
+		input_targets: [
+			{ value: 'where', label: 'where', type: 'object' },
+			{ value: 'where.type', label: 'where.type', type: 'string' },
+			{ value: 'where.status', label: 'where.status', type: 'string' },
+			{ value: 'line_items', label: 'line_items', type: 'array' },
+			{ value: 'line_items.*', label: 'line_items.*', type: 'array' },
+			{
+				value: 'line_items.*.product_id',
+				label: 'line_items.*.product_id',
+				type: 'integer',
+			},
+		],
+	};
+
+	const res = buildAbilityTargetTree( ability );
+	assert.deepEqual(
+		res.tree.map( ( n ) => n.key ),
+		[ 'where', 'line_items' ]
+	);
+	assert.equal( res.tree[ 0 ].leafCount, 2 );
+	assert.deepEqual(
+		res.tree[ 0 ].children.map( ( c ) => c.path ),
+		[ 'where.type', 'where.status' ]
+	);
+	// Sole wildcard array wrapper hoisted on input targets too.
+	assert.equal( res.tree[ 1 ].type, 'array' );
+	assert.equal( res.tree[ 1 ].children[ 0 ].path, 'line_items.*.product_id' );
+
+	// Empty/missing ability returns empty tree.
+	assert.deepEqual( buildAbilityTargetTree( null ).tree, [] );
+	assert.deepEqual(
+		buildAbilityTargetTree( { input_targets: [] } ).tree,
+		[]
+	);
+} );
+
+test( 'getAncestorNodeIdsForPath and hasTreePath locate nested paths for auto-expand and selection', () => {
+	const tree = buildTokenTree(
+		[
+			{ path: 'orders', type: 'array' },
+			{ path: 'orders.*', type: 'array' },
+			{ path: 'orders.*.billing', type: 'object' },
+			{ path: 'orders.*.billing.email', type: 'string' },
+			{ path: 'total', type: 'integer' },
+		],
+		''
+	);
+
+	assert.deepEqual(
+		getAncestorNodeIdsForPath( tree, 'orders.*.billing.email' ),
+		[ 'orders', 'orders.*.billing' ]
+	);
+	assert.deepEqual( getAncestorNodeIdsForPath( tree, 'orders' ), [] );
+	assert.deepEqual( getAncestorNodeIdsForPath( tree, 'total' ), [] );
+	assert.deepEqual( getAncestorNodeIdsForPath( tree, 'custom.path' ), [] );
+
+	assert.equal( hasTreePath( tree, 'orders' ), true );
+	assert.equal( hasTreePath( tree, 'orders.*.billing.email' ), true );
+	assert.equal( hasTreePath( tree, 'custom.path' ), false );
+} );
+
+test( 'buildOptionalFieldsTree formats human-readable labels and filters by label or raw key', () => {
+	const optionalProps = [
+		{
+			key: 'billing_email',
+			schema: { type: 'string', format: 'email' },
+		},
+		{
+			key: 'order_status',
+			schema: { type: 'string', enum: [ 'pending', 'completed' ] },
+		},
+		{
+			key: 'per_page',
+			schema: { type: 'integer', minimum: 1 },
+		},
+	];
+
+	const res = buildOptionalFieldsTree( optionalProps );
+	assert.equal( res.totalItems, 3 );
+	assert.equal( res.tree[ 0 ].label, 'Billing email' );
+	assert.equal( res.tree[ 0 ].path, 'billing_email' );
+	assert.equal( res.tree[ 0 ].type, 'string' );
+	assert.equal( res.tree[ 1 ].type, 'enum' );
+	assert.equal( res.tree[ 2 ].type, 'integer' );
+
+	// Search matches both human label and raw snake_case key.
+	assert.deepEqual(
+		filterTokenTree( res.tree, 'billing_email' ).map( ( n ) => n.path ),
+		[ 'billing_email' ]
+	);
+	assert.deepEqual(
+		filterTokenTree( res.tree, 'order status' ).map( ( n ) => n.path ),
+		[ 'order_status' ]
+	);
+} );
+
+test( 'sanitizeCustomFieldPath trims dots, strips unsafe characters, and honors allowWildcard', () => {
+	assert.equal(
+		sanitizeCustomFieldPath( '  ..orders.*.billing.email..  ' ),
+		'orders.*.billing.email'
+	);
+	assert.equal(
+		sanitizeCustomFieldPath( 'items.*.id', { allowWildcard: false } ),
+		'items.id'
+	);
+	assert.equal(
+		sanitizeCustomFieldPath( '0.customer-id!' ),
+		'0.customer-id'
+	);
+	assert.equal( sanitizeCustomFieldPath( '   ' ), '' );
 } );

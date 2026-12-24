@@ -124,41 +124,6 @@ export function handleScopedSelectAllKeyDown( event ) {
 	}
 }
 
-/**
- * Indent a dot-path label to visually convey nesting depth.
- *
- * "id"               → "id"
- * "order.id"         → "  ↳ id  (order)"
- * "order.customer.email" → "    ↳ email  (order.customer)"
- *
- * The leaf segment is shown first with an arrow, followed by the parent
- * path in parentheses, so users can scan the dropdown quickly.
- *
- * @param {string} label Raw dot-path label from the PHP catalog.
- * @return {string} Human-readable indented label.
- */
-export function indentNestedLabel( label ) {
-	if ( ! label || ! label.includes( '.' ) ) {
-		return label;
-	}
-
-	const segments = label.split( '.' );
-	const depth = segments.length - 1;
-	const leaf = segments.pop();
-	const parent = segments.join( '.' );
-
-	const displayLeaf = leaf === '*' ? '∗ (all items)' : leaf;
-
-	return (
-		'\u00A0'.repeat( depth * 2 ) +
-		'\u21B3 ' +
-		displayLeaf +
-		'  (' +
-		parent +
-		')'
-	);
-}
-
 export function formatStepInput( value, ability ) {
 	if ( value === null || value === '' ) {
 		return '';

@@ -1425,6 +1425,7 @@ export default function EditorShell( {
 						steps={ steps }
 						edges={ edges }
 						abilities={ abilities }
+						initialInput={ initialInput }
 						onClose={ () => setExpandFilter( null ) }
 						onChangeMappings={ (
 							stepIndex,
