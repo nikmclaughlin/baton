@@ -541,6 +541,142 @@ class Test_External_Execution extends WP_UnitTestCase {
 	}
 
 	// ──────────────────────────────────────────────────────────────
+	// Hardening: exceptional exits never leave a stale dispatch marker
+	// ──────────────────────────────────────────────────────────────
+
+	public function test_exception_escaping_mid_dispatch_does_not_mislabel_subsequent_runs(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id      = $this->create_published_workflow( array( 'rest' ) );
+		$ability_name = Baton_Workflow_Abilities::get_ability_name( $post_id );
+
+		$this->expect_reregistration_notices();
+		do_action( 'wp_abilities_api_init' );
+
+		$saw_marker         = false;
+		$throw_mid_dispatch = static function ( array $allcaps ) use ( $ability_name, &$saw_marker ): array {
+			if ( Baton_External_Execution::is_rest_triggered( $ability_name ) ) {
+				$saw_marker = true;
+				throw new RuntimeException( 'Simulated mid-dispatch failure.' );
+			}
+
+			return $allcaps;
+		};
+
+		add_filter( 'user_has_cap', $throw_mid_dispatch, 10, 1 );
+
+		$caught = null;
+		try {
+			try {
+				$this->dispatch_core_run( $ability_name, array( 'who' => 'boom' ) );
+			} catch ( RuntimeException $exception ) {
+				$caught = $exception;
+			} finally {
+				remove_filter( 'user_has_cap', $throw_mid_dispatch, 10 );
+			}
+
+			$this->assertInstanceOf( RuntimeException::class, $caught );
+			$this->assertTrue( $saw_marker, 'Expected dispatch marker to be active when the mid-dispatch exception was thrown.' );
+			$this->assertFalse( Baton_External_Execution::is_rest_triggered( $ability_name ) );
+			$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
+
+			// Subsequent baton/v1 admin run must not be mislabeled as an External run.
+			$this->set_rest_cookie_auth( null );
+			$admin_response = rest_do_request( new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' ) );
+			$this->assertSame( 200, $admin_response->get_status() );
+			$this->assertTrue( $admin_response->get_data()['success'] );
+			$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
+
+			// Subsequent direct execute-callback run must not be mislabeled either.
+			$direct_result = Baton_Workflow_Abilities::execute_workflow_ability( $post_id, array( 'who' => 'direct' ) );
+			$this->assertIsArray( $direct_result );
+			$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
+
+			// A later normal core REST run still logs exactly once.
+			$after_response = $this->dispatch_core_run( $ability_name, array( 'who' => 'after' ) );
+			$this->assertSame( 200, $after_response->get_status() );
+			$rows = Baton_Saved_Values::rows_for_workflow( $post_id );
+			$this->assertCount( 1, $rows );
+			$this->assertSame( 'External run', $rows[0]['label'] );
+			$this->assertSame( array( 'who' => 'after' ), $rows[0]['value']['input'] );
+		} finally {
+			unset( $GLOBALS['wp_rest_auth_cookie'] );
+			// WP_REST_Server::dispatch() skips popping $dispatching_requests on exception.
+			$GLOBALS['wp_rest_server'] = null;
+			wp_delete_post( $post_id, true );
+		}
+	}
+
+	public function test_exception_escaping_before_callbacks_does_not_mislabel_subsequent_runs(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id      = $this->create_published_workflow( array( 'rest' ) );
+		$ability_name = Baton_Workflow_Abilities::get_ability_name( $post_id );
+
+		$this->expect_reregistration_notices();
+		do_action( 'wp_abilities_api_init' );
+
+		$throw_before_callbacks = static function ( $response ) {
+			throw new RuntimeException( 'Simulated before-callbacks failure.' );
+		};
+
+		add_filter( 'rest_request_before_callbacks', $throw_before_callbacks, 20, 1 );
+
+		$caught = null;
+		try {
+			try {
+				$this->dispatch_core_run( $ability_name, array( 'who' => 'before' ) );
+			} catch ( RuntimeException $exception ) {
+				$caught = $exception;
+			} finally {
+				remove_filter( 'rest_request_before_callbacks', $throw_before_callbacks, 20 );
+			}
+
+			$this->assertInstanceOf( RuntimeException::class, $caught );
+			$this->assertFalse( Baton_External_Execution::is_rest_triggered( $ability_name ) );
+
+			$direct_result = Baton_Workflow_Abilities::execute_workflow_ability( $post_id, array( 'who' => 'direct' ) );
+			$this->assertIsArray( $direct_result );
+			$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
+		} finally {
+			$GLOBALS['wp_rest_server'] = null;
+			wp_delete_post( $post_id, true );
+		}
+	}
+
+	public function test_request_attribute_is_set_during_dispatch_and_restored_after_exception(): void {
+		$ability_name = Baton_Workflow_Abilities::get_ability_name( 999 );
+		$request      = new WP_REST_Request( 'POST', '/wp-abilities/v1/abilities/' . $ability_name . '/run' );
+		$request->set_attributes( array( 'existing' => 'keep' ) );
+
+		$observed_attr      = null;
+		$observed_triggered = false;
+
+		$handler = array(
+			'callback' => static function ( WP_REST_Request $req ) use ( $ability_name, &$observed_attr, &$observed_triggered ): void {
+				$observed_attr      = $req->get_attributes()[ Baton_External_Execution::REQUEST_ATTRIBUTE ] ?? null;
+				$observed_triggered = Baton_External_Execution::is_rest_triggered( $ability_name );
+				throw new RuntimeException( 'Handler failure.' );
+			},
+		);
+
+		$caught = null;
+		try {
+			Baton_External_Execution::dispatch_rest_ability( null, $request, '/wp-abilities/v1/abilities/(?P<name>[a-zA-Z0-9\-\/]+?)/run', $handler );
+		} catch ( RuntimeException $exception ) {
+			$caught = $exception;
+		}
+
+		$this->assertInstanceOf( RuntimeException::class, $caught );
+		$this->assertSame( $ability_name, $observed_attr );
+		$this->assertTrue( $observed_triggered );
+		$this->assertFalse( Baton_External_Execution::is_rest_triggered( $ability_name ) );
+		$this->assertSame( array( 'existing' => 'keep' ), $request->get_attributes() );
+	}
+
+	public function test_shutdown_hook_is_registered_for_belt_and_braces_reset(): void {
+		$this->assertNotFalse( has_action( 'shutdown', array( Baton_External_Execution::class, 'reset' ) ) );
+	}
+
+	// ──────────────────────────────────────────────────────────────
 	// Helpers
 	// ──────────────────────────────────────────────────────────────
 
