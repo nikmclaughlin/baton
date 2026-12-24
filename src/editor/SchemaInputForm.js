@@ -19,6 +19,7 @@ import {
 	ToggleControl,
 } from '@wordpress/components';
 import { __, _n, sprintf } from '@wordpress/i18n';
+import { ChevronRightIcon } from './icons';
 import { formatStepInput, parseStepInput, stringifyJson } from './utils';
 import {
 	canUseFormMode,
@@ -357,10 +358,12 @@ function TokenTreeBranch( {
 									}
 								>
 									<span
-										className="baton-token-tree__chevron"
+										className={ `baton-token-tree__chevron${
+											isOpen ? ' is-open' : ''
+										}` }
 										aria-hidden="true"
 									>
-										{ isOpen ? '▾' : '▸' }
+										{ ChevronRightIcon }
 									</span>
 									<span className="baton-token-tree__name baton-token-tree__name--folder">
 										{ node.label }
@@ -659,10 +662,12 @@ function TemplateTokenPicker( { fieldId, tokenCatalog, onInsertToken } ) {
 											}
 										>
 											<span
-												className="baton-token-tree__chevron"
+												className={ `baton-token-tree__chevron${
+													open ? ' is-open' : ''
+												}` }
 												aria-hidden="true"
 											>
-												{ open ? '▾' : '▸' }
+												{ ChevronRightIcon }
 											</span>
 											<span className="baton-token-picker__section-title">
 												{ group.label }

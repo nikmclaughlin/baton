@@ -2312,14 +2312,18 @@ body.admin-bar .baton-studio {
 
 .baton-token-tree__chevron {
 	position: static;
-	display: inline-block;
-	width: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 14px;
+	height: 14px;
 	flex-shrink: 0;
-	font-family: inherit;
-	font-size: 10px;
-	line-height: 1;
-	color: #646970;
-	text-align: center;
+	color: #50575e;
+	transition: transform 0.12s ease;
+}
+
+.baton-token-tree__chevron.is-open {
+	transform: rotate(90deg);
 }
 
 .baton-token-tree__folder-row {
@@ -2388,7 +2392,7 @@ body.admin-bar .baton-studio {
 	border: 0;
 	border-radius: 3px;
 	background: transparent;
-	padding: 4px 6px 4px 19px;
+	padding: 4px 6px 4px 23px;
 	text-align: left;
 	cursor: pointer;
 	font-family: inherit;
