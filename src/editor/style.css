@@ -1273,19 +1273,22 @@ body.admin-bar .baton-studio {
 	grid-template-columns: 290px 1fr;
 }
 
-.baton-console__run-input,
-.baton-console__run-output {
+.baton-console__run-input {
 	padding: 10px 12px;
 	overflow-y: auto;
 	min-height: 0;
-}
-
-.baton-console__run-input {
 	border-right: 1px solid #dcdcde;
 	background: #fafafa;
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
+}
+
+.baton-console__run-output {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow: hidden;
 }
 
 .baton-console__pane-head {
@@ -1296,10 +1299,54 @@ body.admin-bar .baton-studio {
 	margin-bottom: 4px;
 }
 
+.baton-console__run-output > .baton-console__pane-head {
+	flex-shrink: 0;
+	padding: 8px 12px;
+	margin-bottom: 0;
+	background: #fff;
+	border-bottom: 1px solid #f0f0f1;
+}
+
+.baton-console__output-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 12px 10px;
+}
+
 .baton-console__pane-actions {
 	display: inline-flex;
 	align-items: center;
-	gap: 10px;
+	gap: 6px;
+}
+
+.baton-console__pane-btn {
+	border: 1px solid #c3c4c7;
+	border-radius: 3px;
+	background: #fff;
+	color: #2271b1;
+	font-size: 12px;
+	font-weight: 500;
+	padding: 4px 10px;
+	cursor: pointer;
+	font-family: inherit;
+	white-space: nowrap;
+}
+
+.baton-console__pane-btn:hover {
+	border-color: #2271b1;
+	background: #f0f6fc;
+}
+
+.baton-console__pane-btn.is-destructive {
+	color: #b32d2e;
+	border-color: #e6b8b8;
+}
+
+.baton-console__pane-btn.is-destructive:hover {
+	color: #8a2424;
+	border-color: #b32d2e;
+	background: #fcf0f1;
 }
 
 .baton-console__loop-pill {
@@ -1309,6 +1356,18 @@ body.admin-bar .baton-studio {
 	border-radius: 999px;
 	background: #eef4fb;
 	color: var(--wp-admin-theme-color, #2271b1);
+}
+
+.baton-console__io-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 6px 0 3px;
+}
+
+.baton-console__io-head:first-child {
+	margin-top: 0;
 }
 
 .baton-console__io-label {
@@ -1322,6 +1381,10 @@ body.admin-bar .baton-studio {
 
 .baton-console__io-label:first-child {
 	margin-top: 0;
+}
+
+.baton-console__io-head .baton-console__io-label {
+	margin: 0;
 }
 
 .baton-console__pane-title {
@@ -1490,8 +1553,16 @@ body.admin-bar .baton-studio {
 	color: #996800;
 }
 
-.baton-console__inspect-btn {
+.baton-console__step-actions {
 	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.baton-console__step-btn,
+.baton-console__inspect-btn {
 	border: 1px solid #c3c4c7;
 	border-radius: 3px;
 	background: #fff;
@@ -1500,8 +1571,10 @@ body.admin-bar .baton-studio {
 	padding: 2px 7px;
 	cursor: pointer;
 	font-family: inherit;
+	white-space: nowrap;
 }
 
+.baton-console__step-btn:hover,
 .baton-console__inspect-btn:hover {
 	border-color: #2271b1;
 	background: #f0f6fc;
@@ -1521,6 +1594,14 @@ body.admin-bar .baton-studio {
 	font-size: 11px;
 	max-height: 160px;
 	overflow: auto;
+}
+
+.baton-console__pre:focus,
+.baton-schema-pre:focus {
+	outline: none;
+	border-color: var(--wp-admin-theme-color, #2271b1);
+	box-shadow: 0 0 0 1px var(--wp-admin-theme-color, #2271b1);
+	background: #fff;
 }
 
 /* ---- Modular Saved Values & Logs Console Tab ---- */
