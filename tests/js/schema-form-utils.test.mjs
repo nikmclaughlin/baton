@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	buildTokenTree,
 	canUseFormMode,
 	classifyField,
 	extractObjectPaths,
+	filterTokenTree,
 	getFieldDefault,
 	getRequiredObjectPaths,
 	getTemplateTokenCatalog,
@@ -608,4 +610,110 @@ test( 'validateStepInputs treats strings containing valid template tokens as pop
 	assert.deepEqual( res.constraintIssues, {} );
 	assert.equal( res.templated.message, true );
 	assert.equal( res.templated.recipient, true );
+} );
+
+test( 'buildTokenTree nests objects, hoists sole wildcard array wrappers, and filters recursively', () => {
+	const items = [
+		{ path: 'orders', token: '{{previous.orders}}', label: 'orders', type: 'array' },
+		{ path: 'orders.*', token: '{{previous.orders.*}}', label: 'orders.*', type: 'array' },
+		{ path: 'orders.*.id', token: '{{previous.orders.*.id}}', label: 'orders.*.id', type: 'integer' },
+		{ path: 'orders.*.billing', token: '{{previous.orders.*.billing}}', label: 'orders.*.billing', type: 'object' },
+		{ path: 'orders.*.billing.email', token: '{{previous.orders.*.billing.email}}', label: 'orders.*.billing.email', type: 'string' },
+		{ path: 'orders.*.billing.first_name', token: '{{previous.orders.*.billing.first_name}}', label: 'orders.*.billing.first_name', type: 'string' },
+		{ path: 'total', token: '{{previous.total}}', label: 'total', type: 'integer' },
+	];
+
+	const tree = buildTokenTree( items, 'previous' );
+	assert.deepEqual(
+		tree.map( ( n ) => n.key ),
+		[ 'orders', 'total' ]
+	);
+
+	// Sole `*` wrapper is hoisted so `orders` expands directly into `id` & `billing`.
+	const ordersNode = tree[ 0 ];
+	assert.equal( ordersNode.type, 'array' );
+	assert.equal( ordersNode.token, '{{previous.orders}}' );
+	assert.equal( ordersNode.leafCount, 3 );
+	assert.deepEqual(
+		ordersNode.children.map( ( c ) => c.key ),
+		[ 'id', 'billing' ]
+	);
+	assert.equal( ordersNode.children[ 0 ].token, '{{previous.orders.*.id}}' );
+
+	const billingNode = ordersNode.children[ 1 ];
+	assert.equal( billingNode.leafCount, 2 );
+	assert.deepEqual(
+		billingNode.children.map( ( c ) => c.token ),
+		[ '{{previous.orders.*.billing.email}}', '{{previous.orders.*.billing.first_name}}' ]
+	);
+
+	// Filtering for `email` keeps only the orders -> billing -> email path.
+	const filtered = filterTokenTree( tree, 'email' );
+	assert.deepEqual(
+		filtered.map( ( n ) => n.key ),
+		[ 'orders' ]
+	);
+	assert.deepEqual(
+		filtered[ 0 ].children.map( ( n ) => n.key ),
+		[ 'billing' ]
+	);
+	assert.deepEqual(
+		filtered[ 0 ].children[ 0 ].children.map( ( n ) => n.key ),
+		[ 'email' ]
+	);
+} );
+
+test( 'getTemplateTokenCatalog includes earlier upstream ancestors as collapsed steps.<id> sections', () => {
+	const abilities = [
+		{
+			slug: 'core/get-user-info',
+			label: 'Get User Information',
+			output_paths: [
+				{ value: 'id', label: 'id', type: 'integer' },
+				{ value: 'name', label: 'name', type: 'string' },
+			],
+		},
+		{
+			slug: 'woocommerce/orders-query',
+			label: 'Query orders',
+			output_paths: [
+				{ value: 'total', label: 'total', type: 'integer' },
+			],
+		},
+		{
+			slug: 'baton/log',
+			label: 'Log entry',
+			output_paths: [],
+		},
+	];
+
+	const catalog = getTemplateTokenCatalog( {
+		stepIndex: 2,
+		steps: [
+			{ id: 'user_step', ability: 'core/get-user-info' },
+			{ id: 'orders_step', ability: 'woocommerce/orders-query' },
+			{ id: 'log_step', ability: 'baton/log' },
+		],
+		edges: [
+			{ source: 'input', target: 'user_step' },
+			{ source: 'user_step', target: 'orders_step' },
+			{ source: 'orders_step', target: 'log_step' },
+		],
+		abilities,
+		initialInput: {},
+	} );
+
+	assert.equal( catalog.groups.length, 2 );
+	// Direct parent is open by default with `previous` prefix.
+	assert.equal( catalog.groups[ 0 ].sourcePrefix, 'previous' );
+	assert.equal( catalog.groups[ 0 ].defaultOpen, true );
+	assert.equal( catalog.groups[ 0 ].tree[ 0 ].token, '{{previous.total}}' );
+
+	// Earlier ancestor (Step 1) is collapsed by default with `steps.user_step` prefix.
+	assert.equal( catalog.groups[ 1 ].sourcePrefix, 'steps.user_step' );
+	assert.equal( catalog.groups[ 1 ].defaultOpen, false );
+	assert.deepEqual(
+		catalog.groups[ 1 ].tree.map( ( n ) => n.token ),
+		[ '{{steps.user_step.id}}', '{{steps.user_step.name}}' ]
+	);
 } );

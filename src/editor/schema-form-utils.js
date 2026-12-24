@@ -141,12 +141,171 @@ export function extractObjectPaths( value, prefix = '', depth = 0 ) {
 }
 
 /**
- * Build grouped template token suggestions and available custom-path sources
- * for a step's freeform string inputs.
+ * Count leaf items within a list of token tree nodes.
  *
- * - Single direct upstream parent: emits `{{previous.<path>}}` tokens.
+ * @param {Array} nodes Tree nodes.
+ * @return {number}
+ */
+function countTreeLeaves( nodes ) {
+	let count = 0;
+	nodes.forEach( ( node ) => {
+		if ( node.children.length === 0 ) {
+			count += 1;
+		} else {
+			count += countTreeLeaves( node.children );
+		}
+	} );
+	return count;
+}
+
+/**
+ * Convert a flat list of dot-path token items into a collapsible IDE-style
+ * nested tree, hoisting single wildcard `*` array wrappers so users expand
+ * `orders` directly into its item properties (`id`, `number`, `billing`, …).
+ *
+ * @param {Array<{ path: string, token: string, label: string, type?: string }>} items        Flat token items.
+ * @param {string}                                                               sourcePrefix Token root prefix (`previous`, `initial`, `steps.<id>`).
+ * @return {Array<{ id: string, key: string, label: string, path: string, token: string, type: string, children: Array, leafCount: number }>}
+ */
+export function buildTokenTree( items, sourcePrefix ) {
+	if ( ! Array.isArray( items ) || items.length === 0 ) {
+		return [];
+	}
+
+	const root = { childrenMap: new Map(), children: [] };
+
+	const formatSegmentLabel = ( segment ) => {
+		if ( segment === '*' ) {
+			return 'Each item (*)';
+		}
+		if ( segment === '0' ) {
+			return 'First item (0)';
+		}
+		return segment;
+	};
+
+	items.forEach( ( item ) => {
+		if ( ! item || typeof item.path !== 'string' || ! item.path ) {
+			return;
+		}
+		const segments = item.path.split( '.' ).filter( Boolean );
+		if ( ! segments.length ) {
+			return;
+		}
+
+		let parent = root;
+		let accPath = '';
+
+		segments.forEach( ( seg, idx ) => {
+			accPath = accPath ? `${ accPath }.${ seg }` : seg;
+			const isTarget = idx === segments.length - 1;
+			let node = parent.childrenMap.get( seg );
+
+			if ( ! node ) {
+				node = {
+					id: `${ sourcePrefix }:${ accPath }`,
+					key: seg,
+					label: formatSegmentLabel( seg ),
+					path: accPath,
+					token: `{{${ sourcePrefix }.${ accPath }}}`,
+					type: isTarget ? item.type || 'string' : 'object',
+					childrenMap: new Map(),
+					children: [],
+					leafCount: 0,
+				};
+				parent.childrenMap.set( seg, node );
+				parent.children.push( node );
+			} else if ( isTarget ) {
+				node.token = item.token || node.token;
+				if ( item.type ) {
+					node.type = item.type;
+				}
+			}
+
+			parent = node;
+		} );
+	} );
+
+	const finalize = ( nodes ) =>
+		nodes.map( ( node ) => {
+			let children = finalize( node.children );
+
+			// Hoist a sole wildcard `*` child that holds array-item fields
+			// (e.g. `orders` -> `*` -> `id`, `number`, `billing`) so expanding
+			// `orders` reveals the item properties in one click instead of two.
+			if (
+				children.length === 1 &&
+				children[ 0 ].key === '*' &&
+				children[ 0 ].children.length > 0
+			) {
+				children = children[ 0 ].children;
+				if ( ! node.type || node.type === 'object' ) {
+					node.type = 'array';
+				}
+			}
+
+			return {
+				id: node.id,
+				key: node.key,
+				label: node.label,
+				path: node.path,
+				token: node.token,
+				type: node.type,
+				children,
+				leafCount:
+					children.length > 0 ? countTreeLeaves( children ) : 0,
+			};
+		} );
+
+	return finalize( root.children );
+}
+
+/**
+ * Filter a nested token tree by a search query, retaining matching nodes,
+ * all ancestors of matching leaves, and full subtrees of matching folders.
+ *
+ * @param {Array}  nodes Tree nodes from buildTokenTree().
+ * @param {string} query Lowercased trimmed search query.
+ * @return {Array}
+ */
+export function filterTokenTree( nodes, query ) {
+	if ( ! query ) {
+		return nodes;
+	}
+	const filtered = [];
+	nodes.forEach( ( node ) => {
+		const selfMatch =
+			node.label.toLowerCase().includes( query ) ||
+			node.path.toLowerCase().includes( query ) ||
+			node.token.toLowerCase().includes( query );
+
+		if ( selfMatch ) {
+			filtered.push( node );
+			return;
+		}
+
+		if ( node.children.length > 0 ) {
+			const matchingChildren = filterTokenTree( node.children, query );
+			if ( matchingChildren.length > 0 ) {
+				filtered.push( {
+					...node,
+					children: matchingChildren,
+				} );
+			}
+		}
+	} );
+	return filtered;
+}
+
+/**
+ * Build grouped template token suggestions (both flat items and nested tree
+ * nodes) plus available custom-path sources for a step's freeform string inputs.
+ *
+ * - Single direct upstream parent: emits `{{previous.<path>}}` tokens (open by default).
  * - Multiple direct upstream parents (DAG fan-in): emits per-parent
- *   `{{steps.<step_id>.<path>}}` tokens so each branch is unambiguous.
+ *   `{{steps.<step_id>.<path>}}` tokens (open by default).
+ * - Earlier upstream ancestor steps: emits `{{steps.<step_id>.<path>}}` sections
+ *   (collapsed by default) so multi-step chains can reference any upstream step.
  * - Always includes workflow `initial_input` paths as `{{initial.<path>}}`.
  *
  * @param {Object}      params
@@ -155,7 +314,7 @@ export function extractObjectPaths( value, prefix = '', depth = 0 ) {
  * @param {Object[]}    [params.edges]        Workflow DAG edges array.
  * @param {Object[]}    [params.abilities]    Abilities catalog.
  * @param {Object|null} [params.initialInput] Workflow initial_input object.
- * @return {{ groups: Array<{ id: string, label: string, sourcePrefix: string, items: Array<{ path: string, token: string, label: string, type?: string }> }>, sources: Array<{ prefix: string, label: string }> }}
+ * @return {{ groups: Array<{ id: string, label: string, sublabel?: string, sourcePrefix: string, defaultOpen: boolean, items: Array<{ path: string, token: string, label: string, type?: string }>, tree: Array, leafCount: number }>, sources: Array<{ prefix: string, label: string }> }}
  */
 export function getTemplateTokenCatalog( {
 	stepIndex,
@@ -169,7 +328,8 @@ export function getTemplateTokenCatalog( {
 	const safeSteps = Array.isArray( steps ) ? steps : [];
 	const safeAbilities = Array.isArray( abilities ) ? abilities : [];
 
-	let parentIds = [];
+	let directParentIds = [];
+	let ancestorIds = [];
 	let stepNodeIds = [];
 
 	if ( safeSteps.length > 0 && stepIndex >= 0 ) {
@@ -178,9 +338,26 @@ export function getTemplateTokenCatalog( {
 
 		if ( Array.isArray( edges ) ) {
 			const graphInfo = topologicalSortSteps( stepNodeIds, edges );
-			parentIds = graphInfo.parentsByStep[ targetId ] || [];
+			directParentIds = graphInfo.parentsByStep[ targetId ] || [];
+
+			// Walk upstream beyond direct parents to surface earlier ancestors
+			// in nearest-first order (BFS).
+			const seen = new Set( [ targetId, ...directParentIds ] );
+			const queue = [ ...directParentIds ];
+			while ( queue.length > 0 ) {
+				const current = queue.shift();
+				const parents = graphInfo.parentsByStep[ current ] || [];
+				parents.forEach( ( pid ) => {
+					if ( ! seen.has( pid ) ) {
+						seen.add( pid );
+						ancestorIds.push( pid );
+						queue.push( pid );
+					}
+				} );
+			}
 		} else if ( stepIndex > 0 ) {
-			parentIds = [ stepNodeIds[ stepIndex - 1 ] ];
+			directParentIds = [ stepNodeIds[ stepIndex - 1 ] ];
+			ancestorIds = stepNodeIds.slice( 0, stepIndex - 1 ).reverse();
 		}
 	}
 
@@ -235,22 +412,24 @@ export function getTemplateTokenCatalog( {
 		} ) );
 	};
 
-	const isMultiParent = parentIds.length > 1;
+	const isMultiParent = directParentIds.length > 1;
 
-	parentIds.forEach( ( parentId ) => {
-		const parentIdx = stepNodeIds.indexOf( parentId );
+	const pushStepGroup = ( stepId, { isDirect, usePreviousPrefix } ) => {
+		const parentIdx = stepNodeIds.indexOf( stepId );
 		if ( parentIdx < 0 ) {
 			return;
 		}
 		const parentStep = safeSteps[ parentIdx ];
 		const parentAbility = getAbility( safeAbilities, parentStep?.ability );
-		const sourcePrefix = isMultiParent ? `steps.${ parentId }` : 'previous';
+		const sourcePrefix = usePreviousPrefix
+			? 'previous'
+			: `steps.${ stepId }`;
 		const stepName = parentAbility?.label
-			? `Step ${ parentIdx + 1 } (${ parentAbility.label })`
+			? `Step ${ parentIdx + 1 } · ${ parentAbility.label }`
 			: `Step ${ parentIdx + 1 }`;
-		const groupLabel = isMultiParent
-			? stepName
-			: `Previous · ${ stepName }`;
+		const groupLabel = usePreviousPrefix
+			? `Previous · ${ stepName }`
+			: stepName;
 
 		sources.push( {
 			prefix: sourcePrefix,
@@ -263,14 +442,33 @@ export function getTemplateTokenCatalog( {
 			sourcePrefix
 		);
 		if ( items.length > 0 ) {
+			const tree = buildTokenTree( items, sourcePrefix );
 			groups.push( {
-				id: `parent-${ parentId }`,
+				id: `step-${ stepId }`,
 				label: groupLabel,
+				sublabel: parentAbility?.slug || '',
 				sourcePrefix,
+				defaultOpen: isDirect,
 				items,
+				tree,
+				leafCount: countTreeLeaves( tree ),
 			} );
 		}
-	} );
+	};
+
+	directParentIds.forEach( ( parentId ) =>
+		pushStepGroup( parentId, {
+			isDirect: true,
+			usePreviousPrefix: ! isMultiParent,
+		} )
+	);
+
+	ancestorIds.forEach( ( ancestorId ) =>
+		pushStepGroup( ancestorId, {
+			isDirect: false,
+			usePreviousPrefix: false,
+		} )
+	);
 
 	sources.push( {
 		prefix: 'initial',
@@ -279,16 +477,22 @@ export function getTemplateTokenCatalog( {
 
 	const initialPaths = extractObjectPaths( initialInput );
 	if ( initialPaths.length > 0 ) {
+		const initialItems = initialPaths.map( ( entry ) => ( {
+			path: entry.path,
+			token: `{{initial.${ entry.path }}}`,
+			label: entry.path,
+			type: entry.type,
+		} ) );
+		const initialTree = buildTokenTree( initialItems, 'initial' );
 		groups.push( {
 			id: 'initial',
 			label: 'Workflow input',
+			sublabel: 'initial',
 			sourcePrefix: 'initial',
-			items: initialPaths.map( ( entry ) => ( {
-				path: entry.path,
-				token: `{{initial.${ entry.path }}}`,
-				label: entry.path,
-				type: entry.type,
-			} ) ),
+			defaultOpen: true,
+			items: initialItems,
+			tree: initialTree,
+			leafCount: countTreeLeaves( initialTree ),
 		} );
 	}
 
