@@ -194,7 +194,7 @@ function RunConsoleTab( {
 						<div className="baton-console__pane-actions">
 							<button
 								type="button"
-								className="baton-console__step-btn"
+								className="baton-console__pane-btn"
 								onClick={ handleCopyTrace }
 							>
 								{ copiedKey === 'trace'
@@ -203,7 +203,7 @@ function RunConsoleTab( {
 							</button>
 							<button
 								type="button"
-								className="baton-console__step-btn"
+								className="baton-console__pane-btn is-destructive"
 								onClick={ onClearRun }
 							>
 								{ __( 'Clear', 'baton' ) }

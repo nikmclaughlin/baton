@@ -1320,6 +1320,35 @@ body.admin-bar .baton-studio {
 	gap: 6px;
 }
 
+.baton-console__pane-btn {
+	border: 1px solid #c3c4c7;
+	border-radius: 3px;
+	background: #fff;
+	color: #2271b1;
+	font-size: 12px;
+	font-weight: 500;
+	padding: 4px 10px;
+	cursor: pointer;
+	font-family: inherit;
+	white-space: nowrap;
+}
+
+.baton-console__pane-btn:hover {
+	border-color: #2271b1;
+	background: #f0f6fc;
+}
+
+.baton-console__pane-btn.is-destructive {
+	color: #b32d2e;
+	border-color: #e6b8b8;
+}
+
+.baton-console__pane-btn.is-destructive:hover {
+	color: #8a2424;
+	border-color: #b32d2e;
+	background: #fcf0f1;
+}
+
 .baton-console__loop-pill {
 	font-size: 10.5px;
 	font-weight: 600;
