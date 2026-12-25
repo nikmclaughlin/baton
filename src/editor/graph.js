@@ -6,8 +6,6 @@
  * Stack View, and Schema validation.
  */
 
-import { getAbility } from './utils.js';
-
 /** Max chars for a stable step id (mirrors PHP sanitize_definition cap). */
 export const STEP_ID_MAX = 40;
 
@@ -26,19 +24,6 @@ export function sanitizeStepId( raw ) {
 		.toLowerCase()
 		.replace( /[^-_a-z0-9]/g, '' )
 		.slice( 0, STEP_ID_MAX );
-}
-
-/**
- * Node id for a step, stable when the step carries an `id`, index-based
- * otherwise. Layout keys match this scheme ('input' for the input node).
- *
- * @param {Object} step  Step object.
- * @param {number} index Step index (fallback identity).
- * @return {string} e.g. 'input', 'step-0', or a stable id like 'fetch'.
- */
-export function stepNodeId( step, index ) {
-	const stable = sanitizeStepId( step?.id );
-	return stable && stable !== 'input' ? stable : `step-${ index }`;
 }
 
 /**
@@ -683,76 +668,6 @@ export function resolveLayout( steps, savedLayout ) {
 }
 
 /**
- * Convert definition steps to node/edge graph data.
- *
- * @param {object[]} steps     Definition steps.
- * @param {object[]} abilities Ability catalog (for labels).
- * @param {Object}   layout    Resolved positions (resolveLayout output).
- * @return {{nodes: object[], edges: object[]}}
- */
-export function stepsToGraph( steps, abilities, layout ) {
-	const nodes = [
-		{
-			id: 'input',
-			type: 'inputNode',
-			position: layout.input,
-			data: {},
-		},
-	];
-	const edges = [];
-	const nodeIds = resolveStepNodeIds( steps );
-
-	steps.forEach( ( step, index ) => {
-		const nodeId = nodeIds[ index ];
-		const sourceId = index === 0 ? 'input' : nodeIds[ index - 1 ];
-		const ability = getAbility( abilities, step.ability );
-		nodes.push( {
-			id: nodeId,
-			type: 'abilityNode',
-			position: layout[ nodeId ] || { x: 40, y: 120 * ( index + 1 ) },
-			data: {
-				label: ability?.label || `Step ${ index + 1 }`,
-				slug: step.ability,
-				stepIndex: index,
-			},
-		} );
-		edges.push( {
-			id: `edge-${ sourceId }-to-${ nodeId }`,
-			source: sourceId,
-			target: nodeId,
-			type: 'mappingEdge',
-			data: { downstreamIndex: index },
-		} );
-	} );
-
-	return { nodes, edges };
-}
-
-/**
- * Convert React Flow node positions back to the layout meta shape
- * ({ nodeId: { x, y } }). Positions must be finite numbers.
- *
- * @param {object[]} nodes Nodes with positions.
- * @return {Object} Layout map ready for _baton_editor_layout.
- */
-export function graphToLayout( nodes ) {
-	const layout = {};
-	( nodes || [] ).forEach( ( node ) => {
-		if (
-			node?.position &&
-			Number.isFinite( node.position.x ) &&
-			Number.isFinite( node.position.y )
-		) {
-			layout[ node.id ] = {
-				x: Math.round( node.position.x * 100 ) / 100,
-				y: Math.round( node.position.y * 100 ) / 100,
-			};
-		}
-	} );
-	return layout;
-}
-
-/**
  * Find the runner report step for a node, preferring `step_id` match
  * (accurate regardless of topological execution order) with fallback to
  * numeric `index`.
@@ -780,15 +695,4 @@ export function runStepForNode( runReport, stepId, stepIndex ) {
 		}
 	}
 	return null;
-}
-
-/**
- * Find the runner report step for a definition step index.
- *
- * @param {Object|null} runReport Workflow_Runner report ({success, steps}).
- * @param {number}      stepIndex Definition step array index.
- * @return {Object|null} Matching report step, or null when it did not run.
- */
-export function runStepForIndex( runReport, stepIndex ) {
-	return runStepForNode( runReport, '', stepIndex );
 }

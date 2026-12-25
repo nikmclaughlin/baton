@@ -159,25 +159,6 @@ namespace WP\MCP\Domain\Tools {
 			}
 
 			/**
-			 * Invoke the execution handler, mirroring the real component's
-			 * WP_Error short-circuit and non-array result wrap.
-			 *
-			 * @param mixed $args    Tool arguments.
-			 * @param mixed $context Tool call context (unused by Baton).
-			 * @return mixed
-			 */
-			public function execute( $args, $context = null ) {
-				$handler = $this->handler;
-				$result  = call_user_func( $handler, $args, $context );
-
-				if ( $result instanceof \WP_Error ) {
-					return $result;
-				}
-
-				return is_array( $result ) ? $result : array( 'result' => $result );
-			}
-
-			/**
 			 * Run the permission callback, mirroring the real component's
 			 * boolean coercion.
 			 *

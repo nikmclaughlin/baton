@@ -14,9 +14,6 @@ import {
 	createMove,
 	createViewport,
 } from '@ui-sdk/core';
-import { defaultLinearEdges, isNonLinearGraph } from './graph';
-
-export { defaultLinearEdges, isNonLinearGraph };
 
 export const DEFAULT_NODE_WIDTH = 228;
 export const DEFAULT_NODE_HEIGHT = 78;

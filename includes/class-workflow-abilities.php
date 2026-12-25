@@ -16,8 +16,6 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class Baton_Workflow_Abilities {
 
-	public const NAMESPACE = 'baton';
-
 	public const ABILITY_PREFIX = 'baton/workflow-';
 
 	public const CATEGORY = 'baton-workflows';
@@ -37,10 +35,6 @@ final class Baton_Workflow_Abilities {
 	 * Register the Baton workflows category.
 	 */
 	public static function register_category(): void {
-		if ( ! function_exists( 'wp_register_ability_category' ) ) {
-			return;
-		}
-
 		wp_register_ability_category(
 			self::CATEGORY,
 			array(
@@ -54,10 +48,6 @@ final class Baton_Workflow_Abilities {
 	 * Register abilities for all published workflows.
 	 */
 	public static function register_all_workflows(): void {
-		if ( ! function_exists( 'wp_register_ability' ) ) {
-			return;
-		}
-
 		$ids = get_posts(
 			array(
 				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
@@ -140,10 +130,6 @@ final class Baton_Workflow_Abilities {
 	 * @param int $post_id Workflow post ID.
 	 */
 	public static function register_workflow_ability( int $post_id ): void {
-		if ( ! function_exists( 'wp_register_ability' ) ) {
-			return;
-		}
-
 		$post = get_post( $post_id );
 		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'publish' !== $post->post_status ) {
 			return;
@@ -151,9 +137,7 @@ final class Baton_Workflow_Abilities {
 
 		$name = self::get_ability_name( $post_id );
 
-		if ( function_exists( 'wp_unregister_ability' ) ) {
-			wp_unregister_ability( $name );
-		}
+		wp_unregister_ability( $name );
 
 		$args = array(
 			'label'               => $post->post_title,
@@ -205,10 +189,6 @@ final class Baton_Workflow_Abilities {
 	 * @param int $post_id Workflow post ID.
 	 */
 	public static function unregister_workflow_ability( int $post_id ): void {
-		if ( ! function_exists( 'wp_unregister_ability' ) ) {
-			return;
-		}
-
 		wp_unregister_ability( self::get_ability_name( $post_id ) );
 	}
 

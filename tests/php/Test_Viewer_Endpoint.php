@@ -17,13 +17,6 @@ class Test_Viewer_Endpoint extends WP_UnitTestCase {
 	use Baton_Test_Table_State_Trait;
 
 	/**
-	 * Workflow post ID under test.
-	 *
-	 * @var int
-	 */
-	private int $workflow_id = 0;
-
-	/**
 	 * Runs before each test: admin user, fresh table, simulated cookie auth.
 	 */
 	public function set_up(): void {

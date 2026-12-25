@@ -355,21 +355,6 @@ final class Baton_Saved_Values {
 	}
 
 	/**
-	 * Delete every row written during a run.
-	 *
-	 * @param string $run_id Runner-generated execution ID.
-	 * @return int Number of rows deleted.
-	 */
-	public static function delete_run( string $run_id ): int {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
-		$deleted = $wpdb->delete( self::table_name(), array( 'run_id' => $run_id ), array( '%s' ) );
-
-		return is_int( $deleted ) ? $deleted : 0;
-	}
-
-	/**
 	 * Delete a run's rows scoped to one workflow.
 	 *
 	 * Viewer delete actions are workflow-scoped: only rows displayed in the

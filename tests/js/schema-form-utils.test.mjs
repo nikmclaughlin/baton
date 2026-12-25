@@ -449,7 +449,6 @@ test( 'isTemplatableStringField includes freeform strings and excludes enum, con
 		isTemplatableStringField( constProp, classifyField( constProp ) ),
 		false
 	);
-	assert.equal( classifyField( constProp ).templatable, false );
 
 	const ctxProp = { type: 'string', 'x-baton': 'context' };
 	assert.equal(

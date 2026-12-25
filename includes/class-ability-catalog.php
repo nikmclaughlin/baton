@@ -22,10 +22,6 @@ final class Baton_Ability_Catalog {
 	 * @return array<int, array<string, mixed>>
 	 */
 	public static function get_all(): array {
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			return array();
-		}
-
 		$abilities = wp_get_abilities();
 		$formatted = array();
 
@@ -95,11 +91,9 @@ final class Baton_Ability_Catalog {
 			return __( 'Other', 'baton' );
 		}
 
-		if ( function_exists( 'wp_get_ability_category' ) ) {
-			$category = wp_get_ability_category( $category_slug );
-			if ( $category ) {
-				return $category->get_label();
-			}
+		$category = wp_get_ability_category( $category_slug );
+		if ( $category ) {
+			return $category->get_label();
 		}
 
 		return $category_slug;

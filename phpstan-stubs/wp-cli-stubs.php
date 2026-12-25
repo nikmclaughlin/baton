@@ -35,14 +35,6 @@ namespace {
 		}
 
 		/**
-		 * Display an informational message on STDOUT.
-		 *
-		 * @param string $message Message.
-		 */
-		public static function log( $message = '' ): void {
-		}
-
-		/**
 		 * Display a success message prefixed with "Success:".
 		 *
 		 * @param string $message Message.
@@ -63,38 +55,6 @@ namespace {
 		 * code 1 (the caller never regains control).
 		 */
 		public static function error( $message = '', bool $exit = true ): void {
-		}
-	}
-}
-
-namespace WP_CLI {
-
-	/**
-	 * Thrown by WP_CLI::error() (and friends) when $exit is true.
-	 */
-	final class ExitException extends \RuntimeException {
-
-		/**
-		 * Requested process exit code.
-		 *
-		 * @var int
-		 */
-		private $exit_code;
-
-		/**
-		 * @param string|null $message   Optional message payload.
-		 * @param int         $exit_code Process exit code.
-		 */
-		public function __construct( $message = null, $exit_code = 1 ) {
-			parent::__construct( null === $message ? '' : (string) $message, (int) $exit_code );
-			$this->exit_code = (int) $exit_code;
-		}
-
-		/**
-		 * @return int
-		 */
-		public function getExitCode(): int {
-			return $this->exit_code;
 		}
 	}
 }

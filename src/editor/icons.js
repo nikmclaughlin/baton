@@ -82,30 +82,6 @@ export const SidebarIcon = (
 	</svg>
 );
 
-export const ExpandIcon = (
-	<svg
-		width="18"
-		height="18"
-		viewBox="0 0 24 24"
-		fill="currentColor"
-		aria-hidden="true"
-	>
-		<path d="M14 4v1.5h3.44l-4.72 4.72 1.06 1.06 4.72-4.72V10H20V4h-6ZM10.22 12.72 5.5 17.44V14H4v6h6v-1.5H6.56l4.72-4.72-1.06-1.06Z" />
-	</svg>
-);
-
-export const CompressIcon = (
-	<svg
-		width="18"
-		height="18"
-		viewBox="0 0 24 24"
-		fill="currentColor"
-		aria-hidden="true"
-	>
-		<path d="M19.78 5.28 15.06 10H18.5v1.5h-6v-6H14v3.44l4.72-4.72 1.06 1.06ZM5.5 14H10v4.5h1.5v-6h-6V14Zm4.22 1.28-4.72 4.72-1.06-1.06 4.72-4.72 1.06 1.06Z" />
-	</svg>
-);
-
 export const MoreVerticalIcon = (
 	<svg
 		width="20"

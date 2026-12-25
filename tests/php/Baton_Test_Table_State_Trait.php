@@ -19,10 +19,6 @@
 
 declare( strict_types=1 );
 
-if ( trait_exists( 'Baton_Test_Table_State_Trait' ) ) {
-	return;
-}
-
 /**
  * Real-table drop helper for Baton storage-table tests.
  */

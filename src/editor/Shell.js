@@ -111,23 +111,19 @@ function reportEditorModeSwitch( telemetryUrl, nonce, mode ) {
 		return;
 	}
 
-	try {
-		window
-			.fetch( telemetryUrl, {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'X-WP-Nonce': nonce || '',
-				},
-				body: JSON.stringify( { mode } ),
-				credentials: 'same-origin',
-			} )
-			.catch( () => {
-				// Best-effort only; network failures are ignored.
-			} );
-	} catch {
-		// Telemetry must never break view switching.
-	}
+	window
+		.fetch( telemetryUrl, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-WP-Nonce': nonce || '',
+			},
+			body: JSON.stringify( { mode } ),
+			credentials: 'same-origin',
+		} )
+		.catch( () => {
+			// Best-effort only; network failures are ignored.
+		} );
 }
 
 function resolveInitialView( initialMode ) {
@@ -360,7 +356,6 @@ export default function EditorShell( {
 	const [ snackbar, setSnackbar ] = useState( null );
 	const [ canvasMeta, setCanvasMeta ] = useState( {
 		edgeCount: 0,
-		nonLinear: false,
 		selectedCount: 0,
 		zoomPercent: 100,
 		canUndo: false,
@@ -487,13 +482,10 @@ export default function EditorShell( {
 		} );
 	}, [] );
 
-	const openInspectorToWorkflow = useCallback( ( expandChannels = false ) => {
+	const openInspectorToWorkflow = useCallback( () => {
 		setInspectorOpen( true );
 		writeStorage( INSPECTOR_STORAGE_KEY, true );
 		setInspectorTab( 'workflow' );
-		if ( expandChannels ) {
-			setChannelsExpanded( true );
-		}
 	}, [] );
 
 	const handleRequestInspector = useCallback( () => {
@@ -1370,7 +1362,6 @@ export default function EditorShell( {
 							}
 							steps={ steps }
 							edges={ edges }
-							graphInfo={ graphInfo }
 							multiRootWarning={ multiRootWarning }
 							abilities={ abilities }
 							initialInput={ initialInput }

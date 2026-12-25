@@ -20,13 +20,6 @@ class Test_Command_Palette extends WP_UnitTestCase {
 	use Baton_Test_Table_State_Trait;
 
 	/**
-	 * Workflow post ID under test.
-	 *
-	 * @var int
-	 */
-	private int $workflow_id = 0;
-
-	/**
 	 * Every post created by the current test (the shared table-state trait
 	 * commits away the harness transaction, so posts are deleted by hand).
 	 *
@@ -63,7 +56,6 @@ class Test_Command_Palette extends WP_UnitTestCase {
 			}
 		}
 		$this->created_post_ids = array();
-		$this->workflow_id      = 0;
 
 		$this->drop_baton_table();
 

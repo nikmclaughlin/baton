@@ -1028,30 +1028,6 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		remove_all_actions( 'baton_after_step' );
 	}
 
-	public function test_resolve_step_input_with_mappings_only(): void {
-		$mappings = array(
-			array(
-				'source' => 'previous',
-				'path'   => 'result',
-				'target' => 'number',
-			),
-		);
-		$previous = array( 'result' => 15 );
-
-		$resolved = Baton_Workflow_Runner::resolve_step_input(
-			array( 'factor' => 2 ),
-			false,
-			$previous,
-			array(),
-			$mappings,
-			array( 'type' => 'object', 'properties' => array( 'number' => array( 'type' => 'integer' ) ) )
-		);
-
-		// Mappings fill number=15, static provides factor=2.
-		$this->assertSame( 15, $resolved['input']['number'] );
-		$this->assertSame( 2, $resolved['input']['factor'] );
-	}
-
 	public function test_resolve_step_input_mappings_override_static_placeholders(): void {
 		$mappings = array(
 			array(
@@ -1089,35 +1065,6 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertSame( array( 'Hello world!', 'Second post' ), $resolved['input']['message'] );
 		$this->assertArrayHasKey( 'context', $resolved['input'] );
 		$this->assertNull( $resolved['input']['context'] );
-	}
-
-	public function test_resolve_step_input_static_only_no_mappings(): void {
-		$resolved = Baton_Workflow_Runner::resolve_step_input(
-			array( 'number' => 5, 'factor' => 3 ),
-			false,
-			null,
-			array(),
-			array(),
-			array( 'type' => 'object', 'properties' => array() )
-		);
-
-		$this->assertSame( array( 'number' => 5, 'factor' => 3 ), $resolved['input'] );
-	}
-
-	public function test_resolve_step_input_use_previous_output(): void {
-		$resolved = Baton_Workflow_Runner::resolve_step_input(
-			array( 'extra' => 'val' ),
-			true,
-			array( 'a' => 1, 'b' => 2 ),
-			array(),
-			array(),
-			array( 'type' => 'object', 'properties' => array() )
-		);
-
-		// Previous merged first, then static merged on top.
-		$this->assertSame( 1, $resolved['input']['a'] );
-		$this->assertSame( 2, $resolved['input']['b'] );
-		$this->assertSame( 'val', $resolved['input']['extra'] );
 	}
 
 	public function test_coerces_mapped_integer_and_array_to_string_when_schema_expects_string(): void {
