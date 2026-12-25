@@ -101,6 +101,57 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 		await expect( viewer ).toContainText( '"trigger": "palette"' );
 	} );
 
+	test( 'ignores direct GET ?baton_run=palette navigation without Command Palette nonce and intent (CSRF guard)', async ( {
+		page,
+	} ) => {
+		await openNewWorkflow( page, 'node' );
+		const saved = await saveWorkflowViaRest( page, {
+			workflow_title: 'Palette CSRF Guard Target',
+			workflow_definition: {
+				initial_input: {},
+				steps: [
+					{
+						id: 's-pal-csrf',
+						ability: 'baton-test/echo',
+						input: { via: 'csrf-probe' },
+					},
+				],
+				edges: [ { source: 'input', target: 's-pal-csrf' } ],
+			},
+		} );
+
+		// Simulate a cross-site GET link directly to ?baton_run=palette.
+		await page.goto(
+			`/wp-admin/tools.php?page=baton&action=edit&workflow_id=${ saved.post_id }&baton_run=palette`,
+			{ waitUntil: 'domcontentloaded' }
+		);
+		await expect( page.locator( '.baton-studio__header' ) ).toBeVisible();
+
+		// Query parameter is stripped, and NO run executes automatically.
+		await page.waitForFunction(
+			() => ! window.location.search.includes( 'baton_run=' ),
+			null,
+			{ timeout: 10_000 }
+		);
+
+		const consoleDrawer = page.locator( '#aw-run-panel' );
+		await expect(
+			consoleDrawer.locator( '.baton-console__summary.is-ok' )
+		).toHaveCount( 0 );
+
+		// Saved Values & Logs tab confirms zero Palette runs were recorded.
+		const toggle = page.locator( '.baton-console__toggle' );
+		if ( ( await toggle.getAttribute( 'aria-expanded' ) ) !== 'true' ) {
+			await toggle.click();
+		}
+		await consoleDrawer
+			.getByRole( 'tab', { name: 'Saved Values & Logs' } )
+			.click();
+		await expect(
+			consoleDrawer.locator( '#baton-saved-values .baton-runs-panel__empty' )
+		).toBeVisible();
+	} );
+
 	test( 'displays Telemetry consent card strictly on the list screen and persists On/Off toggle', async ( {
 		page,
 	} ) => {
@@ -118,9 +169,9 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 
 		// Studio edit screen never renders the telemetry notice.
 		await openNewWorkflow( page, 'node' );
-		await expect(
-			page.locator( '.baton-telemetry-notice' )
-		).toHaveCount( 0 );
+		await expect( page.locator( '.baton-telemetry-notice' ) ).toHaveCount(
+			0
+		);
 
 		// Back on list screen: click "Turn off" in the consent card.
 		await openWorkflowList( page );

@@ -120,7 +120,7 @@ final class Baton_Mcp_Integration {
 	 * @return array<string, mixed> Configuration with Baton workflow tools appended.
 	 */
 	public static function add_workflow_tools( array $config ): array {
-		if ( ! class_exists( 'WP\MCP\Domain\Tools\McpTool' ) ) {
+		if ( ! self::is_adapter_active() || ! class_exists( 'WP\MCP\Domain\Tools\McpTool' ) ) {
 			return $config;
 		}
 
@@ -314,6 +314,20 @@ final class Baton_Mcp_Integration {
 	 * @return mixed|WP_Error Workflow output (sole sink or sink map), or WP_Error on failure.
 	 */
 	public static function run_workflow_tool_call( int $post_id, $input = null ) {
+		if ( ! self::is_adapter_active() ) {
+			return new WP_Error(
+				'baton_workflow_not_exposed',
+				__( 'This Baton workflow is not exposed to external execution.', 'baton' )
+			);
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return new WP_Error(
+				'baton_workflow_forbidden',
+				__( 'Insufficient permissions.', 'baton' )
+			);
+		}
+
 		if ( ! self::is_workflow_exposed( $post_id ) ) {
 			return new WP_Error(
 				'baton_workflow_not_exposed',

@@ -21,6 +21,11 @@ final class Baton_Workflow_Abilities {
 	public const CATEGORY = 'baton-workflows';
 
 	/**
+	 * Maximum nested workflow recursion depth during output schema inference.
+	 */
+	private const MAX_SCHEMA_DEPTH = 10;
+
+	/**
 	 * Register hooks.
 	 */
 	public static function register(): void {
@@ -219,21 +224,28 @@ final class Baton_Workflow_Abilities {
 	 * @return array<string, mixed>
 	 */
 	public static function get_output_schema( int $post_id ): array {
-		return self::infer_output_schema( Baton_Workflow_CPT::get_definition( $post_id ), array( $post_id ) );
+		$cache = array();
+		return self::infer_output_schema( Baton_Workflow_CPT::get_definition( $post_id ), array( $post_id ), $cache, 0 );
 	}
 
 	/**
 	 * Infer output schema from the workflow's terminal (sink) step(s).
 	 *
-	 * @param array<string, mixed> $definition  Workflow definition.
-	 * @param array<int, int>      $visited_ids Workflow post IDs already visited (cycle guard).
+	 * @param array<string, mixed>             $definition  Workflow definition.
+	 * @param array<int, int>                  $visited_ids Workflow post IDs already visited (cycle guard).
+	 * @param array<int, array<string, mixed>> $cache       Memoized output schemas keyed by workflow post ID.
+	 * @param int                              $depth       Current nesting depth.
 	 * @return array<string, mixed>
 	 */
-	private static function infer_output_schema( array $definition, array $visited_ids = array() ): array {
+	private static function infer_output_schema( array $definition, array $visited_ids = array(), array &$cache = array(), int $depth = 0 ): array {
 		$fallback = array(
 			'type'                 => 'object',
 			'additionalProperties' => true,
 		);
+
+		if ( $depth >= self::MAX_SCHEMA_DEPTH ) {
+			return $fallback;
+		}
 
 		$steps = $definition['steps'] ?? array();
 		if ( empty( $steps ) || ! is_array( $steps ) ) {
@@ -256,7 +268,7 @@ final class Baton_Workflow_Abilities {
 				? $steps[ $sink_index ]
 				: null;
 
-			return self::infer_step_output_schema( $sink_step, $visited_ids );
+			return self::infer_step_output_schema( $sink_step, $visited_ids, $cache, $depth );
 		}
 
 		$properties = array();
@@ -265,7 +277,7 @@ final class Baton_Workflow_Abilities {
 			$sink_step              = null !== $sink_index && is_array( $steps[ $sink_index ] ?? null )
 				? $steps[ $sink_index ]
 				: null;
-			$properties[ $sink_id ] = self::infer_step_output_schema( $sink_step, $visited_ids );
+			$properties[ $sink_id ] = self::infer_step_output_schema( $sink_step, $visited_ids, $cache, $depth );
 		}
 
 		return array(
@@ -277,11 +289,13 @@ final class Baton_Workflow_Abilities {
 	/**
 	 * Infer the output schema for a single step definition.
 	 *
-	 * @param array<string, mixed>|null $step        Step definition.
-	 * @param array<int, int>           $visited_ids Visited nested workflow IDs.
+	 * @param array<string, mixed>|null        $step        Step definition.
+	 * @param array<int, int>                  $visited_ids Visited nested workflow IDs.
+	 * @param array<int, array<string, mixed>> $cache       Memoized output schemas keyed by workflow post ID.
+	 * @param int                              $depth       Current nesting depth.
 	 * @return array<string, mixed>
 	 */
-	private static function infer_step_output_schema( ?array $step, array $visited_ids ): array {
+	private static function infer_step_output_schema( ?array $step, array $visited_ids, array &$cache, int $depth ): array {
 		$fallback = array(
 			'type'                 => 'object',
 			'additionalProperties' => true,
@@ -296,15 +310,25 @@ final class Baton_Workflow_Abilities {
 		$resolved    = false;
 		$nested_id   = self::parse_workflow_ability_id( $slug );
 		if ( null !== $nested_id ) {
-			if ( in_array( $nested_id, $visited_ids, true ) ) {
+			if ( in_array( $nested_id, $visited_ids, true ) || $depth + 1 >= self::MAX_SCHEMA_DEPTH ) {
 				$resolved = true;
+			} elseif ( isset( $cache[ $nested_id ] ) ) {
+				$step_schema = $cache[ $nested_id ];
+				$resolved    = true;
 			} else {
-				$nested_def    = Baton_Workflow_CPT::get_definition( $nested_id );
-				$visited_ids[] = $nested_id;
-				$nested_out    = self::infer_output_schema( $nested_def, $visited_ids );
-				if ( ! empty( $nested_out ) ) {
-					$step_schema = $nested_out;
-					$resolved    = true;
+				$nested_post = get_post( $nested_id );
+				if ( $nested_post && Baton_Workflow_CPT::POST_TYPE === $nested_post->post_type && 'publish' === $nested_post->post_status ) {
+					$nested_def          = Baton_Workflow_CPT::get_definition( $nested_id );
+					$next_visited        = $visited_ids;
+					$next_visited[]      = $nested_id;
+					$nested_out          = self::infer_output_schema( $nested_def, $next_visited, $cache, $depth + 1 );
+					$cache[ $nested_id ] = $nested_out;
+					if ( ! empty( $nested_out ) ) {
+						$step_schema = $nested_out;
+						$resolved    = true;
+					}
+				} else {
+					$resolved = true;
 				}
 			}
 		}
@@ -376,10 +400,25 @@ final class Baton_Workflow_Abilities {
 	 * @return mixed|WP_Error
 	 */
 	public static function execute_workflow_ability( int $post_id, $input = null ) {
+		$is_rest = Baton_External_Execution::is_rest_triggered( self::get_ability_name( $post_id ) );
+		$post    = get_post( $post_id );
+
+		if (
+			! $post
+			|| Baton_Workflow_CPT::POST_TYPE !== $post->post_type
+			|| 'publish' !== $post->post_status
+			|| ( $is_rest && ! Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_REST ) )
+		) {
+			return new WP_Error(
+				'baton_workflow_not_found',
+				__( 'Workflow not found.', 'baton' )
+			);
+		}
+
 		$result = self::run_workflow( $post_id, $input );
 		$report = $result['report'];
 
-		if ( Baton_External_Execution::is_rest_triggered( self::get_ability_name( $post_id ) ) ) {
+		if ( $is_rest ) {
 			Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_REST, $post_id, $input, $report );
 		}
 

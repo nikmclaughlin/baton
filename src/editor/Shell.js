@@ -78,6 +78,29 @@ registerSavedValuesTab();
 const VIEW_STORAGE_KEY = 'batonEditorView';
 const INSERTER_STORAGE_KEY = 'batonInserterOpen';
 const INSPECTOR_STORAGE_KEY = 'batonInspectorOpen';
+const PALETTE_INTENT_KEY = 'baton_palette_run_intent';
+
+function consumePaletteRunIntent( workflowId ) {
+	if ( ! workflowId ) {
+		return false;
+	}
+	try {
+		const raw = window.sessionStorage.getItem( PALETTE_INTENT_KEY );
+		window.sessionStorage.removeItem( PALETTE_INTENT_KEY );
+		if ( ! raw ) {
+			return false;
+		}
+		const parsed = JSON.parse( raw );
+		return (
+			Boolean( parsed ) &&
+			Number( parsed.workflowId ) === Number( workflowId ) &&
+			typeof parsed.expiresAt === 'number' &&
+			parsed.expiresAt >= Date.now()
+		);
+	} catch {
+		return false;
+	}
+}
 
 function readStorage( key ) {
 	try {
@@ -330,7 +353,7 @@ export default function EditorShell( {
 	const [ consoleOpen, setConsoleOpen ] = useState( () => {
 		const params = new URLSearchParams( window.location.search );
 		return (
-			params.get( 'baton_run' ) === 'palette' ||
+			Boolean( editorConfig.autoRunPalette ) ||
 			params.has( 'value_deleted' ) ||
 			params.has( 'run_deleted' ) ||
 			window.location.hash === '#aw-run-panel'
@@ -739,22 +762,35 @@ export default function EditorShell( {
 		[ saveWorkflow, restNonce ]
 	);
 
-	// Preserve Command Palette ?baton_run=palette auto-run contract.
+	// Preserve Command Palette ?baton_run=palette auto-run contract with a
+	// two-layer CSRF guard: server-verified nonce (editorConfig.autoRunPalette)
+	// plus same-origin sessionStorage intent token written by baton-palette.js.
 	useEffect( () => {
 		if ( paletteAutoRunFiredRef.current ) {
 			return;
 		}
 		const url = new URL( window.location.href );
-		if ( url.searchParams.get( 'baton_run' ) !== 'palette' ) {
+		const hasPaletteFlag =
+			url.searchParams.get( 'baton_run' ) === 'palette';
+		const hasPaletteNonce = url.searchParams.has( '_baton_palette_nonce' );
+		if ( ! hasPaletteFlag && ! hasPaletteNonce ) {
 			return;
 		}
 		paletteAutoRunFiredRef.current = true;
 		url.searchParams.delete( 'baton_run' );
+		url.searchParams.delete( '_baton_palette_nonce' );
 		if ( window.history?.replaceState ) {
 			window.history.replaceState( null, '', url.toString() );
 		}
+		if (
+			! hasPaletteFlag ||
+			! editorConfig.autoRunPalette ||
+			! consumePaletteRunIntent( editorConfig.postId )
+		) {
+			return;
+		}
 		runWorkflow( { trigger: 'palette', skipAutoSave: true } );
-	}, [ runWorkflow ] );
+	}, [ editorConfig.autoRunPalette, editorConfig.postId, runWorkflow ] );
 
 	// Global Studio shortcuts: Cmd/Ctrl+S to save, Ctrl+` to toggle Console.
 	useEffect( () => {
