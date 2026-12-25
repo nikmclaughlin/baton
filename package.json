@@ -23,7 +23,9 @@
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",
     "test:e2e:report": "playwright show-report tests/e2e/report",
-    "e2e:probe": "node scripts/e2e-probe.mjs"
+    "e2e:probe": "node scripts/e2e-probe.mjs",
+    "perf": "node tests/perf/run.mjs",
+    "perf:compare": "node tests/perf/compare.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.0",

@@ -91,6 +91,14 @@ Verify that:
 
 Remove the local `release/` directory if you do not need it (it is gitignored).
 
+#### Pre-release performance eval (recommended for minor/feature releases)
+
+Run [`.github/workflows/perf.yml`](../.github/workflows/perf.yml) via **Actions → Performance Evals → Run workflow** with `baseline_ref` set to the previous release tag (or run `npm run perf` locally against `wp-env` and compare via `npm run perf:compare`).
+
+- **Block release on Tier A breaches:** 128M PHP memory OOMs, idle `wp-admin` Baton REST fetches > `0`, uncaught browser page errors, or >25% JS bundle bloat.
+- **Investigate (don't auto-block) Tier B timing warnings (>2x slower):** re-run once on the same runner to rule out CI noise before deciding whether to hold the release.
+- Pushing a release tag also triggers `perf.yml` automatically and archives the `perf-eval-{version}` artifact for 90 days. Update `tests/perf/baselines/latest.json` when you want to advance the checked-in reference snapshot.
+
 ### 4. Commit and push to `main`
 
 ```bash
