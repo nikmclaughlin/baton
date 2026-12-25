@@ -655,24 +655,19 @@ function StepTab( {
 							</Notice>
 						) }
 					{ runStep.output !== undefined && (
-						<>
-							{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
-							<pre
-								className="baton-schema-pre"
-								tabIndex={ 0 }
-								aria-label={ sprintf(
-									/* translators: %d: 1-based step number */
-									__(
-										'Step %d last run output JSON',
-										'baton'
-									),
-									stepIndex + 1
-								) }
-								onKeyDown={ handleScopedSelectAllKeyDown }
-							>
-								{ stringifyJson( runStep.output ) }
-							</pre>
-						</>
+						/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */
+						<pre
+							className="baton-schema-pre"
+							tabIndex={ 0 }
+							aria-label={ sprintf(
+								/* translators: %d: 1-based step number */
+								__( 'Step %d last run output JSON', 'baton' ),
+								stepIndex + 1
+							) }
+							onKeyDown={ handleScopedSelectAllKeyDown }
+						>
+							{ stringifyJson( runStep.output ) }
+						</pre>
 					) }
 				</PanelBody>
 			) }
@@ -736,9 +731,6 @@ function DataFilterTab( {
 				upstreamIndex + 1,
 				upstreamAbility.label
 			);
-		}
-		if ( upstreamAbility?.label ) {
-			return upstreamAbility.label;
 		}
 		if ( upstreamIndex >= 0 ) {
 			return sprintf(

@@ -27,13 +27,10 @@ if ( ! defined( 'ABSPATH' ) ) {
  * mid-dispatch, avoids spl_object_id() reuse hazards, and keeps concurrent or
  * nested internal dispatches isolated.
  *
- * Baton-owned channels that call the runner directly (B3: WP-CLI's
- * `wp baton run`, B4: MCP tool calls whose tool handler Baton itself
- * registered with the WordPress MCP Adapter) log through the public
- * log_*_run() methods instead — no dispatch observation needed because the
- * executing code is Baton's own. The admin-scope Command Palette trigger
- * (trigger "palette" on the baton/v1 run endpoint) rides the same
- * explicit-log path with its own label.
+ * Baton-owned channels that call the runner directly (WP-CLI's `wp baton run`
+ * and MCP tool calls registered with the WordPress MCP Adapter) log through the
+ * public `log_*_run()` methods instead, as does the admin Command Palette
+ * (`trigger: "palette"` on the `baton/v1` run endpoint).
  */
 final class Baton_External_Execution {
 
@@ -209,10 +206,6 @@ final class Baton_External_Execution {
 	/**
 	 * Log an externally triggered (core REST) run as a saved-values log row.
 	 *
-	 * Additive only: the run report the caller receives is not reshaped and
-	 * write failures are ignored (the run result still reaches the caller).
-	 * Admin-scoped input is stored sanitized like the run panel does.
-	 *
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Caller input.
 	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
@@ -225,12 +218,6 @@ final class Baton_External_Execution {
 
 	/**
 	 * Log a WP-CLI (`wp baton run`) run as a saved-values log row.
-	 *
-	 * B3: the CLI command calls the runner directly (no REST dispatch), so
-	 * the CLI channel logs through this explicit path using the same row
-	 * shape as REST external runs — value = { trigger, success, input,
-	 * error? }, label "External run". Write failures are silent, same as
-	 * the REST path: the run result still reaches the CLI caller.
 	 *
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Caller input.
@@ -245,14 +232,6 @@ final class Baton_External_Execution {
 	/**
 	 * Log an MCP tool-call run as a saved-values log row.
 	 *
-	 * B4: runs arrive through the WordPress MCP Adapter as tools/call
-	 * invocations of the per-workflow tools Baton registers on the
-	 * adapter's default server. Baton's own tool handler executes the
-	 * workflow, so this channel logs through the explicit path (same row
-	 * shape as REST/CLI external runs; the adapter — not Baton — owns the
-	 * JSON-RPC surface around it). Write failures are silent, same as the
-	 * other channel paths: the run result still reaches the MCP caller.
-	 *
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Caller input (tool call arguments).
 	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
@@ -265,14 +244,6 @@ final class Baton_External_Execution {
 
 	/**
 	 * Log a Command Palette run as a saved-values log row.
-	 *
-	 * The palette is the admin user acting from the admin UI, not an
-	 * external channel — no surface-map involvement. admin-run.js tags
-	 * palette-triggered runs with `trigger: "palette"` on the baton/v1 run
-	 * endpoint and Baton_Rest_Controller logs them here, using the same row
-	 * shape as the channel logs but a distinct label so the viewer shows
-	 * the origin ("Palette run"). Write failures are silent, same as the
-	 * channel paths.
 	 *
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Effective run input (the saved initial input).

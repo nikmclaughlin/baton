@@ -98,8 +98,6 @@ export function registerBuiltInChannels() {
 				'baton'
 			);
 		},
-		snippetLabel: () => __( 'MCP tool name', 'baton' ),
-		snippet: ( { mcpToolName } ) => mcpToolName || '',
 		snippets: ( { mcpAdapterActive, mcpEndpointUrl, mcpToolName } ) => {
 			const items = [];
 			if ( mcpAdapterActive && mcpEndpointUrl ) {

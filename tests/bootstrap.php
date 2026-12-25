@@ -7,8 +7,6 @@
 
 declare( strict_types=1 );
 
-$baton_root = dirname( __DIR__ );
-
 /**
  * Keep the test suite hermetic: never send real telemetry payloads from
  * tests or CI. An empty BATON_TELEMETRY_ENDPOINT overrides the

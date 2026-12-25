@@ -322,7 +322,6 @@ final class Baton_Input_Mapper {
 	): array {
 		$warnings = array();
 		$input    = null;
-		$has_path = false;
 
 		foreach ( $mappings as $mapping ) {
 			if ( ! is_array( $mapping ) ) {
@@ -336,9 +335,7 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			$has_path     = true;
-			$source_data  = self::resolve_source_data( (string) $source, $previous_output, $initial_input, $outputs_by_step );
-			$resolved_val = null;
+			$source_data = self::resolve_source_data( (string) $source, $previous_output, $initial_input, $outputs_by_step );
 
 			if ( null === $source_data ) {
 				$warnings[] = sprintf(
@@ -366,8 +363,6 @@ final class Baton_Input_Mapper {
 
 		if ( self::has_static_scalar_value( $static_input ) ) {
 			$input = self::coerce_value( $static_input );
-		} elseif ( $has_path && null === $input && empty( $warnings ) ) {
-			$warnings[] = __( 'Scalar mapping could not resolve a value from the source path.', 'baton' );
 		}
 
 		return array(

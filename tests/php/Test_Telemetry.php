@@ -122,10 +122,9 @@ class Test_Telemetry extends WP_UnitTestCase {
 					: '';
 
 				$this->requests[] = array(
-					'url'    => (string) $url,
-					'raw'    => $raw,
-					'body'   => '' !== $raw ? json_decode( $raw, true ) : null,
-					'args'   => is_array( $parsed_args ) ? $parsed_args : array(),
+					'url'  => (string) $url,
+					'raw'  => $raw,
+					'body' => '' !== $raw ? json_decode( $raw, true ) : null,
 				);
 
 				return array(
@@ -864,8 +863,6 @@ class Test_Telemetry extends WP_UnitTestCase {
 	 * appear as namespace prefixes only.
 	 */
 	public function test_payload_privacy(): void {
-		global $wpdb;
-
 		$this->enable_endpoint();
 		$this->capture_requests();
 

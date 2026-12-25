@@ -18,12 +18,4 @@
 
 	<config name="testVersion" value="7.4-"/>
 	<config name="minimum_supported_wp_version" value="6.9"/>
-
-	<rule ref="WordPress.Security.EscapeOutput">
-		<properties>
-			<property name="customAutoEscapedFunctions" type="array">
-				<element value="baton_"/>
-			</property>
-		</properties>
-	</rule>
 </ruleset>

@@ -12,47 +12,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Exposes published workflows as MCP tools through the canonical WordPress
- * MCP Adapter plugin (WordPress/mcp-adapter), gated on the adapter's
- * per-workflow "mcp" surface slug in _baton_external_surfaces.
- *
- * Scope discipline (B4): the adapter owns MCP transport, JSON-RPC handling,
- * the initialize handshake, sessions, and tool invocation. Baton owns none
- * of that — Baton only nominates its workflow abilities as tools on the
- * adapter's *default server* using the adapter's documented extension
- * points: the `mcp_adapter_default_server_config` filter (tool nomination on
- * the default server) and the adapter's own `McpTool::fromArray()` factory
- * (tool construction). No baton-owned MCP endpoint exists and none should
- * ever be added here.
- *
- * Integration mechanics:
- * - Runtime gate — `class_exists( 'WP\MCP\Core\McpAdapter' )`, evaluated
- *   after plugins have loaded (Baton hooks register() at plugins_loaded
- *   priority 20 so both the standalone adapter plugin — which loads at
- *   plugin-file execution time — and Composer-bundled copies loaded at
- *   plugins_loaded priority 10 are detected). The `baton_mcp_adapter_active`
- *   filter lets sites force the integration off. When the adapter is absent,
- *   register() is a silent no-op: no hooks, no notices.
- * - Listing visibility — upstream `HttpTransport` defaults to `read` and
- *   `ToolsHandler::list_tools()` does not call per-tool permission callbacks,
- *   so Baton also hooks `mcp_adapter_tools_list` to hide `baton_run_workflow_*`
- *   tools from users without `manage_options` (defense-in-depth alongside
- *   each tool's `permission` callback on `tools/call`).
- * - Tool naming — MCP restricts tool names to
- *   ^[a-zA-Z0-9_-]{1,64}$ (no dots/slashes, 64 max). Ability names
- *   (baton/workflow-{id}) violate both, so each registered tool name is
- *   composed as `baton_run_workflow_{post_id}` (the ability name is
- *   cross-referenced in the tool description instead).
- * - Tool registration is request-scoped: the default server and its tools
- *   are (re)built by the adapter on every request that initializes it, so
- *   un-publishing a workflow or unchecking the "mcp" surface removes the
- *   tool for all subsequent MCP requests without Baton keeping any state.
- *   The run handler re-checks the exposure gate defensively even though
- *   registration already enforced it for the current request.
- * - Run tagging — the tool handler is Baton's own code (registered with
- *   and invoked by the adapter), so it logs every invocation through
- *   Baton_External_Execution::log_mcp_run() (trigger 'mcp', label
- *   "MCP run"), mirroring the explicit log path the WP-CLI channel uses.
+ * Exposes published workflows with the `mcp` surface as dedicated tools on the
+ * WordPress MCP Adapter's default server (`mcp_adapter_default_server_config`)
+ * and hides them from non-admin `tools/list` responses (`mcp_adapter_tools_list`).
  */
 final class Baton_Mcp_Integration {
 
@@ -60,11 +22,6 @@ final class Baton_Mcp_Integration {
 	 * MCP-compliant tool-name prefix; the workflow post ID follows.
 	 */
 	public const TOOL_PREFIX = 'baton_run_workflow_';
-
-	/**
-	 * MCP tool-name contract Baton composes tool names against.
-	 */
-	public const TOOL_NAME_PATTERN = '#^[a-zA-Z0-9_-]{1,64}$#';
 
 	/**
 	 * The adapter's default-server ID Baton nominates tools onto.
@@ -384,17 +341,9 @@ final class Baton_Mcp_Integration {
 	/**
 	 * Handle one MCP tool call: run the workflow and log the run.
 	 *
-	 * The explicit MCP invocation point — the adapter calls this handler
-	 * for tools/call requests against the workflow tool. Mirrors the
-	 * workflow ability's execute semantics (input override, WP_Error on
-	 * failure, raw last-step output on success) so MCP callers get the
-	 * same contract as the core REST run route; the only channel-specific
-	 * addition is the saved-values log row (trigger 'mcp', label
-	 * "MCP run").
-	 *
 	 * @param int   $post_id Workflow post ID.
 	 * @param mixed $input   Tool call arguments (workflow input object).
-	 * @return mixed|WP_Error Raw last-step output, or WP_Error on failure.
+	 * @return mixed|WP_Error Workflow output (sole sink or sink map), or WP_Error on failure.
 	 */
 	public static function run_workflow_tool_call( int $post_id, $input = null ) {
 		if ( ! self::is_workflow_exposed( $post_id ) ) {
@@ -420,24 +369,10 @@ final class Baton_Mcp_Integration {
 	}
 
 	/**
-	 * Prepare a successful tool result for JSON serialization.
+	 * Prepare a successful tool result for JSON serialization (WP 7.2+ preserves
+	 * empty object vs array JSON shapes against the workflow's output schema).
 	 *
-	 * WP 7.2+ preserves the object/array JSON shape the workflow ability's
-	 * output schema declares (wp_prepare_json_value_for_client), so an empty
-	 * object serializes as {} instead of [] — the same representation core's
-	 * Abilities REST run route serves for the same ability. The adapter
-	 * JSON-encodes whatever the tool handler returns, so this handler is
-	 * Baton's serialization boundary (the "custom transport" case from the
-	 * 7.2 dev note).
-	 *
-	 * The runner's in-process values (nested workflows, step input mappings)
-	 * are never prepared: preparation only changes the representation of
-	 * empty PHP arrays, and the runner passes PHP values between steps.
-	 *
-	 * On WP < 7.2 no helper exists; the raw output is returned unchanged,
-	 * same as before.
-	 *
-	 * @param mixed $output  Raw last-step output.
+	 * @param mixed $output  Raw workflow output.
 	 * @param int   $post_id Workflow post ID.
 	 * @return mixed Output prepared for JSON encoding (WP 7.2+), or raw.
 	 */

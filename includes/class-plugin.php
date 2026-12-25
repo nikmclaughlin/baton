@@ -150,13 +150,4 @@ final class Baton_Plugin {
 			)
 		);
 	}
-
-	/**
-	 * Whether abilities are available.
-	 *
-	 * @return bool
-	 */
-	public function is_abilities_available(): bool {
-		return $this->abilities_available;
-	}
 }

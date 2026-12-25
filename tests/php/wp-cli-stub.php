@@ -110,13 +110,6 @@ class WP_CLI {
 	/**
 	 * @param string $message Message.
 	 */
-	public static function log( $message = '' ): void {
-		self::capture( 'log', (string) $message );
-	}
-
-	/**
-	 * @param string $message Message.
-	 */
 	public static function success( $message = '' ): void {
 		self::capture( 'success', (string) $message );
 	}

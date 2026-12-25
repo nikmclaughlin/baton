@@ -65,6 +65,12 @@ class Test_Input_Sanitizer extends WP_UnitTestCase {
 		$out = Baton_Input_Sanitizer::sanitize_input_array( $raw );
 
 		$this->assertIsArray( $out );
-		$this->assertNotEmpty( $out );
+		// Traverse to MAX_DEPTH (10): the nested array beyond MAX_DEPTH must be truncated to [].
+		$cursor = $out;
+		for ( $i = 11; $i >= 2; $i-- ) {
+			$this->assertArrayHasKey( 'level_' . $i, $cursor );
+			$cursor = $cursor[ 'level_' . $i ];
+		}
+		$this->assertSame( array(), $cursor );
 	}
 }

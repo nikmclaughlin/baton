@@ -474,24 +474,12 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( array( 'order' => array( 'id' => 99 ) ), $input );
 	}
 
-	public function test_coerce_value_non_numeric_string_unchanged(): void {
+	public function test_coerce_value_leaves_non_numeric_and_non_string_values_unchanged(): void {
 		$this->assertSame( 'hello', Baton_Input_Mapper::coerce_value( 'hello' ) );
-	}
-
-	public function test_coerce_value_int_unchanged(): void {
 		$this->assertSame( 42, Baton_Input_Mapper::coerce_value( 42 ) );
-	}
-
-	public function test_coerce_value_bool_unchanged(): void {
 		$this->assertSame( true, Baton_Input_Mapper::coerce_value( true ) );
-	}
-
-	public function test_coerce_value_array_unchanged(): void {
 		$arr = array( 'a', 'b' );
 		$this->assertSame( $arr, Baton_Input_Mapper::coerce_value( $arr ) );
-	}
-
-	public function test_coerce_value_null_unchanged(): void {
 		$this->assertNull( Baton_Input_Mapper::coerce_value( null ) );
 	}
 

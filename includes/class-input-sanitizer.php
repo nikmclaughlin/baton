@@ -29,9 +29,7 @@ final class Baton_Input_Sanitizer {
 			return array();
 		}
 
-		$sanitized = self::sanitize_json_value( $value );
-
-		return is_array( $sanitized ) ? $sanitized : array();
+		return self::sanitize_json_value( $value );
 	}
 
 	/**
@@ -85,8 +83,6 @@ final class Baton_Input_Sanitizer {
 	 * @return string
 	 */
 	public static function sanitize_object_key( string $key ): string {
-		$key = trim( $key );
-
 		return preg_replace( '/[^a-zA-Z0-9_-]/', '', $key ) ?? '';
 	}
 }

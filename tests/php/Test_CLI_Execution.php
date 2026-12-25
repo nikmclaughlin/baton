@@ -21,13 +21,6 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	use Baton_Test_Table_State_Trait;
 
 	/**
-	 * Administrator user ID (WP-CLI executes in admin context).
-	 *
-	 * @var int
-	 */
-	private int $admin_user_id = 0;
-
-	/**
 	 * Workflow posts created during this test, deleted in tear_down (the
 	 * real-table drop in set_up commits away the harness transaction, so
 	 * created posts must be removed explicitly).
@@ -49,10 +42,6 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
@@ -65,8 +54,7 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 			$this->fail( $registration_error );
 		}
 
-		$this->admin_user_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
-		wp_set_current_user( $this->admin_user_id );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
 		WP_CLI::reset();
 	}

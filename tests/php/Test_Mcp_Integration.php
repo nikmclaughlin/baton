@@ -230,7 +230,7 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 
 		// MCP tool-name rule.
 		$this->assertSame( 'baton_run_workflow_' . $post_id, $passed['name'] );
-		$this->assertMatchesRegularExpression( Baton_Mcp_Integration::TOOL_NAME_PATTERN, $passed['name'] );
+		$this->assertMatchesRegularExpression( '#^[a-zA-Z0-9_-]{1,64}$#', $passed['name'] );
 
 		// The ability name is cross-referenced in the description.
 		$ability_name = Baton_Workflow_Abilities::get_ability_name( $post_id );
@@ -488,23 +488,7 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 
 		$this->assertSame( 'baton_run_workflow_42', Baton_Mcp_Integration::get_tool_name( 42 ) );
 		$this->assertSame( 'baton_run_workflow_' . PHP_INT_MAX, Baton_Mcp_Integration::get_tool_name( PHP_INT_MAX ) );
-		$this->assertMatchesRegularExpression( Baton_Mcp_Integration::TOOL_NAME_PATTERN, Baton_Mcp_Integration::get_tool_name( PHP_INT_MAX ) );
-	}
-
-	/**
-	 * The "mcp" slug persists through the shared surfaces plumbing exactly
-	 * like "rest"/"cli".
-	 */
-	public function test_mcp_surface_slug_survives_sanitize_and_persists(): void {
-		$this->expect_save_time_ability_notices();
-		$post_id = $this->create_published_workflow();
-
-		Baton_Workflow_CPT::save_surfaces( $post_id, array( 'mcp' ) );
-
-		$this->assertSame( array( 'mcp' ), Baton_Workflow_CPT::get_surfaces( $post_id ) );
-		$this->assertTrue( Baton_Workflow_CPT::has_surface( $post_id, 'mcp' ) );
-
-		wp_delete_post( $post_id, true );
+		$this->assertMatchesRegularExpression( '#^[a-zA-Z0-9_-]{1,64}$#', Baton_Mcp_Integration::get_tool_name( PHP_INT_MAX ) );
 	}
 
 	/**

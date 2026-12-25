@@ -19,11 +19,6 @@ final class Baton_Admin {
 	public const PAGE_SLUG = 'baton';
 
 	/**
-	 * Nonce action for the classic (non-JS) form POST save fallback.
-	 */
-	public const NONCE_ACTION = 'baton_admin';
-
-	/**
 	 * Register hooks.
 	 */
 	public static function register(): void {
@@ -91,10 +86,6 @@ final class Baton_Admin {
 		echo '<img class="baton-hero__banner" src="' . esc_url( $banner_url ) . '" alt="' . esc_attr__( 'Baton — Orchestrating WP Abilities', 'baton' ) . '" width="1200" height="800" />';
 		echo '</div>';
 
-		if ( isset( $_GET['saved'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow saved.', 'baton' ) . '</p></div>';
-		}
-
 		if ( isset( $_GET['deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow deleted.', 'baton' ) . '</p></div>';
 		}
@@ -146,15 +137,6 @@ final class Baton_Admin {
 			$definition = Baton_Workflow_CPT::get_definition( $post_id );
 		}
 
-		$request_method = isset( $_SERVER['REQUEST_METHOD'] )
-			? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) )
-			: '';
-
-		if ( 'POST' === $request_method && isset( $_POST['baton_save'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified in handle_save_post().
-			self::handle_save_post( $post_id, $is_new );
-			return;
-		}
-
 		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			$error      = self::error_message_for_code( $error_code );
@@ -201,7 +183,6 @@ final class Baton_Admin {
 			'telemetryEditorModeUrl' => Baton_Rest_Controller::editor_mode_url(),
 			'postId'                 => (int) $post_id,
 			'isNew'                  => (bool) ( $is_new || $post_id <= 0 ),
-			'postStatus'             => $post ? (string) $post->post_status : 'auto-draft',
 			'title'                  => $post ? (string) $post->post_title : '',
 			'excerpt'                => $post ? (string) $post->post_excerpt : '',
 			'abilitySlug'            => $ability_key,
@@ -210,82 +191,12 @@ final class Baton_Admin {
 			'mcpAdapterActive'       => Baton_Mcp_Integration::is_adapter_active(),
 			'mcpToolPrefix'          => Baton_Mcp_Integration::TOOL_PREFIX,
 			'mcpEndpointUrl'         => Baton_Mcp_Integration::get_default_endpoint_url(),
-			'strings'                => array(
-				'saving'        => __( 'Saving…', 'baton' ),
-				'saved'         => __( 'Workflow saved.', 'baton' ),
-				'saveFailed'    => __( 'Save failed.', 'baton' ),
-				'titleRequired' => __( 'Title is required.', 'baton' ),
-				'running'       => __( 'Running workflow…', 'baton' ),
-				'runSuccess'    => __( 'Workflow completed successfully.', 'baton' ),
-				'runFailed'     => __( 'Workflow failed.', 'baton' ),
-			),
 		);
 		echo '<script>window.BatonEditor = ' . self::encode_inline_json( $editor_config ) . ';</script>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 
 		echo '<div id="baton-editor-root"></div>';
 		echo '<noscript><div class="notice notice-warning"><p>' . esc_html__( 'JavaScript is required to use the Baton workflow editor.', 'baton' ) . '</p></div></noscript>';
 		echo '</div>';
-	}
-
-	/**
-	 * Handle save POST.
-	 *
-	 * Delegates validation and persistence to save_workflow_post(), shared
-	 * with the REST save endpoint.
-	 *
-	 * @param int  $post_id Existing post ID.
-	 * @param bool $is_new  Whether this is a new workflow.
-	 */
-	private static function handle_save_post( int $post_id, bool $is_new ): void {
-		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ) );
-		}
-
-		check_admin_referer( self::NONCE_ACTION, 'baton_nonce' );
-
-		$title   = isset( $_POST['workflow_title'] ) ? sanitize_text_field( wp_unslash( $_POST['workflow_title'] ) ) : '';
-		$excerpt = isset( $_POST['workflow_excerpt'] ) ? sanitize_textarea_field( wp_unslash( $_POST['workflow_excerpt'] ) ) : '';
-		$def_raw = isset( $_POST['workflow_definition'] ) ? wp_unslash( $_POST['workflow_definition'] ) : '{}'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-		$decoded = json_decode( $def_raw, true );
-
-		if ( ! is_array( $decoded ) ) {
-			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, 'invalid_json' );
-		}
-
-		$layout_raw = isset( $_POST['baton_editor_layout'] ) ? wp_unslash( $_POST['baton_editor_layout'] ) : '{}'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-
-		$save_args = array(
-			'title'       => $title,
-			'excerpt'     => $excerpt,
-			'definition'  => $decoded,
-			'layout_raw'  => (string) $layout_raw,
-			'workflow_id' => $post_id,
-		);
-
-		// B2: external-execution surface map (JSON array in a hidden field
-		// synced by the editor). Absent (pre-toggle editor builds) = keep.
-		if ( array_key_exists( 'baton_external_surfaces', $_POST ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified above.
-			$save_args['external_surfaces'] = wp_unslash( $_POST['baton_external_surfaces'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized in save_workflow_post().
-		}
-
-		$result = self::save_workflow_post( $save_args );
-
-		if ( is_wp_error( $result ) ) {
-			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, $result->get_error_code() );
-		}
-
-		wp_safe_redirect(
-			add_query_arg(
-				array(
-					'page'        => self::PAGE_SLUG,
-					'action'      => 'edit',
-					'workflow_id' => $result['post_id'],
-					'saved'       => '1',
-				),
-				admin_url( 'tools.php' )
-			)
-		);
-		exit;
 	}
 
 	/**
@@ -316,34 +227,6 @@ final class Baton_Admin {
 		);
 
 		return $messages[ $code ] ?? '';
-	}
-
-	/**
-	 * Redirect back to the editor with an allowlisted save error code.
-	 *
-	 * Exits the request (wp_safe_redirect + exit), mirroring wp_die() for
-	 * hard failures on the classic form path.
-	 *
-	 * @param string $action   Editor action ('new' or 'edit') the error came from.
-	 * @param int    $post_id  Workflow post ID when known.
-	 * @param string $code     Allowlisted error code to display.
-	 * @return never
-	 */
-	private static function redirect_save_error( string $action, int $post_id, string $code ) {
-		$safe_code = '' !== self::error_message_for_code( $code ) ? $code : 'baton_save_failed';
-
-		wp_safe_redirect(
-			add_query_arg(
-				array(
-					'page'        => self::PAGE_SLUG,
-					'action'      => $action,
-					'workflow_id' => $post_id > 0 ? $post_id : null,
-					'error'       => $safe_code,
-				),
-				admin_url( 'tools.php' )
-			)
-		);
-		exit;
 	}
 
 	/**
@@ -488,20 +371,13 @@ final class Baton_Admin {
 			true
 		);
 
-		wp_enqueue_style( 'baton-admin' );
-		wp_enqueue_style( 'baton-editor' );
 		wp_enqueue_style( 'baton-editor-build' );
-
-		if ( function_exists( 'wp_set_script_translations' ) ) {
-			wp_set_script_translations( 'baton-editor', 'baton', BATON_DIR . 'languages' );
-		}
+		wp_set_script_translations( 'baton-editor', 'baton', BATON_DIR . 'languages' );
 	}
 
 	/**
 	 * Persist definition, layout and external-execution surfaces for a
 	 * workflow, then re-register its ability.
-	 *
-	 * Shared by the classic form POST and the REST save endpoint.
 	 *
 	 * @param int                     $post_id    Workflow post ID.
 	 * @param array<string, mixed>    $definition Sanitized workflow definition.
@@ -562,8 +438,8 @@ final class Baton_Admin {
 			);
 		}
 
-		$external_surfaces = array_key_exists( 'external_surfaces', $args )
-			? Baton_Workflow_CPT::decode_surfaces_param( $args['external_surfaces'] )
+		$external_surfaces = ( array_key_exists( 'external_surfaces', $args ) && null !== $args['external_surfaces'] )
+			? Baton_Workflow_CPT::sanitize_surfaces( $args['external_surfaces'] )
 			: null;
 
 		$definition  = Baton_Workflow_CPT::sanitize_definition(
@@ -614,13 +490,6 @@ final class Baton_Admin {
 			}
 
 			$workflow_id = (int) $inserted;
-
-			if ( $workflow_id <= 0 ) {
-				return new WP_Error(
-					'baton_save_insert_failed',
-					__( 'The workflow could not be created.', 'baton' )
-				);
-			}
 		}
 
 		self::persist_workflow( $workflow_id, $definition, $layout_raw, $external_surfaces );

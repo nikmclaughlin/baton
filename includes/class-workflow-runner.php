@@ -194,7 +194,7 @@ final class Baton_Workflow_Runner {
 					 */
 					do_action( 'baton_before_step', $workflow_id, (int) $index, $iteration_input, $step );
 
-					$iter_result = self::execute_step( $ability_slug, $ability, $iteration_input, $workflow_id, $workflow_stack );
+					$iter_result = self::execute_step( $ability_slug, $ability, $iteration_input, $workflow_stack );
 
 					if ( is_wp_error( $iter_result ) ) {
 						$step_report['error'] = $iter_result->get_error_message();
@@ -248,7 +248,7 @@ final class Baton_Workflow_Runner {
 			// --- Single execution (no loop) --------------------------------
 			do_action( 'baton_before_step', $workflow_id, (int) $index, $resolved['input'], $step );
 
-			$result = self::execute_step( $ability_slug, $ability, $resolved['input'], $workflow_id, $workflow_stack );
+			$result = self::execute_step( $ability_slug, $ability, $resolved['input'], $workflow_stack );
 
 			if ( is_wp_error( $result ) ) {
 				$step_report['error'] = $result->get_error_message();
@@ -527,11 +527,10 @@ final class Baton_Workflow_Runner {
 	 * @param string          $ability_slug   Ability name.
 	 * @param WP_Ability|null $ability        Ability instance when already resolved.
 	 * @param mixed           $input          Resolved input.
-	 * @param int             $parent_id      Parent workflow post ID.
 	 * @param array<int, int> $workflow_stack Active workflow stack for cycle detection.
 	 * @return mixed|WP_Error
 	 */
-	private static function execute_step( string $ability_slug, ?WP_Ability $ability, $input, int $parent_id, array $workflow_stack ) {
+	private static function execute_step( string $ability_slug, ?WP_Ability $ability, $input, array $workflow_stack ) {
 		$nested_id = Baton_Workflow_Abilities::parse_workflow_ability_id( $ability_slug );
 		if ( null !== $nested_id ) {
 			return self::execute_nested_workflow( $nested_id, $input, $workflow_stack );
@@ -644,10 +643,7 @@ final class Baton_Workflow_Runner {
 		$non_null_types = self::extract_non_null_schema_types( $schema );
 
 		if ( array( 'string' ) === $non_null_types ) {
-			if ( is_string( $value ) || is_bool( $value ) || is_int( $value ) || is_float( $value ) || is_array( $value ) || is_object( $value ) ) {
-				return Baton_Input_Mapper::stringify_value( $value );
-			}
-			return $value;
+			return Baton_Input_Mapper::stringify_value( $value );
 		}
 
 		if (

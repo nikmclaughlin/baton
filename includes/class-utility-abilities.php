@@ -33,10 +33,6 @@ final class Baton_Utility_Abilities {
 	 * Register the Baton utilities category.
 	 */
 	public static function register_category(): void {
-		if ( ! function_exists( 'wp_register_ability_category' ) ) {
-			return;
-		}
-
 		wp_register_ability_category(
 			self::CATEGORY,
 			array(
@@ -50,10 +46,6 @@ final class Baton_Utility_Abilities {
 	 * Register the built-in utility abilities.
 	 */
 	public static function register_abilities(): void {
-		if ( ! function_exists( 'wp_register_ability' ) ) {
-			return;
-		}
-
 		wp_register_ability( Baton_Save_Output_Ability::SLUG, Baton_Save_Output_Ability::args() );
 		wp_register_ability( Baton_Save_State_Ability::SLUG, Baton_Save_State_Ability::args() );
 		wp_register_ability( Baton_Load_Output_Ability::SLUG, Baton_Load_Output_Ability::args() );

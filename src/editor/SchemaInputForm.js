@@ -515,11 +515,7 @@ function LeafField( {
 						options={ selectOptions }
 						onChange={ ( rawIdx ) => {
 							if ( rawIdx === '' ) {
-								if ( onRemove ) {
-									onRemove();
-								} else {
-									onValueChange( '' );
-								}
+								onRemove();
 								return;
 							}
 							const parsedIdx = parseInt( rawIdx, 10 );
@@ -572,11 +568,7 @@ function LeafField( {
 						onChange={ ( event ) => {
 							const raw = event.target.value;
 							if ( raw === '' ) {
-								if ( onRemove ) {
-									onRemove();
-								} else {
-									onValueChange( '' );
-								}
+								onRemove();
 								return;
 							}
 							const num = isInt

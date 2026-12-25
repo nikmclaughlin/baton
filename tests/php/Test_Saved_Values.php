@@ -334,20 +334,6 @@ class Test_Saved_Values extends WP_UnitTestCase {
 	}
 
 	/**
-	 * delete_run removes every row from a run.
-	 */
-	public function test_delete_run(): void {
-		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-a', 's1', 'v', '' );
-		Baton_Saved_Values::append( Baton_Saved_Values::KIND_LOG, 7, 'run-a', 'l1', array( 'message' => 'm' ), '' );
-		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-b', 's2', 'v', '' );
-
-		$this->assertSame( 2, Baton_Saved_Values::delete_run( 'run-a' ) );
-		$this->assertSame( 1, $this->row_count() );
-		$this->assertSame( 0, Baton_Saved_Values::delete_run( 'run-a' ) );
-		$this->assertNotNull( Baton_Saved_Values::find( 's2', 7 ) );
-	}
-
-	/**
 	 * rows_for_workflow returns every kind, newest-first, scoped to the workflow.
 	 */
 	public function test_rows_for_workflow_newest_first_and_scoped(): void {

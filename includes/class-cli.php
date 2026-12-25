@@ -366,7 +366,7 @@ class Baton_CLI {
 	 * writes with its UUID; Baton_Saved_Values rows read back newest-first).
 	 *
 	 * @param int $post_id Workflow post ID.
-	 * @return array<string, mixed>|null Run summary keys: run_id, kind, label, success, trigger, error, created_at; null when nothing was saved.
+	 * @return array<string, mixed>|null Run summary keys: run_id, kind, label, success, trigger, error; null when nothing was saved.
 	 */
 	private function newest_run_summary( int $post_id ): ?array {
 		foreach ( Baton_Saved_Values::rows_for_workflow( $post_id ) as $row ) {
@@ -375,13 +375,12 @@ class Baton_CLI {
 			}
 
 			$summary = array(
-				'run_id'     => $row['run_id'],
-				'kind'       => $row['kind'],
-				'label'      => $row['label'],
-				'success'    => null,
-				'trigger'    => null,
-				'error'      => null,
-				'created_at' => (string) $row['created_at'],
+				'run_id'  => $row['run_id'],
+				'kind'    => $row['kind'],
+				'label'   => $row['label'],
+				'success' => null,
+				'trigger' => null,
+				'error'   => null,
 			);
 
 			if ( is_array( $row['value'] ) ) {

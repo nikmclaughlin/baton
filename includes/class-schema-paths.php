@@ -129,7 +129,7 @@ final class Baton_Schema_Paths {
 		}
 
 		if ( 'array' === $kind ) {
-			$paths   = self::get_output_paths( $schema );
+			$paths   = self::get_paths( $schema );
 			$preview = self::preview_path_labels( $paths, 3 );
 
 			return array(
@@ -180,7 +180,7 @@ final class Baton_Schema_Paths {
 			);
 		}
 
-		$paths = self::get_output_paths( $schema );
+		$paths = self::get_paths( $schema );
 
 		return array(
 			'paths'      => $paths,
@@ -217,16 +217,6 @@ final class Baton_Schema_Paths {
 			'selectable' => ! empty( $targets ),
 			'display'    => null,
 		);
-	}
-
-	/**
-	 * Enumerate dot paths for an output schema.
-	 *
-	 * @param array<string, mixed> $schema Output schema.
-	 * @return array<int, array{value: string, label: string}>
-	 */
-	public static function get_output_paths( array $schema ): array {
-		return self::get_paths( $schema );
 	}
 
 	/**

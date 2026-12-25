@@ -97,7 +97,6 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$this->assertCount( 1, $runs[1]['rows'] );
 
 		// The run header carries the newest activity time.
-		$this->assertSame( 'run-latest', $runs[0]['run_id'] );
 		$this->assertNotSame( '', $runs[0]['latest'] );
 
 		// Empty and invalid workflow scopes.

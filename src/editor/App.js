@@ -16,11 +16,9 @@ import {
 import {
 	defaultLinearEdges,
 	mappingsForEdge,
-	normalizeEdges,
 	pruneOrphanedMappings,
 	replaceMappingsForEdge,
 	resolveStepNodeIds,
-	topologicalSortSteps,
 } from './graph';
 import { validateStepInputs } from './schema-form-utils';
 import {
@@ -37,9 +35,6 @@ function FlowLine() {
 }
 
 function formatSourceLabel( sourceNodeId, stepNodeIds, steps, abilities ) {
-	if ( 'input' === sourceNodeId ) {
-		return __( 'Input', 'baton' );
-	}
 	const idx = stepNodeIds.indexOf( sourceNodeId );
 	if ( idx < 0 ) {
 		return sourceNodeId;
@@ -425,12 +420,11 @@ function StepCard( {
 
 export default function WorkflowEditor( {
 	abilities,
-	initialDefinition,
-	steps: controlledSteps,
-	setSteps: setControlledSteps,
-	edges: controlledEdges,
-	setEdges: setControlledEdges,
-	graphInfo: controlledGraphInfo,
+	steps,
+	setSteps,
+	edges,
+	setEdges,
+	graphInfo,
 	multiRootWarning = '',
 	initialInput,
 	onInitialInputChange,
@@ -438,27 +432,7 @@ export default function WorkflowEditor( {
 	saving,
 	onSave,
 } ) {
-	const [ internalSteps, setInternalSteps ] = useState( () => {
-		const s = initialDefinition?.steps;
-		return s?.length
-			? s.map( ( step ) => ( { ...step } ) )
-			: [ defaultStep() ];
-	} );
-	const steps = controlledSteps ?? internalSteps;
-	const setSteps = setControlledSteps ?? setInternalSteps;
-
 	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
-
-	const [ internalEdges, setInternalEdges ] = useState( () =>
-		normalizeEdges( initialDefinition?.edges, resolveStepNodeIds( steps ) )
-	);
-	const edges = controlledEdges ?? internalEdges;
-	const setEdges = setControlledEdges ?? setInternalEdges;
-
-	const graphInfo = useMemo(
-		() => controlledGraphInfo ?? topologicalSortSteps( stepNodeIds, edges ),
-		[ controlledGraphInfo, stepNodeIds, edges ]
-	);
 	const isLinear = graphInfo.isLinear;
 
 	const [ activeFilter, setActiveFilter ] = useState( null );

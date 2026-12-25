@@ -29,7 +29,7 @@ final class Baton_Save_Output_Ability {
 			'description'         => __( 'Saves a value under a reusable label so later steps (or later runs) can load it.', 'baton' ),
 			'category'            => Baton_Utility_Abilities::CATEGORY,
 			'input_schema'        => self::input_schema(),
-			'output_schema'       => self::output_schema(),
+			'output_schema'       => Baton_Utility_Abilities::save_output_schema(),
 			'execute_callback'    => static function ( $input = null ) {
 				return self::execute( $input );
 			},
@@ -66,15 +66,6 @@ final class Baton_Save_Output_Ability {
 			__( 'Label to store the value under.', 'baton' ),
 			__( 'Value to save; typically mapped from a previous step.', 'baton' )
 		);
-	}
-
-	/**
-	 * Output schema: row summary, same shape as baton/save-state.
-	 *
-	 * @return array<string, mixed>
-	 */
-	public static function output_schema(): array {
-		return Baton_Utility_Abilities::save_output_schema();
 	}
 
 	/**

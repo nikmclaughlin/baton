@@ -1387,14 +1387,6 @@ body.admin-bar .baton-studio {
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	color: #646970;
-	margin: 6px 0 3px;
-}
-
-.baton-console__io-label:first-child {
-	margin-top: 0;
-}
-
-.baton-console__io-head .baton-console__io-label {
 	margin: 0;
 }
 
@@ -2620,7 +2612,6 @@ body.admin-bar .baton-studio {
 }
 
 .baton-token-tree__chevron {
-	position: static;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;

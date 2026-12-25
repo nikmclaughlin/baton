@@ -92,7 +92,7 @@ final class Baton_Saved_Values {
 
 		dbDelta( self::schema() );
 
-		self::reset_table_exists();
+		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -104,7 +104,7 @@ final class Baton_Saved_Values {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- DDL cannot be prepared; identifier built from $wpdb->prefix.
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . self::table_name() );
 
-		self::reset_table_exists();
+		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -132,13 +132,6 @@ final class Baton_Saved_Values {
 		self::$table_exists_cache = is_string( $found ) && $found === $table;
 
 		return self::$table_exists_cache;
-	}
-
-	/**
-	 * Clear the table-existence cache after DDL.
-	 */
-	private static function reset_table_exists(): void {
-		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -355,21 +348,6 @@ final class Baton_Saved_Values {
 	}
 
 	/**
-	 * Delete every row written during a run.
-	 *
-	 * @param string $run_id Runner-generated execution ID.
-	 * @return int Number of rows deleted.
-	 */
-	public static function delete_run( string $run_id ): int {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
-		$deleted = $wpdb->delete( self::table_name(), array( 'run_id' => $run_id ), array( '%s' ) );
-
-		return is_int( $deleted ) ? $deleted : 0;
-	}
-
-	/**
 	 * Delete a run's rows scoped to one workflow.
 	 *
 	 * Viewer delete actions are workflow-scoped: only rows displayed in the
@@ -497,10 +475,6 @@ final class Baton_Saved_Values {
 	 * @return string
 	 */
 	private static function utf8_cut( string $text, int $max_bytes ): string {
-		if ( strlen( $text ) <= $max_bytes ) {
-			return $text;
-		}
-
 		$text = substr( $text, 0, $max_bytes );
 
 		for ( $i = 0; $i < 4 && '' !== $text; $i++ ) {

@@ -19,10 +19,8 @@ $baton_workflow_post_ids = get_posts(
 	)
 );
 
-if ( is_array( $baton_workflow_post_ids ) ) {
-	foreach ( $baton_workflow_post_ids as $baton_workflow_post_id ) {
-		wp_delete_post( (int) $baton_workflow_post_id, true );
-	}
+foreach ( $baton_workflow_post_ids as $baton_workflow_post_id ) {
+	wp_delete_post( (int) $baton_workflow_post_id, true );
 }
 
 /**

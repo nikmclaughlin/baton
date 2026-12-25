@@ -910,16 +910,6 @@ export function getVisibleProperties( schema ) {
 }
 
 /**
- * Whether an object schema declares at least one visible property.
- *
- * @param {Object} schema Input schema.
- * @return {boolean}
- */
-export function hasStructuredObjectSchema( schema ) {
-	return getVisibleProperties( schema ).length > 0;
-}
-
-/**
  * Whether an ability supports Form mode (structured object properties or a
  * typed scalar input schema).
  *
@@ -933,7 +923,7 @@ export function canUseFormMode( ability ) {
 	if ( ability.input_is_scalar ) {
 		return true;
 	}
-	return hasStructuredObjectSchema( ability.input_schema );
+	return getVisibleProperties( ability.input_schema ).length > 0;
 }
 
 /**
@@ -1044,9 +1034,6 @@ export function classifyField(
 						? propSchema.format
 						: undefined,
 				multiline: isMultilineStringHint( propSchema, key, currentVal ),
-				templatable:
-					propSchema.const === undefined &&
-					! isContextProperty( propSchema ),
 			};
 
 		case 'object':
@@ -1223,58 +1210,6 @@ export function toPathSegments( path ) {
 		return [];
 	}
 	return path.split( '.' ).filter( Boolean );
-}
-
-/**
- * Check whether an exact own key exists at a nested path.
- *
- * @param {Object}          obj  Root object.
- * @param {string|string[]} path Dot path or segments.
- * @return {boolean}
- */
-export function hasPathKey( obj, path ) {
-	const segments = toPathSegments( path );
-	if ( ! segments.length || ! isPlainObject( obj ) ) {
-		return false;
-	}
-	let current = obj;
-	for ( let i = 0; i < segments.length; i++ ) {
-		const seg = segments[ i ];
-		if (
-			! isPlainObject( current ) ||
-			! Object.prototype.hasOwnProperty.call( current, seg )
-		) {
-			return false;
-		}
-		current = current[ seg ];
-	}
-	return true;
-}
-
-/**
- * Read a value at a nested dot path.
- *
- * @param {Object}          obj  Root object.
- * @param {string|string[]} path Dot path or segments.
- * @return {*}
- */
-export function getPathValue( obj, path ) {
-	const segments = toPathSegments( path );
-	if ( ! segments.length ) {
-		return obj;
-	}
-	let current = obj;
-	for ( let i = 0; i < segments.length; i++ ) {
-		const seg = segments[ i ];
-		if (
-			! isPlainObject( current ) ||
-			! Object.prototype.hasOwnProperty.call( current, seg )
-		) {
-			return undefined;
-		}
-		current = current[ seg ];
-	}
-	return current;
 }
 
 /**
