@@ -53,9 +53,16 @@ final class Baton_Saved_Values {
 	public const MAX_ROWS_PER_WORKFLOW = 500;
 
 	/**
+	 * Default maximum value characters fetched per row for viewer previews.
+	 * Safely exceeds Baton_Run_Viewer::VALUE_DISPLAY_MAX (8192) while preventing
+	 * large LONGTEXT blobs from exhausting PHP memory.
+	 */
+	public const DEFAULT_PREVIEW_VALUE_CHARS = 16384;
+
+	/**
 	 * Current custom-table schema version (triggers dbDelta on plugin upgrades).
 	 */
-	public const DB_VERSION = '2';
+	public const DB_VERSION = '3';
 
 	/**
 	 * Option name storing the installed custom-table schema version.
@@ -105,6 +112,7 @@ final class Baton_Saved_Values {
 	KEY workflow_id (workflow_id),
 	KEY run_id (run_id),
 	KEY wf_kind_label (workflow_id,kind,label,id),
+	KEY wf_kind_id (workflow_id,kind,id),
 	KEY wf_run (workflow_id,run_id)
 	) {$charset_collate};";
 	}
@@ -119,7 +127,7 @@ final class Baton_Saved_Values {
 		}
 
 		dbDelta( self::schema() );
-		update_option( self::OPTION_DB_VERSION, self::DB_VERSION, false );
+		update_option( self::OPTION_DB_VERSION, self::DB_VERSION, true );
 
 		unset( self::$table_exists_cache[ self::table_name() ] );
 	}
@@ -296,17 +304,50 @@ final class Baton_Saved_Values {
 		global $wpdb;
 
 		$label = self::truncate_label( $label );
+		$table = self::table_name();
 
 		if ( '' !== $from_run_id ) {
-			$sql = 'SELECT * FROM ' . self::table_name() . ' WHERE label = %s AND workflow_id = %d AND run_id = %s AND kind IN ( %s, %s ) ORDER BY id DESC LIMIT 1';
+			// Two single-kind point lookups avoid filesort/range scans on kind IN (...)
+			// by hitting wf_kind_label (workflow_id, kind, label, id) backward.
+			$sql = "(SELECT * FROM {$table} WHERE workflow_id = %d AND kind = %s AND label = %s AND run_id = %s ORDER BY id DESC LIMIT 1)"
+				. ' UNION ALL '
+				. "(SELECT * FROM {$table} WHERE workflow_id = %d AND kind = %s AND label = %s AND run_id = %s ORDER BY id DESC LIMIT 1)"
+				. ' ORDER BY id DESC LIMIT 1';
 
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
-			$row = $wpdb->get_row( $wpdb->prepare( $sql, $label, $workflow_id, $from_run_id, self::KIND_SAVE, self::KIND_STATE ), ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					$sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table identifier built from $wpdb->prefix; values are prepared.
+					$workflow_id,
+					self::KIND_SAVE,
+					$label,
+					$from_run_id,
+					$workflow_id,
+					self::KIND_STATE,
+					$label,
+					$from_run_id
+				),
+				ARRAY_A
+			);
 		} else {
-			$sql = 'SELECT * FROM ' . self::table_name() . ' WHERE label = %s AND workflow_id = %d AND kind IN ( %s, %s ) ORDER BY id DESC LIMIT 1';
+			$sql = "(SELECT * FROM {$table} WHERE workflow_id = %d AND kind = %s AND label = %s ORDER BY id DESC LIMIT 1)"
+				. ' UNION ALL '
+				. "(SELECT * FROM {$table} WHERE workflow_id = %d AND kind = %s AND label = %s ORDER BY id DESC LIMIT 1)"
+				. ' ORDER BY id DESC LIMIT 1';
 
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
-			$row = $wpdb->get_row( $wpdb->prepare( $sql, $label, $workflow_id, self::KIND_SAVE, self::KIND_STATE ), ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					$sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table identifier built from $wpdb->prefix; values are prepared.
+					$workflow_id,
+					self::KIND_SAVE,
+					$label,
+					$workflow_id,
+					self::KIND_STATE,
+					$label
+				),
+				ARRAY_A
+			);
 		}
 
 		if ( ! is_array( $row ) ) {
@@ -320,6 +361,10 @@ final class Baton_Saved_Values {
 	 * Stored rows for one workflow, newest-first, bounded to avoid OOM on
 	 * long-running workflows with large histories.
 	 *
+	 * Uses a deferred join so InnoDB resolves the page via an index-only
+	 * backward scan on `workflow_id` (which appends PK `id`) instead of
+	 * scanning the PRIMARY clustered index across other workflows.
+	 *
 	 * @param int $workflow_id Workflow post ID.
 	 * @param int $limit       Max rows to fetch (0 = filterable DEFAULT_WORKFLOW_ROW_LIMIT).
 	 * @param int $offset      Optional row offset for pagination.
@@ -332,8 +377,9 @@ final class Baton_Saved_Values {
 			$limit = max( 1, (int) apply_filters( 'baton_saved_values_workflow_row_limit', self::DEFAULT_WORKFLOW_ROW_LIMIT ) );
 		}
 		$offset = max( 0, $offset );
+		$table  = self::table_name();
 
-		$sql = 'SELECT * FROM ' . self::table_name() . ' WHERE workflow_id = %d ORDER BY id DESC LIMIT %d OFFSET %d';
+		$sql = "SELECT t.* FROM {$table} t INNER JOIN (SELECT id FROM {$table} WHERE workflow_id = %d ORDER BY id DESC LIMIT %d OFFSET %d) sub ON t.id = sub.id ORDER BY t.id DESC";
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
 		$results = $wpdb->get_results( $wpdb->prepare( $sql, $workflow_id, $limit, $offset ), ARRAY_A );
@@ -343,6 +389,65 @@ final class Baton_Saved_Values {
 		}
 
 		return array_map( array( self::class, 'format_row' ), $results );
+	}
+
+	/**
+	 * Viewer-optimized stored rows for one workflow, newest-first.
+	 *
+	 * Uses the deferred join from rows_for_workflow() and truncates `value` in
+	 * SQL via LEFT() so large LONGTEXT blobs are never loaded into PHP memory
+	 * just to be truncated for display.
+	 *
+	 * @param int $workflow_id     Workflow post ID.
+	 * @param int $max_value_chars Maximum characters of `value` to fetch in SQL.
+	 * @param int $limit           Max rows to fetch (0 = filterable DEFAULT_WORKFLOW_ROW_LIMIT).
+	 * @param int $offset          Optional row offset for pagination.
+	 * @return array<int, array<string, mixed>> Rows (newest-first, decoded `value`, plus `value_bytes` and `value_truncated`).
+	 */
+	public static function rows_for_workflow_preview(
+		int $workflow_id,
+		int $max_value_chars = self::DEFAULT_PREVIEW_VALUE_CHARS,
+		int $limit = 0,
+		int $offset = 0
+	): array {
+		global $wpdb;
+
+		if ( $limit <= 0 ) {
+			$limit = max( 1, (int) apply_filters( 'baton_saved_values_workflow_row_limit', self::DEFAULT_WORKFLOW_ROW_LIMIT ) );
+		}
+		$offset          = max( 0, $offset );
+		$max_value_chars = max( 1, $max_value_chars );
+		$table           = self::table_name();
+
+		$sql = "SELECT t.id, t.kind, t.workflow_id, t.run_id, t.label, LEFT(t.value, %d) AS value, OCTET_LENGTH(t.value) AS value_bytes, t.step_id, t.created_at FROM {$table} t INNER JOIN (SELECT id FROM {$table} WHERE workflow_id = %d ORDER BY id DESC LIMIT %d OFFSET %d) sub ON t.id = sub.id ORDER BY t.id DESC";
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+		$results = $wpdb->get_results( $wpdb->prepare( $sql, $max_value_chars, $workflow_id, $limit, $offset ), ARRAY_A );
+
+		if ( ! is_array( $results ) ) {
+			return array();
+		}
+
+		$rows = array();
+		foreach ( $results as $row ) {
+			$raw_value     = (string) $row['value'];
+			$value_bytes   = (int) ( $row['value_bytes'] ?? 0 );
+			$sql_truncated = strlen( $raw_value ) < $value_bytes;
+			$rows[]        = array(
+				'id'              => (int) $row['id'],
+				'kind'            => (string) $row['kind'],
+				'workflow_id'     => (int) $row['workflow_id'],
+				'run_id'          => (string) $row['run_id'],
+				'label'           => (string) $row['label'],
+				'value'           => $sql_truncated ? $raw_value : self::decode_value( $raw_value ),
+				'value_bytes'     => $value_bytes,
+				'value_truncated' => $sql_truncated,
+				'step_id'         => (string) $row['step_id'],
+				'created_at'      => (string) $row['created_at'],
+			);
+		}
+
+		return $rows;
 	}
 
 	/**
@@ -402,16 +507,35 @@ final class Baton_Saved_Values {
 			return 0;
 		}
 
-		$cutoff_sql = 'SELECT id FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind IN ( %s, %s ) ORDER BY id DESC LIMIT 1 OFFSET %d';
+		$table        = self::table_name();
+		$branch_limit = $max_rows + 1;
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
-		$cutoff_id = $wpdb->get_var( $wpdb->prepare( $cutoff_sql, $workflow_id, self::KIND_SAVE, self::KIND_LOG, $max_rows ) );
+		// Two single-kind covering index scans on wf_kind_id (workflow_id, kind, id)
+		// avoid filesorting the entire workflow history when combining save + log.
+		$cutoff_sql = "(SELECT id FROM {$table} WHERE workflow_id = %d AND kind = %s ORDER BY id DESC LIMIT %d)"
+			. ' UNION ALL '
+			. "(SELECT id FROM {$table} WHERE workflow_id = %d AND kind = %s ORDER BY id DESC LIMIT %d)"
+			. ' ORDER BY id DESC LIMIT 1 OFFSET %d';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+		$cutoff_id = $wpdb->get_var(
+			$wpdb->prepare(
+				$cutoff_sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table identifier built from $wpdb->prefix; values are prepared.
+				$workflow_id,
+				self::KIND_SAVE,
+				$branch_limit,
+				$workflow_id,
+				self::KIND_LOG,
+				$branch_limit,
+				$max_rows
+			)
+		);
 
 		if ( null === $cutoff_id || false === $cutoff_id ) {
 			return 0;
 		}
 
-		$delete_sql = 'DELETE FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind IN ( %s, %s ) AND id <= %d';
+		$delete_sql = "DELETE FROM {$table} WHERE workflow_id = %d AND kind IN ( %s, %s ) AND id <= %d";
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
 		$deleted = $wpdb->query( $wpdb->prepare( $delete_sql, $workflow_id, self::KIND_SAVE, self::KIND_LOG, (int) $cutoff_id ) );
