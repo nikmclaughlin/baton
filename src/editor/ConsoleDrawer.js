@@ -10,6 +10,7 @@
  */
 
 import {
+	memo,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -27,8 +28,9 @@ import { handleScopedSelectAllKeyDown, stringifyJson } from './utils';
 const MIN_DRAWER_HEIGHT = 180;
 const MAX_DRAWER_HEIGHT = 520;
 const DEFAULT_DRAWER_HEIGHT = 270;
+const DISPLAY_TRUNCATE_CHARS = 100 * 1024;
 
-function ConsoleStepIoBlock( {
+const ConsoleStepIoBlock = memo( function ConsoleStepIoBlockInner( {
 	label,
 	copyAriaLabel,
 	copiedAriaLabel,
@@ -37,9 +39,25 @@ function ConsoleStepIoBlock( {
 	isCopied,
 	onCopy,
 } ) {
+	const [ showFull, setShowFull ] = useState( false );
+	const formatted = useMemo(
+		() => ( value !== undefined ? stringifyJson( value ) : '' ),
+		[ value ]
+	);
+
+	useEffect( () => {
+		setShowFull( false );
+	}, [ value ] );
+
 	if ( value === undefined ) {
 		return null;
 	}
+
+	const isTruncated = ! showFull && formatted.length > DISPLAY_TRUNCATE_CHARS;
+	const displayText = isTruncated
+		? `${ formatted.slice( 0, DISPLAY_TRUNCATE_CHARS ) }\n…`
+		: formatted;
+
 	return (
 		<>
 			<div className="baton-console__io-head">
@@ -62,11 +80,199 @@ function ConsoleStepIoBlock( {
 				aria-label={ preAriaLabel }
 				onKeyDown={ handleScopedSelectAllKeyDown }
 			>
-				{ stringifyJson( value ) }
+				{ displayText }
 			</pre>
+			{ isTruncated && (
+				<button
+					type="button"
+					className="baton-console__link-btn baton-console__show-full-btn"
+					onClick={ () => setShowFull( true ) }
+				>
+					{ sprintf(
+						/* translators: %d: total size in kilobytes */
+						__( 'Show full JSON (%d KB)', 'baton' ),
+						Math.ceil( formatted.length / 1024 )
+					) }
+				</button>
+			) }
 		</>
 	);
-}
+} );
+
+const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
+	step,
+	idx,
+	copiedKey,
+	stepLoopDiagnostics,
+	onCopyJson,
+	onSelectStepIndex,
+	onNavigateLoopMismatch,
+} ) {
+	const [ isOpen, setIsOpen ] = useState( () => ! step?.success );
+	const stepIdx = Number( step?.index ?? idx );
+	const stepCopyKey = `step-${ idx }`;
+	const stepInputCopyKey = `step-${ idx }-input`;
+	const stepOutputCopyKey = `step-${ idx }-output`;
+	const isStepCopied = copiedKey === stepCopyKey;
+	const isInputCopied = copiedKey === stepInputCopyKey;
+	const isOutputCopied = copiedKey === stepOutputCopyKey;
+	const warnings = Array.isArray( step?.warnings ) ? step.warnings : [];
+
+	return (
+		<details
+			className={ `baton-console__step ${
+				step?.success ? 'is-ok' : 'is-fail'
+			}` }
+			open={ isOpen }
+			onToggle={ ( event ) => setIsOpen( event.currentTarget.open ) }
+		>
+			<summary className="baton-console__step-summary">
+				<span className="baton-console__step-dot">
+					{ step?.success ? '✓' : '✗' }
+				</span>
+				<strong>
+					{ sprintf(
+						/* translators: %d: 1-based step number */
+						__( 'Step %d', 'baton' ),
+						stepIdx + 1
+					) }
+				</strong>
+				<code>{ step?.ability || '' }</code>
+				{ step?.loop?.field && (
+					<span className="baton-console__loop-pill">
+						{ sprintf(
+							/* translators: 1: iteration count, 2: loop field */
+							__( 'Loop %1$d× (%2$s)', 'baton' ),
+							Number( step.loop.iterations ?? 0 ),
+							step.loop.field
+						) }
+					</span>
+				) }
+				{ stepLoopDiagnostics.some( ( d ) => ! d.isResolved ) && (
+					<span className="baton-console__warn-pill">
+						{ __( 'Update for loop', 'baton' ) }
+					</span>
+				) }
+				{ warnings.length > 0 && (
+					<span className="baton-console__warn-pill">
+						{ sprintf(
+							/* translators: %d: warning count */
+							__( '%d warning(s)', 'baton' ),
+							warnings.length
+						) }
+					</span>
+				) }
+				<span className="baton-console__step-actions">
+					<button
+						type="button"
+						className="baton-console__step-btn"
+						aria-label={
+							isStepCopied
+								? sprintf(
+										/* translators: %d: 1-based step number */
+										__( 'Copied Step %d data', 'baton' ),
+										stepIdx + 1
+									)
+								: sprintf(
+										/* translators: %d: 1-based step number */
+										__( 'Copy Step %d data', 'baton' ),
+										stepIdx + 1
+									)
+						}
+						onClick={ ( event ) => {
+							event.preventDefault();
+							event.stopPropagation();
+							onCopyJson( stepCopyKey, step );
+						} }
+					>
+						{ isStepCopied
+							? __( 'Copied', 'baton' )
+							: __( 'Copy step', 'baton' ) }
+					</button>
+					<button
+						type="button"
+						className="baton-console__step-btn baton-console__inspect-btn"
+						title={ __( 'Open step in Inspector', 'baton' ) }
+						onClick={ ( event ) => {
+							event.preventDefault();
+							event.stopPropagation();
+							onSelectStepIndex( stepIdx );
+						} }
+					>
+						{ __( 'Inspect Step', 'baton' ) }
+					</button>
+				</span>
+			</summary>
+			{ isOpen && (
+				<div className="baton-console__step-body">
+					{ step?.error && (
+						<p className="baton-console__inline-err">
+							{ step.error }
+						</p>
+					) }
+					{ warnings.map( ( msg, wIdx ) => (
+						<p
+							key={ `warn-${ wIdx }` }
+							className="baton-console__inline-warn"
+						>
+							{ msg }
+						</p>
+					) ) }
+					<StepLoopActionRow
+						diagnostics={ stepLoopDiagnostics }
+						onNavigateLoopMismatch={ onNavigateLoopMismatch }
+					/>
+					<ConsoleStepIoBlock
+						label={ __( 'Resolved input', 'baton' ) }
+						copyAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Copy Step %d resolved input', 'baton' ),
+							stepIdx + 1
+						) }
+						copiedAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Copied Step %d resolved input', 'baton' ),
+							stepIdx + 1
+						) }
+						preAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d resolved input JSON', 'baton' ),
+							stepIdx + 1
+						) }
+						value={ step?.input }
+						isCopied={ isInputCopied }
+						onCopy={ () =>
+							onCopyJson( stepInputCopyKey, step.input )
+						}
+					/>
+					<ConsoleStepIoBlock
+						label={ __( 'Output', 'baton' ) }
+						copyAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Copy Step %d output', 'baton' ),
+							stepIdx + 1
+						) }
+						copiedAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Copied Step %d output', 'baton' ),
+							stepIdx + 1
+						) }
+						preAriaLabel={ sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d output JSON', 'baton' ),
+							stepIdx + 1
+						) }
+						value={ step?.output }
+						isCopied={ isOutputCopied }
+						onCopy={ () =>
+							onCopyJson( stepOutputCopyKey, step.output )
+						}
+					/>
+				</div>
+			) }
+		</details>
+	);
+} );
 
 function StepLoopActionRow( { diagnostics, onNavigateLoopMismatch } ) {
 	if ( ! Array.isArray( diagnostics ) || diagnostics.length === 0 ) {
@@ -127,7 +333,171 @@ function StepLoopActionRow( { diagnostics, onNavigateLoopMismatch } ) {
 	);
 }
 
-function RunConsoleTab( {
+const RunOutputPane = memo( function RunOutputPaneInner( {
+	running,
+	runReport,
+	runError,
+	steps,
+	edges,
+	abilities,
+	onClearRun,
+	onSelectStepIndex,
+	onNavigateLoopMismatch,
+} ) {
+	const { copiedKey, copyWithFeedback, resetCopied } = useCopyFeedback();
+
+	useEffect( () => {
+		resetCopied();
+	}, [ runReport, runError, resetCopied ] );
+
+	const handleCopyTrace = useCallback( () => {
+		const payload = runReport
+			? stringifyJson( runReport )
+			: stringifyJson( { error: runError } );
+		copyWithFeedback( 'trace', payload );
+	}, [ runReport, runError, copyWithFeedback ] );
+
+	const handleCopyJson = useCallback(
+		( key, value ) => {
+			if ( value === undefined ) {
+				return;
+			}
+			copyWithFeedback( key, stringifyJson( value ) );
+		},
+		[ copyWithFeedback ]
+	);
+
+	const reportSteps = useMemo(
+		() => ( Array.isArray( runReport?.steps ) ? runReport.steps : [] ),
+		[ runReport ]
+	);
+
+	const loopDiagnostics = useMemo(
+		() =>
+			extractRunLoopFailureDiagnostics( {
+				runReport,
+				steps,
+				edges,
+				abilities,
+			} ),
+		[ runReport, steps, edges, abilities ]
+	);
+
+	const emptyDiagnostics = useMemo( () => [], [] );
+
+	return (
+		<div className="baton-console__run-output">
+			<div className="baton-console__pane-head">
+				<span className="baton-console__pane-title">
+					{ __( 'Execution Output', 'baton' ) }
+				</span>
+				{ ( runReport || runError ) && (
+					<div className="baton-console__pane-actions">
+						<button
+							type="button"
+							className="baton-console__pane-btn"
+							onClick={ handleCopyTrace }
+						>
+							{ copiedKey === 'trace'
+								? __( 'Copied', 'baton' )
+								: __( 'Copy full trace', 'baton' ) }
+						</button>
+						<button
+							type="button"
+							className="baton-console__pane-btn is-destructive"
+							onClick={ onClearRun }
+						>
+							{ __( 'Clear', 'baton' ) }
+						</button>
+					</div>
+				) }
+			</div>
+
+			<div className="baton-console__output-body">
+				{ running && (
+					<div className="baton-console__loading">
+						<Spinner />
+						<span>{ __( 'Running workflow…', 'baton' ) }</span>
+					</div>
+				) }
+
+				{ ! running && runError && (
+					<Notice status="error" isDismissible={ false }>
+						{ runError }
+					</Notice>
+				) }
+
+				{ ! running && ! runError && ! runReport && (
+					<p className="baton-console__placeholder">
+						{ __(
+							'Run the workflow to inspect step-by-step inputs, outputs, warnings, and canvas status badges.',
+							'baton'
+						) }
+					</p>
+				) }
+
+				{ ! running && runReport && (
+					<div className="baton-console__trace">
+						<div
+							className={ `baton-console__summary ${
+								runReport.success ? 'is-ok' : 'is-fail'
+							}` }
+						>
+							<strong>
+								{ runReport.success
+									? __(
+											'Workflow completed successfully.',
+											'baton'
+										)
+									: __( 'Workflow failed.', 'baton' ) }
+							</strong>
+							{ runReport.run_id && (
+								<code className="baton-console__run-id">
+									{ runReport.run_id }
+								</code>
+							) }
+							{ runReport.error && (
+								<span className="baton-console__summary-err">
+									{ runReport.error }
+								</span>
+							) }
+						</div>
+
+						{ reportSteps.map( ( step, idx ) => {
+							const stepIdx = Number( step?.index ?? idx );
+							const stepLoopDiagnostics =
+								! step?.success && loopDiagnostics.length > 0
+									? loopDiagnostics.filter(
+											( d ) =>
+												d.targetStepIndex === stepIdx ||
+												( step?.step_id &&
+													d.targetNodeId ===
+														step.step_id )
+										)
+									: emptyDiagnostics;
+							return (
+								<ConsoleStepTraceItem
+									key={ `${ runReport.run_id || 'run' }-trace-${ idx }` }
+									step={ step }
+									idx={ idx }
+									copiedKey={ copiedKey }
+									stepLoopDiagnostics={ stepLoopDiagnostics }
+									onCopyJson={ handleCopyJson }
+									onSelectStepIndex={ onSelectStepIndex }
+									onNavigateLoopMismatch={
+										onNavigateLoopMismatch
+									}
+								/>
+							);
+						} ) }
+					</div>
+				) }
+			</div>
+		</div>
+	);
+} );
+
+const RunConsoleTab = memo( function RunConsoleTabInner( {
 	postId,
 	isDirty,
 	initialInput,
@@ -147,25 +517,6 @@ function RunConsoleTab( {
 	);
 	const [ overrideDirty, setOverrideDirty ] = useState( false );
 	const [ jsonError, setJsonError ] = useState( '' );
-	const { copiedKey, copyWithFeedback, resetCopied } = useCopyFeedback();
-
-	useEffect( () => {
-		resetCopied();
-	}, [ runReport, runError, resetCopied ] );
-
-	const handleCopyTrace = () => {
-		const payload = runReport
-			? stringifyJson( runReport )
-			: stringifyJson( { error: runError } );
-		copyWithFeedback( 'trace', payload );
-	};
-
-	const handleCopyJson = ( key, value ) => {
-		if ( value === undefined ) {
-			return;
-		}
-		copyWithFeedback( key, stringifyJson( value ) );
-	};
 
 	// Keep the test input synced to workflow initialInput until the user types
 	// an explicit per-run override.
@@ -211,21 +562,6 @@ function RunConsoleTab( {
 		setOverrideText( stringifyJson( initialInput || {} ) );
 		setJsonError( '' );
 	};
-
-	const reportSteps = Array.isArray( runReport?.steps )
-		? runReport.steps
-		: [];
-
-	const loopDiagnostics = useMemo(
-		() =>
-			extractRunLoopFailureDiagnostics( {
-				runReport,
-				steps,
-				edges,
-				abilities,
-			} ),
-		[ runReport, steps, edges, abilities ]
-	);
 
 	return (
 		<div className="baton-console__run-split">
@@ -283,338 +619,22 @@ function RunConsoleTab( {
 				</div>
 			</div>
 
-			<div className="baton-console__run-output">
-				<div className="baton-console__pane-head">
-					<span className="baton-console__pane-title">
-						{ __( 'Execution Output', 'baton' ) }
-					</span>
-					{ ( runReport || runError ) && (
-						<div className="baton-console__pane-actions">
-							<button
-								type="button"
-								className="baton-console__pane-btn"
-								onClick={ handleCopyTrace }
-							>
-								{ copiedKey === 'trace'
-									? __( 'Copied', 'baton' )
-									: __( 'Copy full trace', 'baton' ) }
-							</button>
-							<button
-								type="button"
-								className="baton-console__pane-btn is-destructive"
-								onClick={ onClearRun }
-							>
-								{ __( 'Clear', 'baton' ) }
-							</button>
-						</div>
-					) }
-				</div>
-
-				<div className="baton-console__output-body">
-					{ running && (
-						<div className="baton-console__loading">
-							<Spinner />
-							<span>{ __( 'Running workflow…', 'baton' ) }</span>
-						</div>
-					) }
-
-					{ ! running && runError && (
-						<Notice status="error" isDismissible={ false }>
-							{ runError }
-						</Notice>
-					) }
-
-					{ ! running && ! runError && ! runReport && (
-						<p className="baton-console__placeholder">
-							{ __(
-								'Run the workflow to inspect step-by-step inputs, outputs, warnings, and canvas status badges.',
-								'baton'
-							) }
-						</p>
-					) }
-
-					{ ! running && runReport && (
-						<div className="baton-console__trace">
-							<div
-								className={ `baton-console__summary ${
-									runReport.success ? 'is-ok' : 'is-fail'
-								}` }
-							>
-								<strong>
-									{ runReport.success
-										? __(
-												'Workflow completed successfully.',
-												'baton'
-											)
-										: __( 'Workflow failed.', 'baton' ) }
-								</strong>
-								{ runReport.run_id && (
-									<code className="baton-console__run-id">
-										{ runReport.run_id }
-									</code>
-								) }
-								{ runReport.error && (
-									<span className="baton-console__summary-err">
-										{ runReport.error }
-									</span>
-								) }
-							</div>
-
-							{ reportSteps.map( ( step, idx ) => {
-								const stepIdx = Number( step?.index ?? idx );
-								const stepCopyKey = `step-${ idx }`;
-								const stepInputCopyKey = `step-${ idx }-input`;
-								const stepOutputCopyKey = `step-${ idx }-output`;
-								const isStepCopied = copiedKey === stepCopyKey;
-								const isInputCopied =
-									copiedKey === stepInputCopyKey;
-								const isOutputCopied =
-									copiedKey === stepOutputCopyKey;
-								const warnings = Array.isArray( step?.warnings )
-									? step.warnings
-									: [];
-								const stepLoopDiagnostics = ! step?.success
-									? loopDiagnostics.filter(
-											( d ) =>
-												d.targetStepIndex === stepIdx ||
-												( step?.step_id &&
-													d.targetNodeId ===
-														step.step_id )
-										)
-									: [];
-								return (
-									<details
-										key={ `trace-${ idx }` }
-										className={ `baton-console__step ${
-											step?.success ? 'is-ok' : 'is-fail'
-										}` }
-										open={ ! step?.success }
-									>
-										<summary className="baton-console__step-summary">
-											<span className="baton-console__step-dot">
-												{ step?.success ? '✓' : '✗' }
-											</span>
-											<strong>
-												{ sprintf(
-													/* translators: %d: 1-based step number */
-													__( 'Step %d', 'baton' ),
-													stepIdx + 1
-												) }
-											</strong>
-											<code>{ step?.ability || '' }</code>
-											{ step?.loop?.field && (
-												<span className="baton-console__loop-pill">
-													{ sprintf(
-														/* translators: 1: iteration count, 2: loop field */
-														__(
-															'Loop %1$d× (%2$s)',
-															'baton'
-														),
-														Number(
-															step.loop
-																.iterations ?? 0
-														),
-														step.loop.field
-													) }
-												</span>
-											) }
-											{ stepLoopDiagnostics.some(
-												( d ) => ! d.isResolved
-											) && (
-												<span className="baton-console__warn-pill">
-													{ __(
-														'Update for loop',
-														'baton'
-													) }
-												</span>
-											) }
-											{ warnings.length > 0 && (
-												<span className="baton-console__warn-pill">
-													{ sprintf(
-														/* translators: %d: warning count */
-														__(
-															'%d warning(s)',
-															'baton'
-														),
-														warnings.length
-													) }
-												</span>
-											) }
-											<span className="baton-console__step-actions">
-												<button
-													type="button"
-													className="baton-console__step-btn"
-													aria-label={
-														isStepCopied
-															? sprintf(
-																	/* translators: %d: 1-based step number */
-																	__(
-																		'Copied Step %d data',
-																		'baton'
-																	),
-																	stepIdx + 1
-																)
-															: sprintf(
-																	/* translators: %d: 1-based step number */
-																	__(
-																		'Copy Step %d data',
-																		'baton'
-																	),
-																	stepIdx + 1
-																)
-													}
-													onClick={ ( event ) => {
-														event.preventDefault();
-														event.stopPropagation();
-														handleCopyJson(
-															stepCopyKey,
-															step
-														);
-													} }
-												>
-													{ isStepCopied
-														? __(
-																'Copied',
-																'baton'
-															)
-														: __(
-																'Copy step',
-																'baton'
-															) }
-												</button>
-												<button
-													type="button"
-													className="baton-console__step-btn baton-console__inspect-btn"
-													title={ __(
-														'Open step in Inspector',
-														'baton'
-													) }
-													onClick={ ( event ) => {
-														event.preventDefault();
-														event.stopPropagation();
-														onSelectStepIndex(
-															stepIdx
-														);
-													} }
-												>
-													{ __(
-														'Inspect Step',
-														'baton'
-													) }
-												</button>
-											</span>
-										</summary>
-										<div className="baton-console__step-body">
-											{ step?.error && (
-												<p className="baton-console__inline-err">
-													{ step.error }
-												</p>
-											) }
-											{ warnings.map( ( msg, wIdx ) => (
-												<p
-													key={ `warn-${ wIdx }` }
-													className="baton-console__inline-warn"
-												>
-													{ msg }
-												</p>
-											) ) }
-											<StepLoopActionRow
-												diagnostics={
-													stepLoopDiagnostics
-												}
-												onNavigateLoopMismatch={
-													onNavigateLoopMismatch
-												}
-											/>
-											<ConsoleStepIoBlock
-												label={ __(
-													'Resolved input',
-													'baton'
-												) }
-												copyAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Copy Step %d resolved input',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												copiedAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Copied Step %d resolved input',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												preAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Step %d resolved input JSON',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												value={ step?.input }
-												isCopied={ isInputCopied }
-												onCopy={ () =>
-													handleCopyJson(
-														stepInputCopyKey,
-														step.input
-													)
-												}
-											/>
-											<ConsoleStepIoBlock
-												label={ __(
-													'Output',
-													'baton'
-												) }
-												copyAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Copy Step %d output',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												copiedAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Copied Step %d output',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												preAriaLabel={ sprintf(
-													/* translators: %d: 1-based step number */
-													__(
-														'Step %d output JSON',
-														'baton'
-													),
-													stepIdx + 1
-												) }
-												value={ step?.output }
-												isCopied={ isOutputCopied }
-												onCopy={ () =>
-													handleCopyJson(
-														stepOutputCopyKey,
-														step.output
-													)
-												}
-											/>
-										</div>
-									</details>
-								);
-							} ) }
-						</div>
-					) }
-				</div>
-			</div>
+			<RunOutputPane
+				running={ running }
+				runReport={ runReport }
+				runError={ runError }
+				steps={ steps }
+				edges={ edges }
+				abilities={ abilities }
+				onClearRun={ onClearRun }
+				onSelectStepIndex={ onSelectStepIndex }
+				onNavigateLoopMismatch={ onNavigateLoopMismatch }
+			/>
 		</div>
 	);
-}
+} );
 
-export default function ConsoleDrawer( {
+function ConsoleDrawer( {
 	open,
 	onToggleOpen,
 	activeTab,
@@ -640,6 +660,8 @@ export default function ConsoleDrawer( {
 } ) {
 	const registeredTabs = useConsoleTabs();
 	const [ height, setHeight ] = useState( DEFAULT_DRAWER_HEIGHT );
+	const heightRef = useRef( DEFAULT_DRAWER_HEIGHT );
+	const bodyRef = useRef( null );
 	const resizeCleanupRef = useRef( null );
 
 	useEffect( () => {
@@ -648,37 +670,38 @@ export default function ConsoleDrawer( {
 		};
 	}, [] );
 
-	const handleResizePointerDown = useCallback(
-		( event ) => {
-			if ( event.button !== 0 ) {
-				return;
+	const handleResizePointerDown = useCallback( ( event ) => {
+		if ( event.button !== 0 ) {
+			return;
+		}
+		const startY = event.clientY;
+		const startHeight = heightRef.current;
+		resizeCleanupRef.current?.();
+		resizeCleanupRef.current = bindDrag(
+			event.currentTarget,
+			event.nativeEvent,
+			{
+				threshold: 1,
+				onMove: ( { y } ) => {
+					const next = Math.min(
+						MAX_DRAWER_HEIGHT,
+						Math.max(
+							MIN_DRAWER_HEIGHT,
+							startHeight + ( startY - y )
+						)
+					);
+					heightRef.current = next;
+					if ( bodyRef.current ) {
+						bodyRef.current.style.height = `${ next }px`;
+					}
+				},
+				onEnd: () => {
+					resizeCleanupRef.current = null;
+					setHeight( heightRef.current );
+				},
 			}
-			const startY = event.clientY;
-			const startHeight = height;
-			resizeCleanupRef.current?.();
-			resizeCleanupRef.current = bindDrag(
-				event.currentTarget,
-				event.nativeEvent,
-				{
-					threshold: 1,
-					onMove: ( { y } ) => {
-						const next = Math.min(
-							MAX_DRAWER_HEIGHT,
-							Math.max(
-								MIN_DRAWER_HEIGHT,
-								startHeight + ( startY - y )
-							)
-						);
-						setHeight( next );
-					},
-					onEnd: () => {
-						resizeCleanupRef.current = null;
-					},
-				}
-			);
-		},
-		[ height ]
-	);
+		);
+	}, [] );
 
 	const allTabs = [
 		{
@@ -812,6 +835,7 @@ export default function ConsoleDrawer( {
 
 			{ open && (
 				<div
+					ref={ bodyRef }
 					className="baton-console__body"
 					style={ { height: `${ height }px` } }
 				>
@@ -848,3 +872,5 @@ export default function ConsoleDrawer( {
 		</section>
 	);
 }
+
+export default memo( ConsoleDrawer );

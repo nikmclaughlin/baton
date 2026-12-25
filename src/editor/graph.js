@@ -184,6 +184,111 @@ export function wouldCreateCycle( edges, source, target ) {
 }
 
 /**
+ * Compute the set of node ids that would create a cycle if connected to
+ * `(fromNodeId, fromSide)` in a single O(N + E) traversal, enabling O(1)
+ * per-port cycle checks during wire-connect drags.
+ *
+ * - If `fromSide === 'out'`, adding `fromNodeId -> target` creates a cycle
+ *   iff `target` can reach `fromNodeId` (i.e. `target` is an ancestor of
+ *   `fromNodeId` or equals `fromNodeId`).
+ * - If `fromSide === 'in'`, adding `source -> fromNodeId` creates a cycle
+ *   iff `fromNodeId` can reach `source` (i.e. `source` is a descendant of
+ *   `fromNodeId` or equals `fromNodeId`).
+ *
+ * @param {Array<{ source: string, target: string }>} edges      Existing edges.
+ * @param {string}                                    fromNodeId Drag origin node id.
+ * @param {'in' | 'out'}                              fromSide   Drag origin port side.
+ * @return {Set<string>} Node ids whose connection would form a cycle.
+ */
+export function getCycleBlockingNodeIds( edges, fromNodeId, fromSide ) {
+	const blocked = new Set();
+	if ( ! fromNodeId || 'input' === fromNodeId ) {
+		return blocked;
+	}
+
+	blocked.add( fromNodeId );
+
+	const adjacency = new Map();
+	( edges || [] ).forEach( ( edge ) => {
+		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
+			return;
+		}
+		const key = 'out' === fromSide ? edge.target : edge.source;
+		const val = 'out' === fromSide ? edge.source : edge.target;
+		if ( ! adjacency.has( key ) ) {
+			adjacency.set( key, [] );
+		}
+		adjacency.get( key ).push( val );
+	} );
+
+	const stack = [ fromNodeId ];
+	while ( stack.length > 0 ) {
+		const current = stack.pop();
+		const nexts = adjacency.get( current ) || [];
+		for ( let i = 0; i < nexts.length; i += 1 ) {
+			const next = nexts[ i ];
+			if ( ! blocked.has( next ) ) {
+				blocked.add( next );
+				stack.push( next );
+			}
+		}
+	}
+
+	return blocked;
+}
+
+/**
+ * Precompute shared O(N + E) structural graph lookups for a workflow.
+ *
+ * @param {Object[]}             steps Workflow steps array.
+ * @param {Array|null|undefined} edges Workflow edges array (or null/undefined for linear).
+ * @return {Object} Precomputed structural graph index.
+ */
+export function buildGraphIndex( steps, edges ) {
+	const safeSteps = Array.isArray( steps ) ? steps : [];
+	const stepNodeIds = resolveStepNodeIds( safeSteps );
+	const stepIndexById = new Map();
+	const incomingByTarget = new Map();
+	const incomingSourceSets = new Map();
+	const outgoingBySource = new Map();
+
+	outgoingBySource.set( 'input', [] );
+	stepNodeIds.forEach( ( id, idx ) => {
+		stepIndexById.set( id, idx );
+		incomingByTarget.set( id, [] );
+		incomingSourceSets.set( id, new Set() );
+		outgoingBySource.set( id, [] );
+	} );
+
+	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
+	const edgeSet = new Set();
+
+	normalizedEdges.forEach( ( edge ) => {
+		edgeSet.add( `${ edge.source }->${ edge.target }` );
+		if ( incomingByTarget.has( edge.target ) ) {
+			incomingByTarget.get( edge.target ).push( edge );
+			incomingSourceSets.get( edge.target ).add( edge.source );
+		}
+		if ( outgoingBySource.has( edge.source ) ) {
+			outgoingBySource.get( edge.source ).push( edge );
+		}
+	} );
+
+	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
+
+	return {
+		stepNodeIds,
+		stepIndexById,
+		normalizedEdges,
+		graphInfo,
+		incomingByTarget,
+		incomingSourceSets,
+		outgoingBySource,
+		edgeSet,
+	};
+}
+
+/**
  * Determine whether the current edge set differs from the sequential linear chain.
  *
  * @param {string[]} stepNodeIds Ordered step node ids.

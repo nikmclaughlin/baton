@@ -37,11 +37,32 @@ export function defaultMappingRow( stepIndex, explicitSource = null ) {
 	};
 }
 
-export function AbilitySelect( { value, abilities, onChange } ) {
-	const groups = useMemo(
-		() => groupAbilitiesByCategory( abilities, __( 'Other', 'baton' ) ),
-		[ abilities ]
-	);
+export function AbilitySelect( {
+	value,
+	abilities,
+	abilityGroups = null,
+	deferred = false,
+	onChange,
+} ) {
+	const [ expanded, setExpanded ] = useState( false );
+	const shouldDefer = Boolean( deferred && value && ! expanded );
+
+	const groups = useMemo( () => {
+		if ( shouldDefer ) {
+			return null;
+		}
+		return (
+			abilityGroups ||
+			groupAbilitiesByCategory( abilities, __( 'Other', 'baton' ) )
+		);
+	}, [ shouldDefer, abilityGroups, abilities ] );
+
+	const selectedAbility = shouldDefer ? getAbility( abilities, value ) : null;
+	const expandOptions = () => {
+		if ( ! expanded ) {
+			setExpanded( true );
+		}
+	};
 
 	return (
 		<div className="baton-ability-field">
@@ -52,20 +73,35 @@ export function AbilitySelect( { value, abilities, onChange } ) {
 				className="baton-ability-select"
 				value={ value }
 				aria-label={ __( 'Ability', 'baton' ) }
+				onFocus={ shouldDefer ? expandOptions : undefined }
+				onPointerDown={ shouldDefer ? expandOptions : undefined }
+				onMouseDown={ shouldDefer ? expandOptions : undefined }
+				onKeyDown={ shouldDefer ? expandOptions : undefined }
 				onChange={ ( event ) => onChange( event.target.value ) }
 			>
 				<option value="">
 					{ __( 'Select an ability…', 'baton' ) }
 				</option>
-				{ groups.map( ( group ) => (
-					<optgroup key={ group.label } label={ group.label }>
-						{ group.abilities.map( ( ability ) => (
-							<option key={ ability.slug } value={ ability.slug }>
-								{ ability.label } ({ ability.slug })
-							</option>
-						) ) }
-					</optgroup>
-				) ) }
+				{ shouldDefer ? (
+					<option value={ value }>
+						{ selectedAbility
+							? `${ selectedAbility.label } (${ selectedAbility.slug })`
+							: value }
+					</option>
+				) : (
+					groups.map( ( group ) => (
+						<optgroup key={ group.label } label={ group.label }>
+							{ group.abilities.map( ( ability ) => (
+								<option
+									key={ ability.slug }
+									value={ ability.slug }
+								>
+									{ ability.label } ({ ability.slug })
+								</option>
+							) ) }
+						</optgroup>
+					) )
+				) }
 			</select>
 		</div>
 	);

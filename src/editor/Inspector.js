@@ -11,6 +11,7 @@
  */
 
 import {
+	memo,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -36,6 +37,7 @@ import {
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
 import {
+	buildWorkflowGraphIndex,
 	extractRunLoopFailureDiagnostics,
 	findLoopMismatchedDownstreamRefs,
 	getLoopPathMismatch,
@@ -63,7 +65,6 @@ import {
 import {
 	findMappingTargetCollisions,
 	replaceMappingsForEdge,
-	resolveStepNodeIds,
 	runStepForNode,
 } from './graph';
 
@@ -427,7 +428,11 @@ function StepTab( {
 	onRemoveStep,
 	onExpandIoModal,
 } ) {
-	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const workflowIndex = useMemo(
+		() => buildWorkflowGraphIndex( steps, edges, abilities ),
+		[ steps, edges, abilities ]
+	);
+	const stepNodeIds = workflowIndex.stepNodeIds;
 	const stepId = stepNodeIds[ stepIndex ] || '';
 	const ability = getAbility( abilities, step?.ability );
 	const runStep = runStepForNode( runReport, stepId, stepIndex );
@@ -449,8 +454,8 @@ function StepTab( {
 	);
 
 	const graphContext = useMemo(
-		() => ( { steps, stepNodeIds, edges, abilities } ),
-		[ steps, stepNodeIds, edges, abilities ]
+		() => ( { precomputed: workflowIndex } ),
+		[ workflowIndex ]
 	);
 
 	const stepValidation = useMemo(
@@ -465,8 +470,9 @@ function StepTab( {
 				steps,
 				edges,
 				abilities,
+				precomputed: workflowIndex,
 			} ),
-		[ stepIndex, steps, edges, abilities ]
+		[ stepIndex, steps, edges, abilities, workflowIndex ]
 	);
 
 	const templateLoopMismatches = useMemo(
@@ -486,12 +492,30 @@ function StepTab( {
 			steps,
 			edges,
 			abilities,
+			precomputed: workflowIndex,
 		} ).filter(
 			( d ) =>
 				d.targetStepIndex === stepIndex ||
 				( stepId && d.targetNodeId === stepId )
 		);
-	}, [ runStep, runReport, steps, edges, abilities, stepIndex, stepId ] );
+	}, [
+		runStep,
+		runReport,
+		steps,
+		edges,
+		abilities,
+		workflowIndex,
+		stepIndex,
+		stepId,
+	] );
+
+	const formattedRunOutput = useMemo(
+		() =>
+			runStep?.output !== undefined
+				? stringifyJson( runStep.output )
+				: '',
+		[ runStep?.output ]
+	);
 
 	if ( ! step ) {
 		return null;
@@ -591,6 +615,7 @@ function StepTab( {
 					steps={ steps }
 					edges={ edges }
 					abilities={ abilities }
+					precomputed={ workflowIndex }
 					initialInput={ initialInput }
 					onChange={ ( nextInput ) =>
 						onUpdateStep( stepIndex, { input: nextInput } )
@@ -754,7 +779,7 @@ function StepTab( {
 							) }
 							onKeyDown={ handleScopedSelectAllKeyDown }
 						>
-							{ stringifyJson( runStep.output ) }
+							{ formattedRunOutput }
 						</pre>
 					) }
 				</PanelBody>
@@ -1194,7 +1219,7 @@ function DataFilterTab( {
 	);
 }
 
-export default function Inspector( {
+function Inspector( {
 	activeTab,
 	onTabChange,
 	onClose,
@@ -1389,3 +1414,5 @@ export default function Inspector( {
 		</aside>
 	);
 }
+
+export default memo( Inspector );

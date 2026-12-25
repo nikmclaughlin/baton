@@ -13,9 +13,16 @@
  *   selects raw dot paths (`orders.*.id`, `where.type`).
  */
 
-import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
+import {
+	memo,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from '@wordpress/element';
 import { Button, Dropdown } from '@wordpress/components';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import { ChevronRightIcon } from './icons';
 import {
 	filterTokenTree,
@@ -23,6 +30,9 @@ import {
 	hasTreePath,
 	sanitizeCustomFieldPath,
 } from './schema-form-utils';
+
+const SEARCH_SECTION_INITIAL_CAP = 5;
+const SEARCH_SECTION_PAGE_SIZE = 15;
 
 /**
  * Short display hint for a tree node's JSON Schema type.
@@ -68,7 +78,7 @@ export function formatTreeTypeHint( type ) {
  * @param {Function} props.onSelectItem
  * @param {Function} props.onPreviewItem
  */
-function FieldTreeBranch( {
+const FieldTreeBranch = memo( function FieldTreeBranchInner( {
 	nodes,
 	depth,
 	mode,
@@ -234,7 +244,162 @@ function FieldTreeBranch( {
 			} ) }
 		</ul>
 	);
-}
+} );
+
+/**
+ * Memoized tree list body so hovering rows to update the preview strip
+ * triggers zero re-renders of the tree list.
+ */
+const FieldPickerTreeList = memo( function FieldPickerTreeListInner( {
+	isInsert,
+	needle,
+	filteredGroups,
+	filteredSelectTree,
+	openSections,
+	expandedNodes,
+	value,
+	sourceLabel,
+	leafCount,
+	resolvedEmptyMessage,
+	searchSectionLimit,
+	onShowMoreSections,
+	onToggleSection,
+	onToggleNode,
+	onSelectItem,
+	onPreviewItem,
+} ) {
+	const visibleGroups =
+		isInsert && needle && filteredGroups.length > searchSectionLimit
+			? filteredGroups.slice( 0, searchSectionLimit )
+			: filteredGroups;
+	const hiddenGroupCount = isInsert
+		? Math.max( 0, filteredGroups.length - visibleGroups.length )
+		: 0;
+
+	const isSectionOpen = ( group ) => {
+		if ( needle ) {
+			return true;
+		}
+		if ( Object.prototype.hasOwnProperty.call( openSections, group.id ) ) {
+			return Boolean( openSections[ group.id ] );
+		}
+		return Boolean( group.defaultOpen );
+	};
+
+	return (
+		<div className="baton-token-picker__list">
+			{ isInsert &&
+				visibleGroups.length > 0 &&
+				visibleGroups.map( ( group ) => {
+					const open = isSectionOpen( group );
+					return (
+						<div
+							key={ group.id }
+							className="baton-token-picker__section"
+						>
+							<button
+								type="button"
+								className="baton-token-picker__section-toggle"
+								aria-expanded={ open }
+								onClick={ () => onToggleSection( group ) }
+							>
+								<span
+									className={ `baton-token-tree__chevron${
+										open ? ' is-open' : ''
+									}` }
+									aria-hidden="true"
+								>
+									{ ChevronRightIcon }
+								</span>
+								<span className="baton-token-picker__section-title">
+									{ group.label }
+								</span>
+								<span className="baton-token-tree__count">
+									{ group.leafCount }
+								</span>
+							</button>
+							{ open && (
+								<div className="baton-token-picker__section-body">
+									<FieldTreeBranch
+										nodes={ group.tree || [] }
+										depth={ 0 }
+										mode="insert"
+										expandedNodes={ expandedNodes }
+										forceExpand={ Boolean( needle ) }
+										onToggleNode={ onToggleNode }
+										onSelectItem={ onSelectItem }
+										onPreviewItem={ onPreviewItem }
+									/>
+								</div>
+							) }
+						</div>
+					);
+				} ) }
+
+			{ isInsert && hiddenGroupCount > 0 && (
+				<div className="baton-token-picker__more-wrap">
+					<button
+						type="button"
+						className="baton-token-picker__show-more"
+						onClick={ onShowMoreSections }
+					>
+						{ sprintf(
+							/* translators: %d: number of additional matching upstream steps */
+							_n(
+								'Show %d more matching step…',
+								'Show %d more matching steps…',
+								hiddenGroupCount,
+								'baton'
+							),
+							hiddenGroupCount
+						) }
+					</button>
+				</div>
+			) }
+
+			{ ! isInsert && filteredSelectTree.length > 0 && (
+				<div className="baton-field-picker__single-source">
+					{ sourceLabel && (
+						<div className="baton-field-picker__source-header">
+							<span
+								className="baton-field-picker__source-title"
+								title={ sourceLabel }
+							>
+								{ sourceLabel }
+							</span>
+							{ leafCount > 0 && (
+								<span className="baton-token-tree__count">
+									{ leafCount }
+								</span>
+							) }
+						</div>
+					) }
+					<FieldTreeBranch
+						nodes={ filteredSelectTree }
+						depth={ 0 }
+						mode="select"
+						selectedPath={ value }
+						expandedNodes={ expandedNodes }
+						forceExpand={ Boolean( needle ) }
+						onToggleNode={ onToggleNode }
+						onSelectItem={ onSelectItem }
+						onPreviewItem={ onPreviewItem }
+					/>
+				</div>
+			) }
+
+			{ ( isInsert
+				? filteredGroups.length === 0
+				: filteredSelectTree.length === 0 ) && (
+				<p className="baton-token-picker__empty">
+					{ needle
+						? __( 'No matching fields found.', 'baton' )
+						: resolvedEmptyMessage }
+				</p>
+			) }
+		</div>
+	);
+} );
 
 /**
  * Shared collapsible nested field tree picker (`insert` and `select` modes).
@@ -311,7 +476,11 @@ export default function FieldPathPicker( {
 	const [ openSections, setOpenSections ] = useState( {} );
 	const [ expandedNodes, setExpandedNodes ] = useState( {} );
 	const [ previewItem, setPreviewItem ] = useState( '' );
+	const [ searchSectionLimit, setSearchSectionLimit ] = useState(
+		SEARCH_SECTION_INITIAL_CAP
+	);
 	const selectionRef = useRef( { start: null, end: null } );
+	const closePopoverRef = useRef( null );
 
 	useEffect( () => {
 		if (
@@ -365,30 +534,31 @@ export default function FieldPathPicker( {
 		return filterTokenTree( selectTree, needle );
 	}, [ isInsert, selectTree, needle ] );
 
-	const isSectionOpen = ( group ) => {
-		if ( needle ) {
-			return true;
-		}
-		if ( Object.prototype.hasOwnProperty.call( openSections, group.id ) ) {
-			return Boolean( openSections[ group.id ] );
-		}
-		return Boolean( group.defaultOpen );
-	};
+	const toggleSection = useCallback( ( group ) => {
+		setOpenSections( ( prev ) => {
+			const currentlyOpen = Object.prototype.hasOwnProperty.call(
+				prev,
+				group.id
+			)
+				? Boolean( prev[ group.id ] )
+				: Boolean( group.defaultOpen );
+			return {
+				...prev,
+				[ group.id ]: ! currentlyOpen,
+			};
+		} );
+	}, [] );
 
-	const toggleSection = ( group ) => {
-		const currentlyOpen = isSectionOpen( group );
-		setOpenSections( ( prev ) => ( {
-			...prev,
-			[ group.id ]: ! currentlyOpen,
-		} ) );
-	};
-
-	const toggleTreeNode = ( nodeId ) => {
+	const toggleTreeNode = useCallback( ( nodeId ) => {
 		setExpandedNodes( ( prev ) => ( {
 			...prev,
 			[ nodeId ]: ! prev[ nodeId ],
 		} ) );
-	};
+	}, [] );
+
+	const handleShowMoreSections = useCallback( () => {
+		setSearchSectionLimit( ( prev ) => prev + SEARCH_SECTION_PAGE_SIZE );
+	}, [] );
 
 	const captureSelection = () => {
 		const el = fieldId ? document.getElementById( fieldId ) : null;
@@ -408,6 +578,7 @@ export default function FieldPathPicker( {
 
 	const handleDropdownToggle = ( willOpen ) => {
 		setSearch( '' );
+		setSearchSectionLimit( SEARCH_SECTION_INITIAL_CAP );
 		setPreviewItem( '' );
 		setCustomOpen( false );
 		if ( willOpen && ! isInsert ) {
@@ -427,41 +598,55 @@ export default function FieldPathPicker( {
 		}
 	};
 
-	const commitSelection = ( pickedValue, onClose ) => {
-		if ( isInsert ) {
-			const { start, end } = selectionRef.current;
-			const nextCursor = onInsertToken?.( pickedValue, start, end );
+	const commitSelection = useCallback(
+		( pickedValue, onClose ) => {
+			const closeFn = onClose || closePopoverRef.current;
+			if ( isInsert ) {
+				const { start, end } = selectionRef.current;
+				const nextCursor = onInsertToken?.( pickedValue, start, end );
+				setSearch( '' );
+				setSearchSectionLimit( SEARCH_SECTION_INITIAL_CAP );
+				setCustomPath( '' );
+				setCustomOpen( false );
+				setPreviewItem( '' );
+				closeFn?.();
+				if ( fieldId && typeof nextCursor === 'number' ) {
+					window.requestAnimationFrame( () => {
+						const el = document.getElementById( fieldId );
+						if (
+							el &&
+							( el.tagName === 'INPUT' ||
+								el.tagName === 'TEXTAREA' )
+						) {
+							el.focus();
+							try {
+								el.setSelectionRange( nextCursor, nextCursor );
+							} catch {
+								// Input types like email/url may disallow setSelectionRange in some browsers.
+							}
+						}
+					} );
+				}
+				return;
+			}
+
+			onChange?.( pickedValue );
 			setSearch( '' );
+			setSearchSectionLimit( SEARCH_SECTION_INITIAL_CAP );
 			setCustomPath( '' );
 			setCustomOpen( false );
 			setPreviewItem( '' );
-			onClose();
-			if ( fieldId && typeof nextCursor === 'number' ) {
-				window.requestAnimationFrame( () => {
-					const el = document.getElementById( fieldId );
-					if (
-						el &&
-						( el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' )
-					) {
-						el.focus();
-						try {
-							el.setSelectionRange( nextCursor, nextCursor );
-						} catch {
-							// Input types like email/url may disallow setSelectionRange in some browsers.
-						}
-					}
-				} );
-			}
-			return;
-		}
+			closeFn?.();
+		},
+		[ isInsert, onInsertToken, fieldId, onChange ]
+	);
 
-		onChange?.( pickedValue );
-		setSearch( '' );
-		setCustomPath( '' );
-		setCustomOpen( false );
-		setPreviewItem( '' );
-		onClose();
-	};
+	const handleSelectTreeItem = useCallback(
+		( pickedValue ) => {
+			commitSelection( pickedValue );
+		},
+		[ commitSelection ]
+	);
 
 	const hasTreeContent = isInsert ? groups.length > 0 : selectTree.length > 0;
 	const showCustomSection = isInsert ? sources.length > 0 : allowCustomPath;
@@ -519,222 +704,142 @@ export default function FieldPathPicker( {
 		? __( 'Click a field to insert · expand objects to browse', 'baton' )
 		: __( 'Click a field to select · expand objects to browse', 'baton' );
 
-	const popoverContent = ( { onClose } ) => (
-		<div
-			className="baton-token-picker__popover"
-			onMouseLeave={ () => setPreviewItem( '' ) }
-		>
-			{ effectiveTotalItems > 4 && (
-				<div className="baton-token-picker__search-wrap">
-					<input
-						type="search"
-						className="baton-token-picker__search"
-						value={ search }
-						onChange={ ( e ) => setSearch( e.target.value ) }
-						placeholder={ searchPlaceholder }
-						aria-label={ resolvedSearchAriaLabel }
-					/>
-				</div>
-			) }
-
-			<div className="baton-token-picker__list">
-				{ isInsert &&
-					( filteredGroups.length > 0
-						? filteredGroups.map( ( group ) => {
-								const open = isSectionOpen( group );
-								return (
-									<div
-										key={ group.id }
-										className="baton-token-picker__section"
-									>
-										<button
-											type="button"
-											className="baton-token-picker__section-toggle"
-											aria-expanded={ open }
-											onClick={ () =>
-												toggleSection( group )
-											}
-										>
-											<span
-												className={ `baton-token-tree__chevron${
-													open ? ' is-open' : ''
-												}` }
-												aria-hidden="true"
-											>
-												{ ChevronRightIcon }
-											</span>
-											<span className="baton-token-picker__section-title">
-												{ group.label }
-											</span>
-											<span className="baton-token-tree__count">
-												{ group.leafCount }
-											</span>
-										</button>
-										{ open && (
-											<div className="baton-token-picker__section-body">
-												<FieldTreeBranch
-													nodes={ group.tree || [] }
-													depth={ 0 }
-													mode="insert"
-													expandedNodes={
-														expandedNodes
-													}
-													forceExpand={ Boolean(
-														needle
-													) }
-													onToggleNode={
-														toggleTreeNode
-													}
-													onSelectItem={ ( token ) =>
-														commitSelection(
-															token,
-															onClose
-														)
-													}
-													onPreviewItem={
-														setPreviewItem
-													}
-												/>
-											</div>
-										) }
-									</div>
+	const popoverContent = ( { onClose } ) => {
+		closePopoverRef.current = onClose;
+		return (
+			<div
+				className="baton-token-picker__popover"
+				onMouseLeave={ () => setPreviewItem( '' ) }
+			>
+				{ effectiveTotalItems > 4 && (
+					<div className="baton-token-picker__search-wrap">
+						<input
+							type="search"
+							className="baton-token-picker__search"
+							value={ search }
+							onChange={ ( e ) => {
+								setSearch( e.target.value );
+								setSearchSectionLimit(
+									SEARCH_SECTION_INITIAL_CAP
 								);
-							} )
-						: null ) }
-
-				{ ! isInsert &&
-					( filteredSelectTree.length > 0 ? (
-						<div className="baton-field-picker__single-source">
-							{ sourceLabel && (
-								<div className="baton-field-picker__source-header">
-									<span
-										className="baton-field-picker__source-title"
-										title={ sourceLabel }
-									>
-										{ sourceLabel }
-									</span>
-									{ leafCount > 0 && (
-										<span className="baton-token-tree__count">
-											{ leafCount }
-										</span>
-									) }
-								</div>
-							) }
-							<FieldTreeBranch
-								nodes={ filteredSelectTree }
-								depth={ 0 }
-								mode="select"
-								selectedPath={ value }
-								expandedNodes={ expandedNodes }
-								forceExpand={ Boolean( needle ) }
-								onToggleNode={ toggleTreeNode }
-								onSelectItem={ ( path ) =>
-									commitSelection( path, onClose )
-								}
-								onPreviewItem={ setPreviewItem }
-							/>
-						</div>
-					) : null ) }
-
-				{ ( isInsert
-					? filteredGroups.length === 0
-					: filteredSelectTree.length === 0 ) && (
-					<p className="baton-token-picker__empty">
-						{ needle
-							? __( 'No matching fields found.', 'baton' )
-							: resolvedEmptyMessage }
-					</p>
+							} }
+							placeholder={ searchPlaceholder }
+							aria-label={ resolvedSearchAriaLabel }
+						/>
+					</div>
 				) }
-			</div>
 
-			<div className="baton-token-picker__preview" aria-live="polite">
-				{ activePreview ? (
-					<code title={ activePreview }>{ activePreview }</code>
-				) : (
-					<span className="baton-token-picker__preview-hint">
-						{ previewHint }
-					</span>
-				) }
-			</div>
+				<FieldPickerTreeList
+					isInsert={ isInsert }
+					needle={ needle }
+					filteredGroups={ filteredGroups }
+					filteredSelectTree={ filteredSelectTree }
+					openSections={ openSections }
+					expandedNodes={ expandedNodes }
+					value={ value }
+					sourceLabel={ sourceLabel }
+					leafCount={ leafCount }
+					resolvedEmptyMessage={ resolvedEmptyMessage }
+					searchSectionLimit={ searchSectionLimit }
+					onShowMoreSections={ handleShowMoreSections }
+					onToggleSection={ toggleSection }
+					onToggleNode={ toggleTreeNode }
+					onSelectItem={ handleSelectTreeItem }
+					onPreviewItem={ setPreviewItem }
+				/>
 
-			{ showCustomSection && (
-				<div className="baton-token-picker__custom">
-					<button
-						type="button"
-						className="baton-token-picker__custom-toggle"
-						aria-expanded={ isCustomExpanded }
-						onClick={ () => setCustomOpen( ( v ) => ! v ) }
-					>
-						<span
-							className={ `baton-token-tree__chevron${
-								isCustomExpanded ? ' is-open' : ''
-							}` }
-							aria-hidden="true"
-						>
-							{ ChevronRightIcon }
+				<div className="baton-token-picker__preview" aria-live="polite">
+					{ activePreview ? (
+						<code title={ activePreview }>{ activePreview }</code>
+					) : (
+						<span className="baton-token-picker__preview-hint">
+							{ previewHint }
 						</span>
-						<span>{ __( 'Custom path', 'baton' ) }</span>
-					</button>
-					{ isCustomExpanded && (
-						<div className="baton-token-picker__custom-body">
-							{ isInsert && (
-								<select
-									className="baton-token-picker__custom-select"
-									value={ customPrefix }
-									aria-label={ __( 'Token source', 'baton' ) }
-									onChange={ ( e ) =>
-										setCustomPrefix( e.target.value )
-									}
-								>
-									{ sources.map( ( src ) => (
-										<option
-											key={ src.prefix }
-											value={ src.prefix }
-										>
-											{ src.label }
-										</option>
-									) ) }
-								</select>
-							) }
-							<div className="baton-token-picker__custom-row">
-								<input
-									type="text"
-									className="baton-token-picker__custom-input"
-									value={ customPath }
-									placeholder={ customPlaceholder }
-									aria-label={ __(
-										'Custom dot path',
-										'baton'
-									) }
-									onChange={ ( e ) =>
-										setCustomPath( e.target.value )
-									}
-									onKeyDown={ ( e ) => {
-										if ( e.key === 'Enter' ) {
-											e.preventDefault();
-											handleCustomCommit( onClose );
-										}
-									} }
-								/>
-								<Button
-									variant="secondary"
-									size="small"
-									disabled={ ! cleanCustomPath }
-									onClick={ () =>
-										handleCustomCommit( onClose )
-									}
-								>
-									{ isInsert
-										? __( 'Insert', 'baton' )
-										: __( 'Use', 'baton' ) }
-								</Button>
-							</div>
-						</div>
 					) }
 				</div>
-			) }
-		</div>
-	);
+
+				{ showCustomSection && (
+					<div className="baton-token-picker__custom">
+						<button
+							type="button"
+							className="baton-token-picker__custom-toggle"
+							aria-expanded={ isCustomExpanded }
+							onClick={ () => setCustomOpen( ( v ) => ! v ) }
+						>
+							<span
+								className={ `baton-token-tree__chevron${
+									isCustomExpanded ? ' is-open' : ''
+								}` }
+								aria-hidden="true"
+							>
+								{ ChevronRightIcon }
+							</span>
+							<span>{ __( 'Custom path', 'baton' ) }</span>
+						</button>
+						{ isCustomExpanded && (
+							<div className="baton-token-picker__custom-body">
+								{ isInsert && (
+									<select
+										className="baton-token-picker__custom-select"
+										value={ customPrefix }
+										aria-label={ __(
+											'Token source',
+											'baton'
+										) }
+										onChange={ ( e ) =>
+											setCustomPrefix( e.target.value )
+										}
+									>
+										{ sources.map( ( src ) => (
+											<option
+												key={ src.prefix }
+												value={ src.prefix }
+											>
+												{ src.label }
+											</option>
+										) ) }
+									</select>
+								) }
+								<div className="baton-token-picker__custom-row">
+									<input
+										type="text"
+										className="baton-token-picker__custom-input"
+										value={ customPath }
+										placeholder={ customPlaceholder }
+										aria-label={ __(
+											'Custom dot path',
+											'baton'
+										) }
+										onChange={ ( e ) =>
+											setCustomPath( e.target.value )
+										}
+										onKeyDown={ ( e ) => {
+											if ( e.key === 'Enter' ) {
+												e.preventDefault();
+												handleCustomCommit( onClose );
+											}
+										} }
+									/>
+									<Button
+										variant="secondary"
+										size="small"
+										disabled={ ! cleanCustomPath }
+										onClick={ () =>
+											handleCustomCommit( onClose )
+										}
+									>
+										{ isInsert
+											? __( 'Insert', 'baton' )
+											: __( 'Use', 'baton' ) }
+									</Button>
+								</div>
+							</div>
+						) }
+					</div>
+				) }
+			</div>
+		);
+	};
 
 	if ( isInsert ) {
 		return (

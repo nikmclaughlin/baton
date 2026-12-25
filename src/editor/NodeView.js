@@ -13,6 +13,7 @@
  */
 
 import {
+	memo,
 	useCallback,
 	useEffect,
 	useMemo,
@@ -38,15 +39,16 @@ import {
 } from './utils';
 import {
 	defaultLinearEdges,
+	getCycleBlockingNodeIds,
 	isNonLinearGraph,
 	mappingsForEdge,
 	pruneOrphanedMappings,
 	resolveLayout,
 	resolveStepNodeIds,
-	runStepForNode,
 	wouldCreateCycle,
 } from './graph';
 import {
+	buildWorkflowGraphIndex,
 	extractRunLoopFailureDiagnostics,
 	getLoopPathMismatch,
 	validateStepInputs,
@@ -144,7 +146,7 @@ function ValidationBadge( { title } ) {
 	);
 }
 
-function PortHandle( {
+const PortHandle = memo( function PortHandleInner( {
 	portKey,
 	side,
 	label,
@@ -175,7 +177,401 @@ function PortHandle( {
 			<span className="baton-canvas-port__dot" aria-hidden="true" />
 		</button>
 	);
-}
+} );
+
+const CanvasEdgePath = memo( function CanvasEdgePathInner( {
+	edgeId,
+	path,
+	isSelected,
+	hasLoopMismatch,
+	causedRunFailure,
+	onSelectEdge,
+} ) {
+	let edgeStateClass = '';
+	if ( causedRunFailure ) {
+		edgeStateClass = ' is-loop-fail';
+	} else if ( hasLoopMismatch ) {
+		edgeStateClass = ' is-loop-mismatch';
+	}
+	return (
+		<g
+			className={ `baton-freeform__edge${
+				isSelected ? ' is-selected' : ''
+			}${ edgeStateClass }` }
+		>
+			<path
+				d={ path }
+				className="baton-freeform__edge-hit"
+				onClick={ ( event ) => {
+					event.stopPropagation();
+					onSelectEdge( edgeId );
+				} }
+			/>
+			<path
+				d={ path }
+				className="baton-freeform__edge-path"
+				markerEnd={
+					isSelected
+						? 'url(#baton-arrow-active)'
+						: 'url(#baton-arrow)'
+				}
+			/>
+		</g>
+	);
+} );
+
+const CanvasEdgeLabel = memo( function CanvasEdgeLabelInner( {
+	edgeId,
+	labelX,
+	labelY,
+	summary,
+	isSelected,
+	hasLoopMismatch,
+	causedRunFailure,
+	onSelectEdge,
+	onDeleteEdge,
+} ) {
+	let chipStateClass = '';
+	if ( causedRunFailure ) {
+		chipStateClass = ' baton-edge-chip--fail';
+	} else if ( hasLoopMismatch ) {
+		chipStateClass = ' baton-edge-chip--warn';
+	}
+	return (
+		<div
+			className={ `baton-freeform__edge-chip-wrap${
+				isSelected ? ' is-selected' : ''
+			}` }
+			style={ {
+				transform: `translate(-50%, -50%) translate3d(${ labelX }px, ${ labelY }px, 0)`,
+			} }
+		>
+			<button
+				type="button"
+				className={ `baton-edge-chip${
+					summary ? '' : ' baton-edge-chip--empty'
+				}${ chipStateClass }` }
+				title={
+					causedRunFailure || hasLoopMismatch
+						? __(
+								'Open filter to update for upstream loop',
+								'baton'
+							)
+						: undefined
+				}
+				onClick={ ( event ) => {
+					event.stopPropagation();
+					onSelectEdge( edgeId );
+				} }
+			>
+				{ causedRunFailure || hasLoopMismatch
+					? `! ${ summary || __( 'Update for loop', 'baton' ) }`
+					: summary || __( '+ Data filter', 'baton' ) }
+			</button>
+			<button
+				type="button"
+				className="baton-freeform__edge-delete"
+				aria-label={ __( 'Disconnect edge', 'baton' ) }
+				title={ __( 'Disconnect wire', 'baton' ) }
+				onClick={ ( event ) => {
+					event.stopPropagation();
+					onDeleteEdge( edgeId );
+				} }
+			>
+				×
+			</button>
+		</div>
+	);
+} );
+
+const CanvasInputNode = memo( function CanvasInputNodeInner( {
+	baseX,
+	baseY,
+	dragDx,
+	dragDy,
+	isSelected,
+	isDragging,
+	outRole,
+	initialInput,
+	nodeRef,
+	registerPort,
+	onNodePointerDown,
+	onRequestInspector,
+	onNodeKeyDown,
+	onPortPointerDown,
+	onPortKeyDown,
+	onPortClick,
+} ) {
+	const style = {
+		left: `${ baseX }px`,
+		top: `${ baseY }px`,
+		width: `${ INPUT_NODE_WIDTH }px`,
+	};
+	if ( isDragging && ( dragDx !== 0 || dragDy !== 0 ) ) {
+		style.transform = `translate3d(${ dragDx }px, ${ dragDy }px, 0)`;
+	}
+
+	return (
+		/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
+		<div
+			ref={ nodeRef }
+			data-node-id="input"
+			tabIndex={ 0 }
+			role="group"
+			aria-label={ __( 'Workflow input node', 'baton' ) }
+			className={ `baton-compact-node baton-compact-node--input${
+				isSelected ? ' is-selected' : ''
+			}${ isDragging ? ' is-dragging' : '' }` }
+			style={ style }
+			onPointerDown={ ( event ) => onNodePointerDown( event, 'input' ) }
+			onDoubleClick={ () => onRequestInspector?.() }
+			onKeyDown={ ( event ) => onNodeKeyDown( event, 'input' ) }
+		>
+			<div className="baton-compact-node__top">
+				<span className="baton-compact-node__kicker">
+					{ __( 'Trigger / Input', 'baton' ) }
+				</span>
+			</div>
+			<div className="baton-compact-node__title">
+				{ __( 'Workflow input', 'baton' ) }
+			</div>
+			<code className="baton-compact-node__slug">
+				{ `initial_input · ${ initialInputSummary( initialInput ) }` }
+			</code>
+			<PortHandle
+				portKey="input:out"
+				side="out"
+				label={ __(
+					'Connect from Workflow input output port',
+					'baton'
+				) }
+				roleState={ outRole }
+				registerPort={ registerPort }
+				onPointerDown={ onPortPointerDown }
+				onKeyDown={ onPortKeyDown }
+				onClick={ onPortClick }
+			/>
+		</div>
+	);
+} );
+
+const CanvasStepNode = memo( function CanvasStepNodeInner( {
+	nodeId,
+	stepIndex,
+	step,
+	ability,
+	baseX,
+	baseY,
+	dragDx,
+	dragDy,
+	isSelected,
+	isDragging,
+	inRole,
+	outRole,
+	runStep,
+	missingCount,
+	firstMissingPath,
+	missingPathsStr,
+	loopMismatchKind,
+	nodeRef,
+	registerPort,
+	onNodePointerDown,
+	onRequestInspector,
+	onNodeKeyDown,
+	onPortPointerDown,
+	onPortKeyDown,
+	onPortClick,
+} ) {
+	const hasInput = hasStaticInput( step.input );
+	const hasLoop = Boolean( step.loop?.field );
+	const filterCount = ( step.input_mappings || [] ).length;
+	const hasMissing = missingCount > 0;
+	const hasLoopMismatch = Boolean( loopMismatchKind );
+	const missingTooltip = hasMissing
+		? sprintf(
+				/* translators: %s: comma-separated list of missing required input paths */
+				__( 'Missing required input: %s', 'baton' ),
+				missingPathsStr
+			)
+		: '';
+	let loopMismatchTooltip = '';
+	if ( loopMismatchKind === 'both' ) {
+		loopMismatchTooltip = __(
+			'An upstream step’s loop changed — open the data filter or step to update it.',
+			'baton'
+		);
+	} else if ( loopMismatchKind === 'missing' ) {
+		loopMismatchTooltip = __(
+			'An upstream step loops — open the data filter or step to choose the first item or each iteration.',
+			'baton'
+		);
+	} else if ( loopMismatchKind === 'stale' ) {
+		loopMismatchTooltip = __(
+			'An upstream step no longer loops — open the data filter or step to use its single result.',
+			'baton'
+		);
+	}
+
+	const style = {
+		left: `${ baseX }px`,
+		top: `${ baseY }px`,
+		width: `${ DEFAULT_NODE_WIDTH }px`,
+	};
+	if ( isDragging && ( dragDx !== 0 || dragDy !== 0 ) ) {
+		style.transform = `translate3d(${ dragDx }px, ${ dragDy }px, 0)`;
+	}
+
+	return (
+		/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
+		<div
+			ref={ nodeRef }
+			data-node-id={ nodeId }
+			tabIndex={ 0 }
+			role="group"
+			aria-label={
+				ability?.label ||
+				sprintf(
+					/* translators: %d: 1-based step number */
+					__( 'Step %d', 'baton' ),
+					stepIndex + 1
+				)
+			}
+			className={ `baton-compact-node baton-compact-node--ability${
+				isSelected ? ' is-selected' : ''
+			}${ isDragging ? ' is-dragging' : '' }${
+				hasMissing && ! runStep ? ' has-missing-input' : ''
+			}` }
+			style={ style }
+			onPointerDown={ ( event ) => onNodePointerDown( event, nodeId ) }
+			onDoubleClick={ () => onRequestInspector?.() }
+			onKeyDown={ ( event ) => onNodeKeyDown( event, nodeId ) }
+		>
+			<PortHandle
+				portKey={ `${ nodeId }:in` }
+				side="in"
+				label={ sprintf(
+					/* translators: %d: 1-based step number */
+					__( 'Step %d input port', 'baton' ),
+					stepIndex + 1
+				) }
+				roleState={ inRole }
+				registerPort={ registerPort }
+				onPointerDown={ onPortPointerDown }
+				onKeyDown={ onPortKeyDown }
+				onClick={ onPortClick }
+			/>
+
+			<div className="baton-compact-node__top">
+				<span className="baton-compact-node__kicker">
+					<span
+						className="baton-freeform-node__grip"
+						aria-hidden="true"
+					>
+						⋮⋮
+					</span>
+					{ sprintf(
+						/* translators: %d: 1-based step number */
+						__( 'Step %d', 'baton' ),
+						stepIndex + 1
+					) }
+				</span>
+				{ runStep ? (
+					<RunBadge runStep={ runStep } />
+				) : (
+					<ValidationBadge title={ missingTooltip } />
+				) }
+			</div>
+
+			<div
+				className={ `baton-compact-node__title${
+					ability ? '' : ' is-unset'
+				}` }
+			>
+				{ ability?.label || __( 'Select an ability…', 'baton' ) }
+			</div>
+
+			{ step.ability && (
+				<code className="baton-compact-node__slug">
+					{ step.ability }
+				</code>
+			) }
+
+			{ ( hasLoop ||
+				hasInput ||
+				filterCount > 0 ||
+				hasMissing ||
+				hasLoopMismatch ) && (
+				<div className="baton-compact-node__meta">
+					{ hasMissing && (
+						<span
+							className="baton-compact-node__chip baton-compact-node__chip--warn"
+							title={ missingTooltip }
+						>
+							{ missingCount === 1
+								? sprintf(
+										/* translators: %s: missing required input path */
+										__( 'Missing: %s', 'baton' ),
+										firstMissingPath
+									)
+								: sprintf(
+										/* translators: %d: count of missing required fields */
+										_n(
+											'%d required',
+											'%d required',
+											missingCount,
+											'baton'
+										),
+										missingCount
+									) }
+						</span>
+					) }
+					{ hasLoopMismatch && (
+						<span
+							className="baton-compact-node__chip baton-compact-node__chip--warn"
+							title={ loopMismatchTooltip }
+						>
+							{ __( 'Update for loop', 'baton' ) }
+						</span>
+					) }
+					{ hasLoop && (
+						<span className="baton-compact-node__chip baton-compact-node__chip--loop">
+							{ __( '↻ Loop', 'baton' ) }
+						</span>
+					) }
+					{ hasInput && (
+						<span className="baton-compact-node__chip">
+							{ __( 'Input', 'baton' ) }
+						</span>
+					) }
+					{ filterCount > 0 && (
+						<span className="baton-compact-node__chip baton-compact-node__chip--filter">
+							{ sprintf(
+								/* translators: %d: number of data filter mappings */
+								__( '%d mapped', 'baton' ),
+								filterCount
+							) }
+						</span>
+					) }
+				</div>
+			) }
+
+			<PortHandle
+				portKey={ `${ nodeId }:out` }
+				side="out"
+				label={ sprintf(
+					/* translators: %d: 1-based step number */
+					__( 'Step %d output port', 'baton' ),
+					stepIndex + 1
+				) }
+				roleState={ outRole }
+				registerPort={ registerPort }
+				onPointerDown={ onPortPointerDown }
+				onKeyDown={ onPortKeyDown }
+				onClick={ onPortClick }
+			/>
+		</div>
+	);
+} );
 
 function AbilityPalette( {
 	abilities,
@@ -385,7 +781,7 @@ function AbilityPalette( {
 	);
 }
 
-export default function NodeView( {
+function NodeView( {
 	abilities,
 	steps,
 	setSteps,
@@ -406,7 +802,11 @@ export default function NodeView( {
 	onCycleBlocked,
 	canvasActionsRef,
 } ) {
-	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const workflowIndex = useMemo(
+		() => buildWorkflowGraphIndex( steps, edges, abilities ),
+		[ steps, edges, abilities ]
+	);
+	const stepNodeIds = workflowIndex.stepNodeIds;
 	const allNodeIds = useMemo(
 		() => [ 'input', ...stepNodeIds ],
 		[ stepNodeIds ]
@@ -431,13 +831,22 @@ export default function NodeView( {
 		canUndo: false,
 		canRedo: false,
 	} );
+	const [ zoomPercent, setZoomPercent ] = useState( 100 );
 
 	const surfaceRef = useRef( null );
+	const worldRef = useRef( null );
 	const resizeObserverRef = useRef( null );
 	const observedNodesRef = useRef( new Map() );
 	const nodeRefCallbacksRef = useRef( new Map() );
 	const portElementsRef = useRef( new Map() );
 	const prevConnectDraftRef = useRef( null );
+	const connectCycleCacheRef = useRef( {
+		fromKey: null,
+		edges: null,
+		blocked: null,
+		edgeSet: null,
+		side: null,
+	} );
 	const lastEmittedLayoutRef = useRef( '' );
 	const lastEmittedSelRef = useRef( '' );
 	const paletteDragCleanupRef = useRef( null );
@@ -472,10 +881,13 @@ export default function NodeView( {
 		if ( ! stack ) {
 			return;
 		}
-		setUndoMeta( {
-			canUndo: stack.canUndo(),
-			canRedo: stack.canRedo(),
-		} );
+		const canUndo = stack.canUndo();
+		const canRedo = stack.canRedo();
+		setUndoMeta( ( prev ) =>
+			prev.canUndo === canUndo && prev.canRedo === canRedo
+				? prev
+				: { canUndo, canRedo }
+		);
 	}, [] );
 
 	const recordHistory = useCallback(
@@ -494,6 +906,8 @@ export default function NodeView( {
 
 	// Sync external mutations (Inspector / modal edits to steps or edges) into
 	// the undo stack so undoing a subsequent canvas drag never reverts them.
+	// Group consecutive config/typing edits to the same step structure so rapid
+	// keystrokes coalesce into a single undo entry instead of flooding history.
 	useEffect( () => {
 		if (
 			steps === lastRecordedStepsRef.current &&
@@ -501,11 +915,20 @@ export default function NodeView( {
 		) {
 			return;
 		}
-		recordHistory( {
-			steps,
-			positions: latestRef.current.positions,
-			edges,
-		} );
+		const prevSteps = lastRecordedStepsRef.current;
+		const sameStructure =
+			edges === lastRecordedEdgesRef.current &&
+			Array.isArray( prevSteps ) &&
+			prevSteps.length === steps.length &&
+			steps.every( ( s, i ) => s?.id === prevSteps[ i ]?.id );
+		recordHistory(
+			{
+				steps,
+				positions: latestRef.current.positions,
+				edges,
+			},
+			sameStructure ? 'step-edit' : undefined
+		);
 	}, [ steps, edges, recordHistory ] );
 
 	// Emit normalized selection to the Studio Shell only when selection changes.
@@ -612,19 +1035,43 @@ export default function NodeView( {
 				if ( ! normalized || 'input' === normalized.target ) {
 					return false;
 				}
-				const exists = latestRef.current.edges.some(
-					( edge ) =>
-						edge.source === normalized.source &&
-						edge.target === normalized.target
-				);
-				if ( exists ) {
+				const curEdges = latestRef.current.edges;
+				let cache = connectCycleCacheRef.current;
+				if ( cache.fromKey !== fromKey || cache.edges !== curEdges ) {
+					const parsedFrom = parsePortKey( fromKey );
+					const edgeSet = new Set();
+					for ( let i = 0; i < curEdges.length; i += 1 ) {
+						edgeSet.add(
+							`${ curEdges[ i ].source }->${ curEdges[ i ].target }`
+						);
+					}
+					cache = {
+						fromKey,
+						edges: curEdges,
+						side: parsedFrom?.side || null,
+						blocked: parsedFrom
+							? getCycleBlockingNodeIds(
+									curEdges,
+									parsedFrom.nodeId,
+									parsedFrom.side
+								)
+							: new Set(),
+						edgeSet,
+					};
+					connectCycleCacheRef.current = cache;
+				}
+				if (
+					cache.edgeSet.has(
+						`${ normalized.source }->${ normalized.target }`
+					)
+				) {
 					return false;
 				}
-				return ! wouldCreateCycle(
-					latestRef.current.edges,
-					normalized.source,
-					normalized.target
-				);
+				const otherNodeId =
+					'out' === cache.side
+						? normalized.target
+						: normalized.source;
+				return ! cache.blocked.has( otherNodeId );
 			},
 			onConnectPorts: ( fromKey, toKey ) => {
 				const normalized = normalizeConnection( fromKey, toKey );
@@ -666,20 +1113,119 @@ export default function NodeView( {
 	}
 
 	const engine = engineRef.current;
-	const [ engineState, setEngineState ] = useState( () =>
-		engine.store.get()
-	);
+	const [ draftState, setDraftState ] = useState( () => {
+		const initial = engine.store.get();
+		return {
+			moveDraft: initial.moveDraft,
+			connectDraft: initial.connectDraft,
+			lassoDraft: initial.lassoDraft,
+		};
+	} );
+
+	const applyViewportToDom = useCallback( ( vp ) => {
+		if ( ! vp ) {
+			return;
+		}
+		const world = worldRef.current;
+		if ( world ) {
+			world.style.transform = `translate3d(${ vp.x }px, ${ vp.y }px, 0) scale(${ vp.zoom })`;
+		}
+		const surface = surfaceRef.current;
+		if ( surface ) {
+			const gridSize = Math.max( 8, 20 * vp.zoom );
+			surface.style.backgroundPosition = `${ vp.x }px ${ vp.y }px`;
+			surface.style.backgroundSize = `${ gridSize }px ${ gridSize }px`;
+		}
+	}, [] );
 
 	useEffect( () => {
+		applyViewportToDom( engine.store.get().viewport );
+	}, [ engine, applyViewportToDom ] );
+
+	useEffect( () => {
+		let prev = engine.store.get();
+		let draftRafId = 0;
+		let pendingDraft = null;
+		let zoomRafId = 0;
+		let lastZoomPct = Math.round( ( prev.viewport?.zoom ?? 1 ) * 100 );
+
+		const flushDraft = () => {
+			draftRafId = 0;
+			if ( pendingDraft ) {
+				const nextDraft = pendingDraft;
+				pendingDraft = null;
+				setDraftState( nextDraft );
+			}
+		};
+
 		const unsubscribe = engine.store.subscribe( ( next ) => {
-			setEngineState( next );
+			// Apply viewport pan/zoom directly to DOM so panning & zooming
+			// trigger 0 React re-renders.
+			if ( next.viewport !== prev.viewport ) {
+				applyViewportToDom( next.viewport );
+				const nextZoomPct = Math.round(
+					( next.viewport?.zoom ?? 1 ) * 100
+				);
+				if ( nextZoomPct !== lastZoomPct ) {
+					lastZoomPct = nextZoomPct;
+					if ( ! zoomRafId ) {
+						zoomRafId = window.requestAnimationFrame( () => {
+							zoomRafId = 0;
+							setZoomPercent( lastZoomPct );
+						} );
+					}
+				}
+			}
+
+			const draftChanged =
+				next.moveDraft !== prev.moveDraft ||
+				next.connectDraft !== prev.connectDraft ||
+				next.lassoDraft !== prev.lassoDraft;
+
+			if ( draftChanged ) {
+				const isLifecycleTransition =
+					Boolean( next.moveDraft ) !== Boolean( prev.moveDraft ) ||
+					Boolean( next.connectDraft ) !==
+						Boolean( prev.connectDraft ) ||
+					Boolean( next.lassoDraft ) !== Boolean( prev.lassoDraft ) ||
+					next.connectDraft?.to !== prev.connectDraft?.to;
+
+				const nextDraft = {
+					moveDraft: next.moveDraft,
+					connectDraft: next.connectDraft,
+					lassoDraft: next.lassoDraft,
+				};
+
+				if ( isLifecycleTransition ) {
+					if ( draftRafId ) {
+						window.cancelAnimationFrame( draftRafId );
+						draftRafId = 0;
+					}
+					pendingDraft = null;
+					setDraftState( nextDraft );
+				} else {
+					pendingDraft = nextDraft;
+					if ( ! draftRafId ) {
+						draftRafId = window.requestAnimationFrame( flushDraft );
+					}
+				}
+			}
+
+			prev = next;
 		} );
+
 		return () => {
+			if ( draftRafId ) {
+				window.cancelAnimationFrame( draftRafId );
+			}
+			if ( zoomRafId ) {
+				window.cancelAnimationFrame( zoomRafId );
+			}
 			unsubscribe();
 			engine.destroy();
 			paletteDragCleanupRef.current?.();
 		};
-	}, [ engine ] );
+	}, [ engine, applyViewportToDom ] );
 
 	useEffect( () => {
 		engine.syncPositions( positions );
@@ -1519,7 +2065,7 @@ export default function NodeView( {
 		]
 	);
 
-	const { viewport, moveDraft, connectDraft, lassoDraft } = engineState;
+	const { moveDraft, connectDraft, lassoDraft } = draftState;
 
 	// Notify the user when they drop a dragged wire near a port that was
 	// rejected solely because it would create a cycle.
@@ -1529,7 +2075,8 @@ export default function NodeView( {
 		if ( ! prev || connectDraft || prev.to || prev.keyboard ) {
 			return;
 		}
-		const radius = 34 / Math.max( viewport.zoom, 0.35 );
+		const currentZoom = engine.store.get().viewport?.zoom ?? 1;
+		const radius = 34 / Math.max( currentZoom, 0.35 );
 		let hitCyclePort = false;
 		portElementsRef.current.forEach( ( el, candidateKey ) => {
 			if ( hitCyclePort || candidateKey === prev.from ) {
@@ -1568,49 +2115,67 @@ export default function NodeView( {
 			);
 			latestRef.current.onCycleBlocked?.();
 		}
-	}, [ connectDraft, engine, viewport.zoom ] );
+	}, [ connectDraft, engine ] );
 
-	const getLivePosition = useCallback(
-		( nodeId ) => {
-			const base = positions[ nodeId ] || { x: 40, y: 40 };
-			if ( moveDraft && moveDraft.keys.includes( nodeId ) ) {
-				return {
-					x: base.x + moveDraft.dx,
-					y: base.y + moveDraft.dy,
-				};
+	const selectedIdSet = useMemo(
+		() => new Set( selectedIds ),
+		[ selectedIds ]
+	);
+
+	const movedKeySet = useMemo(
+		() => ( moveDraft?.keys?.length ? new Set( moveDraft.keys ) : null ),
+		[ moveDraft ]
+	);
+
+	const handleSelectEdge = useCallback(
+		( edgeId ) => {
+			setSelectedEdgeId( edgeId );
+			setSelectedIds( [] );
+			onRequestInspector?.();
+		},
+		[ onRequestInspector ]
+	);
+
+	const runStepLookup = useMemo( () => {
+		const byId = new Map();
+		const byIndex = new Map();
+		const reportSteps = runReport?.steps || [];
+		for ( let i = 0; i < reportSteps.length; i += 1 ) {
+			const rs = reportSteps[ i ];
+			if ( ! rs ) {
+				continue;
 			}
-			return base;
-		},
-		[ positions, moveDraft ]
-	);
+			if ( rs.step_id && ! byId.has( rs.step_id ) ) {
+				byId.set( rs.step_id, rs );
+			}
+			const idx = Number( rs.index );
+			if ( Number.isInteger( idx ) && ! byIndex.has( idx ) ) {
+				byIndex.set( idx, rs );
+			}
+		}
+		return { byId, byIndex };
+	}, [ runReport ] );
 
-	const getNodeDimensions = useCallback(
-		( nodeId ) => getNodeSize( nodeSizes, nodeId ),
-		[ nodeSizes ]
-	);
+	// Precompute per-step validations strictly from workflow data — never
+	// invalidated by pan, zoom, drag, lasso, or wire-connect drafts.
+	const stepValidations = useMemo( () => {
+		const graphContext = { precomputed: workflowIndex };
+		return steps.map( ( step, stepIndex ) => {
+			const ability = workflowIndex.abilitiesByStep[ stepIndex ];
+			return validateStepInputs( step, ability, stepIndex, graphContext );
+		} );
+	}, [ steps, workflowIndex ] );
 
-	const getPortAnchor = useCallback(
-		( nodeId, side ) => {
-			const pos = getLivePosition( nodeId );
-			const sz = getNodeDimensions( nodeId );
-			return {
-				x: pos.x + sz.width / 2,
-				y: 'in' === side ? pos.y : pos.y + sz.height,
-			};
-		},
-		[ getLivePosition, getNodeDimensions ]
-	);
-
-	const renderedEdges = useMemo( () => {
-		const stepIndexByNodeId = new Map();
-		stepNodeIds.forEach( ( id, idx ) => stepIndexByNodeId.set( id, idx ) );
-
+	// Precompute static edge metadata strictly from workflow data — never
+	// invalidated by pan, zoom, drag, lasso, or wire-connect drafts.
+	const staticEdgeMeta = useMemo( () => {
 		const failedLoopEdgePairs = new Set();
 		extractRunLoopFailureDiagnostics( {
 			runReport,
 			steps,
 			edges,
 			abilities,
+			precomputed: workflowIndex,
 		} ).forEach( ( diag ) => {
 			if (
 				diag.kind === 'mapping' &&
@@ -1624,25 +2189,20 @@ export default function NodeView( {
 			}
 		} );
 
+		const stepIndexByNodeId = workflowIndex.stepIndexById;
+
 		return edges.map( ( edge ) => {
-			const start = getPortAnchor( edge.source, 'out' );
-			const end = getPortAnchor( edge.target, 'in' );
-			const { path, labelX, labelY } = computeBezierEdge(
-				start,
-				end,
-				'down'
-			);
 			const targetStepIndex = stepIndexByNodeId.has( edge.target )
 				? stepIndexByNodeId.get( edge.target )
 				: -1;
 			const targetStep =
 				targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
-			const targetAbility = targetStep
-				? getAbility( abilities, targetStep.ability )
-				: null;
-			const incomingForTarget = edges.filter(
-				( e ) => e.target === edge.target
-			);
+			const targetAbility =
+				targetStepIndex >= 0
+					? workflowIndex.abilitiesByStep[ targetStepIndex ]
+					: null;
+			const incomingForTarget =
+				workflowIndex.incomingByTarget.get( edge.target ) || [];
 			const scopedMappings = targetStep
 				? mappingsForEdge(
 						targetStep.input_mappings,
@@ -1662,9 +2222,10 @@ export default function NodeView( {
 					: -1;
 			const sourceStep =
 				sourceStepIndex >= 0 ? steps[ sourceStepIndex ] : null;
-			const sourceAbility = sourceStep
-				? getAbility( abilities, sourceStep.ability )
-				: null;
+			const sourceAbility =
+				sourceStepIndex >= 0
+					? workflowIndex.abilitiesByStep[ sourceStepIndex ]
+					: null;
 			const sourceLoops = Boolean( sourceStep?.loop?.field );
 			const hasLoopMismatch =
 				sourceStepIndex >= 0 &&
@@ -1683,16 +2244,84 @@ export default function NodeView( {
 
 			return {
 				...edge,
-				path,
-				labelX,
-				labelY,
 				targetStepIndex,
 				summary,
 				hasLoopMismatch,
 				causedRunFailure,
 			};
 		} );
-	}, [ edges, stepNodeIds, steps, abilities, runReport, getPortAnchor ] );
+	}, [ edges, stepNodeIds, steps, abilities, runReport, workflowIndex ] );
+
+	// Compute base edge geometry from committed positions & sizes (stable
+	// during drag, connect, lasso, pan, and zoom).
+	const baseRenderedEdges = useMemo( () => {
+		const getBaseAnchor = ( nodeId, side ) => {
+			const pos = positions[ nodeId ] || { x: 40, y: 40 };
+			const sz = getNodeSize( nodeSizes, nodeId );
+			return {
+				x: pos.x + sz.width / 2,
+				y: 'in' === side ? pos.y : pos.y + sz.height,
+			};
+		};
+		return staticEdgeMeta.map( ( meta ) => {
+			const start = getBaseAnchor( meta.source, 'out' );
+			const end = getBaseAnchor( meta.target, 'in' );
+			const { path, labelX, labelY } = computeBezierEdge(
+				start,
+				end,
+				'down'
+			);
+			return {
+				...meta,
+				path,
+				labelX,
+				labelY,
+			};
+		} );
+	}, [ staticEdgeMeta, positions, nodeSizes ] );
+
+	// During moveDraft, only recompute geometry for edges incident to moved
+	// nodes; all other edges retain their exact object reference for React.memo.
+	const renderedEdges = useMemo( () => {
+		if ( ! movedKeySet || ! moveDraft ) {
+			return baseRenderedEdges;
+		}
+		const dx = moveDraft.dx;
+		const dy = moveDraft.dy;
+		const getDraftAnchor = ( nodeId, side ) => {
+			const base = positions[ nodeId ] || { x: 40, y: 40 };
+			const sz = getNodeSize( nodeSizes, nodeId );
+			const moved = movedKeySet.has( nodeId );
+			return {
+				x: base.x + ( moved ? dx : 0 ) + sz.width / 2,
+				y:
+					base.y +
+					( moved ? dy : 0 ) +
+					( 'in' === side ? 0 : sz.height ),
+			};
+		};
+		return baseRenderedEdges.map( ( edge ) => {
+			if (
+				! movedKeySet.has( edge.source ) &&
+				! movedKeySet.has( edge.target )
+			) {
+				return edge;
+			}
+			const start = getDraftAnchor( edge.source, 'out' );
+			const end = getDraftAnchor( edge.target, 'in' );
+			const { path, labelX, labelY } = computeBezierEdge(
+				start,
+				end,
+				'down'
+			);
+			return {
+				...edge,
+				path,
+				labelX,
+				labelY,
+			};
+		} );
+	}, [ baseRenderedEdges, movedKeySet, moveDraft, positions, nodeSizes ] );
 
 	const draftWire = useMemo( () => {
 		if ( ! connectDraft ) {
@@ -1702,7 +2331,16 @@ export default function NodeView( {
 		if ( ! fromParsed ) {
 			return null;
 		}
-		const start = getPortAnchor( fromParsed.nodeId, fromParsed.side );
+		const base = positions[ fromParsed.nodeId ] || { x: 40, y: 40 };
+		const sz = getNodeSize( nodeSizes, fromParsed.nodeId );
+		const moved = Boolean( movedKeySet?.has( fromParsed.nodeId ) );
+		const start = {
+			x: base.x + ( moved ? moveDraft.dx : 0 ) + sz.width / 2,
+			y:
+				base.y +
+				( moved ? moveDraft.dy : 0 ) +
+				( 'in' === fromParsed.side ? 0 : sz.height ),
+		};
 		const end = { x: connectDraft.x, y: connectDraft.y };
 		const dir = 'in' === fromParsed.side ? 'up' : 'down';
 		const { path } = computeBezierEdge( start, end, dir );
@@ -1710,14 +2348,12 @@ export default function NodeView( {
 			path,
 			snapped: Boolean( connectDraft.to ),
 		};
-	}, [ connectDraft, getPortAnchor ] );
+	}, [ connectDraft, positions, nodeSizes, movedKeySet, moveDraft ] );
 
 	const nonLinear = useMemo(
 		() => isNonLinearGraph( stepNodeIds, edges ),
 		[ stepNodeIds, edges ]
 	);
-
-	const zoomPercent = Math.round( viewport.zoom * 100 );
 
 	useEffect( () => {
 		onMetaChange?.( {
@@ -1738,15 +2374,6 @@ export default function NodeView( {
 		onMetaChange,
 	] );
 
-	const gridSize = Math.max( 8, 20 * viewport.zoom );
-	const surfaceStyle = {
-		backgroundPosition: `${ viewport.x }px ${ viewport.y }px`,
-		backgroundSize: `${ gridSize }px ${ gridSize }px`,
-	};
-	const worldStyle = {
-		transform: `translate(${ viewport.x }px, ${ viewport.y }px) scale(${ viewport.zoom })`,
-	};
-
 	const lassoStyle = lassoDraft
 		? {
 				left: `${ lassoDraft.left }px`,
@@ -1755,6 +2382,19 @@ export default function NodeView( {
 				height: `${ lassoDraft.bottom - lassoDraft.top }px`,
 			}
 		: null;
+
+	const liveEngineState =
+		connectDraft || lassoDraft ? engine.store.get() : null;
+	const inputBasePos = positions.input || { x: 40, y: 40 };
+	const inputIsDragging = Boolean( movedKeySet?.has( 'input' ) );
+	const inputIsSelected =
+		selectedIdSet.has( 'input' ) ||
+		Boolean(
+			lassoDraft && engine.lasso.touches( liveEngineState, 'input' )
+		);
+	const inputOutRole = connectDraft
+		? engine.connect.role( liveEngineState, 'input:out' )
+		: undefined;
 
 	return (
 		<div className="baton-studio-canvas-wrap">
@@ -1777,7 +2417,6 @@ export default function NodeView( {
 					className={ `baton-freeform__surface baton-freeform__surface--${ toolMode }${
 						paletteGhost ? ' is-drop-active' : ''
 					}` }
-					style={ surfaceStyle }
 					tabIndex={ 0 }
 					role="application"
 					aria-label={ __( 'Freeform workflow canvas', 'baton' ) }
@@ -1786,8 +2425,8 @@ export default function NodeView( {
 					onKeyDown={ handleCanvasKeyDown }
 				>
 					<div
+						ref={ worldRef }
 						className="baton-freeform__world"
-						style={ worldStyle }
 						data-canvas-backdrop="1"
 					>
 						<svg
@@ -1825,43 +2464,17 @@ export default function NodeView( {
 								</marker>
 							</defs>
 
-							{ renderedEdges.map( ( edge ) => {
-								const isSelected = selectedEdgeId === edge.id;
-								let edgeStateClass = '';
-								if ( edge.causedRunFailure ) {
-									edgeStateClass = ' is-loop-fail';
-								} else if ( edge.hasLoopMismatch ) {
-									edgeStateClass = ' is-loop-mismatch';
-								}
-								return (
-									<g
-										key={ edge.id }
-										className={ `baton-freeform__edge${
-											isSelected ? ' is-selected' : ''
-										}${ edgeStateClass }` }
-									>
-										<path
-											d={ edge.path }
-											className="baton-freeform__edge-hit"
-											onClick={ ( event ) => {
-												event.stopPropagation();
-												setSelectedEdgeId( edge.id );
-												setSelectedIds( [] );
-												onRequestInspector?.();
-											} }
-										/>
-										<path
-											d={ edge.path }
-											className="baton-freeform__edge-path"
-											markerEnd={
-												isSelected
-													? 'url(#baton-arrow-active)'
-													: 'url(#baton-arrow)'
-											}
-										/>
-									</g>
-								);
-							} ) }
+							{ renderedEdges.map( ( edge ) => (
+								<CanvasEdgePath
+									key={ edge.id }
+									edgeId={ edge.id }
+									path={ edge.path }
+									isSelected={ selectedEdgeId === edge.id }
+									hasLoopMismatch={ edge.hasLoopMismatch }
+									causedRunFailure={ edge.causedRunFailure }
+									onSelectEdge={ handleSelectEdge }
+								/>
+							) ) }
 
 							{ draftWire && (
 								<path
@@ -1888,83 +2501,20 @@ export default function NodeView( {
 						</svg>
 
 						<div className="baton-freeform__edge-labels">
-							{ renderedEdges.map( ( edge ) => {
-								const isSelected = selectedEdgeId === edge.id;
-								let chipStateClass = '';
-								if ( edge.causedRunFailure ) {
-									chipStateClass = ' baton-edge-chip--fail';
-								} else if ( edge.hasLoopMismatch ) {
-									chipStateClass = ' baton-edge-chip--warn';
-								}
-								return (
-									<div
-										key={ `label-${ edge.id }` }
-										className={ `baton-freeform__edge-chip-wrap${
-											isSelected ? ' is-selected' : ''
-										}` }
-										style={ {
-											transform: `translate(-50%, -50%) translate(${ edge.labelX }px, ${ edge.labelY }px)`,
-										} }
-									>
-										<button
-											type="button"
-											className={ `baton-edge-chip${
-												edge.summary
-													? ''
-													: ' baton-edge-chip--empty'
-											}${ chipStateClass }` }
-											title={
-												edge.causedRunFailure ||
-												edge.hasLoopMismatch
-													? __(
-															'Open filter to update for upstream loop',
-															'baton'
-														)
-													: undefined
-											}
-											onClick={ ( event ) => {
-												event.stopPropagation();
-												setSelectedEdgeId( edge.id );
-												setSelectedIds( [] );
-												onRequestInspector?.();
-											} }
-										>
-											{ edge.causedRunFailure ||
-											edge.hasLoopMismatch
-												? `! ${
-														edge.summary ||
-														__(
-															'Update for loop',
-															'baton'
-														)
-													}`
-												: edge.summary ||
-													__(
-														'+ Data filter',
-														'baton'
-													) }
-										</button>
-										<button
-											type="button"
-											className="baton-freeform__edge-delete"
-											aria-label={ __(
-												'Disconnect edge',
-												'baton'
-											) }
-											title={ __(
-												'Disconnect wire',
-												'baton'
-											) }
-											onClick={ ( event ) => {
-												event.stopPropagation();
-												handleDeleteEdge( edge.id );
-											} }
-										>
-											×
-										</button>
-									</div>
-								);
-							} ) }
+							{ renderedEdges.map( ( edge ) => (
+								<CanvasEdgeLabel
+									key={ `label-${ edge.id }` }
+									edgeId={ edge.id }
+									labelX={ edge.labelX }
+									labelY={ edge.labelY }
+									summary={ edge.summary }
+									isSelected={ selectedEdgeId === edge.id }
+									hasLoopMismatch={ edge.hasLoopMismatch }
+									causedRunFailure={ edge.causedRunFailure }
+									onSelectEdge={ handleSelectEdge }
+									onDeleteEdge={ handleDeleteEdge }
+								/>
+							) ) }
 						</div>
 
 						{ paletteGhost && (
@@ -1983,348 +2533,123 @@ export default function NodeView( {
 						) }
 
 						{ /* Compact Workflow input node */ }
-						{ ( () => {
-							const inputPos = getLivePosition( 'input' );
-							const isSelected =
-								selectedIds.includes( 'input' ) ||
-								engine.lasso.touches( engineState, 'input' );
-							const isDragging = engine.move.dragging(
-								engineState,
-								'input'
-							);
-							const outRole = engine.connect.role(
-								engineState,
-								'input:out'
-							);
-
-							return (
-								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
-								<div
-									ref={ getNodeRef( 'input' ) }
-									data-node-id="input"
-									tabIndex={ 0 }
-									role="group"
-									aria-label={ __(
-										'Workflow input node',
-										'baton'
-									) }
-									className={ `baton-compact-node baton-compact-node--input${
-										isSelected ? ' is-selected' : ''
-									}${ isDragging ? ' is-dragging' : '' }` }
-									style={ {
-										left: `${ inputPos.x }px`,
-										top: `${ inputPos.y }px`,
-										width: `${ INPUT_NODE_WIDTH }px`,
-									} }
-									onPointerDown={ ( event ) =>
-										handleNodePointerDown( event, 'input' )
-									}
-									onDoubleClick={ () =>
-										onRequestInspector?.()
-									}
-									onKeyDown={ ( event ) =>
-										handleNodeKeyDown( event, 'input' )
-									}
-								>
-									<div className="baton-compact-node__top">
-										<span className="baton-compact-node__kicker">
-											{ __( 'Trigger / Input', 'baton' ) }
-										</span>
-									</div>
-									<div className="baton-compact-node__title">
-										{ __( 'Workflow input', 'baton' ) }
-									</div>
-									<code className="baton-compact-node__slug">
-										{ `initial_input · ${ initialInputSummary(
-											initialInput
-										) }` }
-									</code>
-									<PortHandle
-										portKey="input:out"
-										side="out"
-										label={ __(
-											'Connect from Workflow input output port',
-											'baton'
-										) }
-										roleState={ outRole }
-										registerPort={ registerPortRef }
-										onPointerDown={ handlePortPointerDown }
-										onKeyDown={ handlePortKeyDown }
-										onClick={ handlePortClick }
-									/>
-								</div>
-							);
-						} )() }
+						<CanvasInputNode
+							baseX={ inputBasePos.x }
+							baseY={ inputBasePos.y }
+							dragDx={ inputIsDragging ? moveDraft.dx : 0 }
+							dragDy={ inputIsDragging ? moveDraft.dy : 0 }
+							isSelected={ inputIsSelected }
+							isDragging={ inputIsDragging }
+							outRole={ inputOutRole }
+							initialInput={ initialInput }
+							nodeRef={ getNodeRef( 'input' ) }
+							registerPort={ registerPortRef }
+							onNodePointerDown={ handleNodePointerDown }
+							onRequestInspector={ onRequestInspector }
+							onNodeKeyDown={ handleNodeKeyDown }
+							onPortPointerDown={ handlePortPointerDown }
+							onPortKeyDown={ handlePortKeyDown }
+							onPortClick={ handlePortClick }
+						/>
 
 						{ /* Compact Ability step nodes */ }
 						{ steps.map( ( step, stepIndex ) => {
 							const nodeId = stepNodeIds[ stepIndex ];
-							const pos = getLivePosition( nodeId );
-							const ability = getAbility(
-								abilities,
-								step.ability
-							);
-							const runStep = runStepForNode(
-								runReport,
-								nodeId,
-								stepIndex
+							const basePos = positions[ nodeId ] || {
+								x: 40,
+								y: 40,
+							};
+							const isDragging = Boolean(
+								movedKeySet?.has( nodeId )
 							);
 							const isSelected =
-								selectedIds.includes( nodeId ) ||
-								engine.lasso.touches( engineState, nodeId );
-							const isDragging = engine.move.dragging(
-								engineState,
-								nodeId
-							);
-							const inRole = engine.connect.role(
-								engineState,
-								`${ nodeId }:in`
-							);
-							const outRole = engine.connect.role(
-								engineState,
-								`${ nodeId }:out`
-							);
-							const hasInput = hasStaticInput( step.input );
-							const hasLoop = Boolean( step.loop?.field );
-							const filterCount = ( step.input_mappings || [] )
-								.length;
-							const validation = validateStepInputs(
-								step,
-								ability,
-								stepIndex,
-								{
-									steps,
-									stepNodeIds,
-									edges,
-									abilities,
-								}
-							);
-							const missingFields = validation.missing;
-							const hasMissing = missingFields.length > 0;
-							const loopMismatches =
-								validation.loopMismatches || [];
-							const hasLoopMismatch = loopMismatches.length > 0;
-							const missingTooltip = hasMissing
-								? sprintf(
-										/* translators: %s: comma-separated list of missing required input paths */
-										__(
-											'Missing required input: %s',
-											'baton'
-										),
-										missingFields
+								selectedIdSet.has( nodeId ) ||
+								Boolean(
+									lassoDraft &&
+									engine.lasso.touches(
+										liveEngineState,
+										nodeId
+									)
+								);
+							const inRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ nodeId }:in`
+									)
+								: undefined;
+							const outRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ nodeId }:out`
+									)
+								: undefined;
+							const runStep =
+								runStepLookup.byId.get( nodeId ) ||
+								runStepLookup.byIndex.get( stepIndex ) ||
+								null;
+
+							const val = stepValidations[ stepIndex ];
+							const missingArr = val?.missing || [];
+							const missingCount = missingArr.length;
+							const firstMissingPath =
+								missingCount > 0 ? missingArr[ 0 ].path : '';
+							const missingPathsStr =
+								missingCount > 0
+									? missingArr
 											.map( ( m ) => m.path )
 											.join( ', ' )
-									)
-								: '';
-							let loopMismatchTooltip = '';
-							if ( hasLoopMismatch ) {
-								const hasMissingChoice = loopMismatches.some(
+									: '';
+							const lm = val?.loopMismatches || [];
+							let loopMismatchKind = '';
+							if ( lm.length > 0 ) {
+								const hasMissingChoice = lm.some(
 									( m ) => m.reason === 'missing_loop_prefix'
 								);
-								const hasStaleLoop = loopMismatches.some(
+								const hasStaleLoop = lm.some(
 									( m ) => m.reason === 'stale_loop_prefix'
 								);
 								if ( hasMissingChoice && hasStaleLoop ) {
-									loopMismatchTooltip = __(
-										'An upstream step’s loop changed — open the data filter or step to update it.',
-										'baton'
-									);
+									loopMismatchKind = 'both';
 								} else if ( hasMissingChoice ) {
-									loopMismatchTooltip = __(
-										'An upstream step loops — open the data filter or step to choose the first item or each iteration.',
-										'baton'
-									);
+									loopMismatchKind = 'missing';
 								} else {
-									loopMismatchTooltip = __(
-										'An upstream step no longer loops — open the data filter or step to use its single result.',
-										'baton'
-									);
+									loopMismatchKind = 'stale';
 								}
 							}
 
 							return (
-								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
-								<div
+								<CanvasStepNode
 									key={ nodeId }
-									ref={ getNodeRef( nodeId ) }
-									data-node-id={ nodeId }
-									tabIndex={ 0 }
-									role="group"
-									aria-label={
-										ability?.label ||
-										sprintf(
-											/* translators: %d: 1-based step number */
-											__( 'Step %d', 'baton' ),
-											stepIndex + 1
-										)
+									nodeId={ nodeId }
+									stepIndex={ stepIndex }
+									step={ step }
+									ability={
+										workflowIndex.abilitiesByStep[
+											stepIndex
+										]
 									}
-									className={ `baton-compact-node baton-compact-node--ability${
-										isSelected ? ' is-selected' : ''
-									}${ isDragging ? ' is-dragging' : '' }${
-										hasMissing && ! runStep
-											? ' has-missing-input'
-											: ''
-									}` }
-									style={ {
-										left: `${ pos.x }px`,
-										top: `${ pos.y }px`,
-										width: `${ DEFAULT_NODE_WIDTH }px`,
-									} }
-									onPointerDown={ ( event ) =>
-										handleNodePointerDown( event, nodeId )
-									}
-									onDoubleClick={ () =>
-										onRequestInspector?.()
-									}
-									onKeyDown={ ( event ) =>
-										handleNodeKeyDown( event, nodeId )
-									}
-								>
-									<PortHandle
-										portKey={ `${ nodeId }:in` }
-										side="in"
-										label={ sprintf(
-											/* translators: %d: 1-based step number */
-											__( 'Step %d input port', 'baton' ),
-											stepIndex + 1
-										) }
-										roleState={ inRole }
-										registerPort={ registerPortRef }
-										onPointerDown={ handlePortPointerDown }
-										onKeyDown={ handlePortKeyDown }
-										onClick={ handlePortClick }
-									/>
-
-									<div className="baton-compact-node__top">
-										<span className="baton-compact-node__kicker">
-											<span
-												className="baton-freeform-node__grip"
-												aria-hidden="true"
-											>
-												⋮⋮
-											</span>
-											{ sprintf(
-												/* translators: %d: 1-based step number */
-												__( 'Step %d', 'baton' ),
-												stepIndex + 1
-											) }
-										</span>
-										{ runStep ? (
-											<RunBadge runStep={ runStep } />
-										) : (
-											<ValidationBadge
-												title={ missingTooltip }
-											/>
-										) }
-									</div>
-
-									<div
-										className={ `baton-compact-node__title${
-											ability ? '' : ' is-unset'
-										}` }
-									>
-										{ ability?.label ||
-											__(
-												'Select an ability…',
-												'baton'
-											) }
-									</div>
-
-									{ step.ability && (
-										<code className="baton-compact-node__slug">
-											{ step.ability }
-										</code>
-									) }
-
-									{ ( hasLoop ||
-										hasInput ||
-										filterCount > 0 ||
-										hasMissing ||
-										hasLoopMismatch ) && (
-										<div className="baton-compact-node__meta">
-											{ hasMissing && (
-												<span
-													className="baton-compact-node__chip baton-compact-node__chip--warn"
-													title={ missingTooltip }
-												>
-													{ missingFields.length === 1
-														? sprintf(
-																/* translators: %s: missing required input path */
-																__(
-																	'Missing: %s',
-																	'baton'
-																),
-																missingFields[ 0 ]
-																	.path
-															)
-														: sprintf(
-																/* translators: %d: count of missing required fields */
-																_n(
-																	'%d required',
-																	'%d required',
-																	missingFields.length,
-																	'baton'
-																),
-																missingFields.length
-															) }
-												</span>
-											) }
-											{ hasLoopMismatch && (
-												<span
-													className="baton-compact-node__chip baton-compact-node__chip--warn"
-													title={
-														loopMismatchTooltip
-													}
-												>
-													{ __(
-														'Update for loop',
-														'baton'
-													) }
-												</span>
-											) }
-											{ hasLoop && (
-												<span className="baton-compact-node__chip baton-compact-node__chip--loop">
-													{ __( '↻ Loop', 'baton' ) }
-												</span>
-											) }
-											{ hasInput && (
-												<span className="baton-compact-node__chip">
-													{ __( 'Input', 'baton' ) }
-												</span>
-											) }
-											{ filterCount > 0 && (
-												<span className="baton-compact-node__chip baton-compact-node__chip--filter">
-													{ sprintf(
-														/* translators: %d: number of data filter mappings */
-														__(
-															'%d mapped',
-															'baton'
-														),
-														filterCount
-													) }
-												</span>
-											) }
-										</div>
-									) }
-
-									<PortHandle
-										portKey={ `${ nodeId }:out` }
-										side="out"
-										label={ sprintf(
-											/* translators: %d: 1-based step number */
-											__(
-												'Step %d output port',
-												'baton'
-											),
-											stepIndex + 1
-										) }
-										roleState={ outRole }
-										registerPort={ registerPortRef }
-										onPointerDown={ handlePortPointerDown }
-										onKeyDown={ handlePortKeyDown }
-										onClick={ handlePortClick }
-									/>
-								</div>
+									baseX={ basePos.x }
+									baseY={ basePos.y }
+									dragDx={ isDragging ? moveDraft.dx : 0 }
+									dragDy={ isDragging ? moveDraft.dy : 0 }
+									isSelected={ isSelected }
+									isDragging={ isDragging }
+									inRole={ inRole }
+									outRole={ outRole }
+									runStep={ runStep }
+									missingCount={ missingCount }
+									firstMissingPath={ firstMissingPath }
+									missingPathsStr={ missingPathsStr }
+									loopMismatchKind={ loopMismatchKind }
+									nodeRef={ getNodeRef( nodeId ) }
+									registerPort={ registerPortRef }
+									onNodePointerDown={ handleNodePointerDown }
+									onRequestInspector={ onRequestInspector }
+									onNodeKeyDown={ handleNodeKeyDown }
+									onPortPointerDown={ handlePortPointerDown }
+									onPortKeyDown={ handlePortKeyDown }
+									onPortClick={ handlePortClick }
+								/>
 							);
 						} ) }
 					</div>
@@ -2350,3 +2675,5 @@ export default function NodeView( {
 		</div>
 	);
 }
+
+export default memo( NodeView );

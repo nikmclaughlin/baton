@@ -1,4 +1,4 @@
-import { useMemo } from '@wordpress/element';
+import { memo, useCallback, useMemo, useRef } from '@wordpress/element';
 import {
 	Button,
 	Card,
@@ -11,6 +11,7 @@ import {
 	applyAbilityChange,
 	defaultStep,
 	getAbility,
+	groupAbilitiesByCategory,
 	mappingRowLabel,
 } from './utils';
 import {
@@ -20,7 +21,7 @@ import {
 	resolveStepNodeIds,
 } from './graph';
 import {
-	findLoopMismatchedDownstreamRefs,
+	buildWorkflowGraphIndex,
 	getLoopPathMismatch,
 	rewriteDownstreamLoopReferences,
 	validateStepInputs,
@@ -56,19 +57,17 @@ function formatSourceLabel( sourceNodeId, stepNodeIds, steps, abilities ) {
 			);
 }
 
-function DataFilterSlot( {
+const DataFilterSlot = memo( function DataFilterSlotInner( {
 	downstreamIndex,
 	sourceNodeId,
 	steps,
 	stepNodeIds,
-	edges,
+	incomingEdges,
 	abilities,
-	onConfigure,
-	onRemove,
+	onOpenFilterModal,
+	onChangeMappings,
 } ) {
 	const downstream = steps[ downstreamIndex ];
-	const targetId = stepNodeIds[ downstreamIndex ] || '';
-	const incomingEdges = edges.filter( ( e ) => e.target === targetId );
 	const mappings = mappingsForEdge(
 		downstream?.input_mappings,
 		sourceNodeId,
@@ -77,6 +76,10 @@ function DataFilterSlot( {
 		incomingEdges
 	);
 	const hasMappings = mappings.length > 0;
+	const handleConfigure = () =>
+		onOpenFilterModal( downstreamIndex, sourceNodeId );
+	const handleRemove = () =>
+		onChangeMappings( downstreamIndex, [], sourceNodeId );
 
 	if ( ! hasMappings ) {
 		return (
@@ -86,7 +89,7 @@ function DataFilterSlot( {
 					<Button
 						variant="secondary"
 						className="baton-filter-slot__btn"
-						onClick={ onConfigure }
+						onClick={ handleConfigure }
 						size="compact"
 					>
 						+
@@ -94,7 +97,7 @@ function DataFilterSlot( {
 					<button
 						type="button"
 						className="baton-filter-slot__label-btn"
-						onClick={ onConfigure }
+						onClick={ handleConfigure }
 					>
 						{ __( 'Add data filter', 'baton' ) }
 					</button>
@@ -114,13 +117,13 @@ function DataFilterSlot( {
 				steps={ steps }
 				stepNodeIds={ stepNodeIds }
 				abilities={ abilities }
-				onConfigure={ onConfigure }
-				onRemove={ onRemove }
+				onConfigure={ handleConfigure }
+				onRemove={ handleRemove }
 			/>
 			<FlowLine />
 		</div>
 	);
-}
+} );
 
 function DataFilterNode( {
 	downstreamIndex,
@@ -248,47 +251,44 @@ function DataFilterNode( {
 	);
 }
 
-function StepCard( {
+const StepCard = memo( function StepCardInner( {
 	step,
 	index,
-	steps,
-	stepNodeIds,
-	edges,
+	ability,
 	abilities,
+	abilityGroups,
+	deferAbilityOptions,
+	validation,
+	downstreamLoopMismatches,
 	totalSteps,
 	isLinear,
 	upstreamSources,
 	onConfigureEdgeFilter,
 	onAbilityChange,
 	onIoClick,
-	onMoveUp,
-	onMoveDown,
-	onRemove,
+	onMoveStep,
+	onRemoveStep,
 	onLoopToggle,
 	onLoopFieldChange,
 	onNavigateLoopMismatch,
 	onFixTemplateLoopChoice,
 } ) {
-	const ability = getAbility( abilities, step.ability );
 	const inputSummary =
 		ability?.input_summary?.summary || __( 'No input', 'baton' );
 	const outputSummary =
 		ability?.output_summary?.summary || __( 'Unknown', 'baton' );
 	const isSingleInput = ability?.input_summary?.kind === 'single_value';
-	const validation = validateStepInputs( step, ability, index, {
-		steps,
-		stepNodeIds,
-		edges,
-		abilities,
-	} );
-	const missingFields = validation.missing;
-	const incomingLoopMismatches = validation.loopMismatches;
+	const missingFields = validation?.missing || [];
+	const incomingLoopMismatches = useMemo(
+		() => validation?.loopMismatches || [],
+		[ validation?.loopMismatches ]
+	);
 	const incomingMappingEdgeWarnings = useMemo( () => {
 		if ( isLinear ) {
 			return [];
 		}
 		const seen = new Map();
-		( incomingLoopMismatches || [] ).forEach( ( item ) => {
+		incomingLoopMismatches.forEach( ( item ) => {
 			if ( item.kind !== 'mapping' ) {
 				return;
 			}
@@ -299,16 +299,6 @@ function StepCard( {
 		} );
 		return Array.from( seen.values() );
 	}, [ isLinear, incomingLoopMismatches ] );
-	const downstreamLoopMismatches = useMemo(
-		() =>
-			findLoopMismatchedDownstreamRefs( {
-				stepIndex: index,
-				steps,
-				edges,
-				abilities,
-			} ),
-		[ index, steps, edges, abilities ]
-	);
 
 	return (
 		<Card
@@ -379,14 +369,14 @@ function StepCard( {
 								<Button
 									icon="arrow-up-alt2"
 									label={ __( 'Move up', 'baton' ) }
-									onClick={ onMoveUp }
+									onClick={ () => onMoveStep( index, -1 ) }
 									disabled={ index === 0 }
 									size="small"
 								/>
 								<Button
 									icon="arrow-down-alt2"
 									label={ __( 'Move down', 'baton' ) }
-									onClick={ onMoveDown }
+									onClick={ () => onMoveStep( index, 1 ) }
 									disabled={ index >= totalSteps - 1 }
 									size="small"
 								/>
@@ -395,7 +385,7 @@ function StepCard( {
 						<Button
 							variant="link"
 							isDestructive
-							onClick={ onRemove }
+							onClick={ () => onRemoveStep( index ) }
 							size="small"
 						>
 							{ __( 'Remove', 'baton' ) }
@@ -407,7 +397,9 @@ function StepCard( {
 				<AbilitySelect
 					value={ step.ability }
 					abilities={ abilities }
-					onChange={ onAbilityChange }
+					abilityGroups={ abilityGroups }
+					deferred={ deferAbilityOptions }
+					onChange={ ( slug ) => onAbilityChange( index, slug ) }
 				/>
 				{ missingFields.length > 0 && (
 					<button
@@ -548,9 +540,9 @@ function StepCard( {
 			</CardBody>
 		</Card>
 	);
-}
+} );
 
-export default function WorkflowEditor( {
+function WorkflowEditor( {
 	abilities,
 	steps,
 	setSteps,
@@ -565,32 +557,77 @@ export default function WorkflowEditor( {
 	onOpenIoModal,
 	onOpenInputModal,
 } ) {
-	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const workflowIndex = useMemo(
+		() => buildWorkflowGraphIndex( steps, edges, abilities ),
+		[ steps, edges, abilities ]
+	);
+	const stepNodeIds = workflowIndex.stepNodeIds;
 	const isLinear = graphInfo.isLinear;
 
-	const updateStep = ( index, patch ) => {
-		setSteps( ( prev ) =>
-			prev.map( ( step, i ) =>
-				i === index ? { ...step, ...patch } : step
-			)
-		);
+	const abilityGroups = useMemo(
+		() => groupAbilitiesByCategory( abilities, __( 'Other', 'baton' ) ),
+		[ abilities ]
+	);
+
+	const stepValidations = useMemo( () => {
+		const graphContext = { precomputed: workflowIndex };
+		return steps.map( ( step, idx ) => {
+			const ability = workflowIndex.abilitiesByStep[ idx ];
+			return validateStepInputs( step, ability, idx, graphContext );
+		} );
+	}, [ steps, workflowIndex ] );
+
+	const latestRef = useRef( {} );
+	latestRef.current = {
+		steps,
+		edges,
+		stepNodeIds,
+		isLinear,
+		abilities,
 	};
 
-	const changeAbility = ( index, slug ) => {
-		updateStep(
-			index,
-			applyAbilityChange( steps[ index ], slug, abilities )
-		);
-	};
+	const updateStep = useCallback(
+		( index, patch ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( step, i ) =>
+					i === index ? { ...step, ...patch } : step
+				)
+			);
+		},
+		[ setSteps ]
+	);
 
-	const addStep = () => {
+	const changeAbility = useCallback(
+		( index, slug ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( step, i ) =>
+					i === index
+						? applyAbilityChange(
+								step,
+								slug,
+								latestRef.current.abilities
+							)
+						: step
+				)
+			);
+		},
+		[ setSteps ]
+	);
+
+	const addStep = useCallback( () => {
+		const {
+			steps: curSteps,
+			edges: curEdges,
+			stepNodeIds: curIds,
+			isLinear: curLinear,
+		} = latestRef.current;
 		const nextStep = defaultStep();
-		const lastId = stepNodeIds[ stepNodeIds.length - 1 ] || 'input';
-		const nextSteps = [ ...steps, nextStep ];
-		const nextEdges = isLinear
+		const lastId = curIds[ curIds.length - 1 ] || 'input';
+		const nextSteps = [ ...curSteps, nextStep ];
+		const nextEdges = curLinear
 			? defaultLinearEdges( resolveStepNodeIds( nextSteps ) )
 			: [
-					...edges,
+					...curEdges,
 					{
 						id: `edge-${ lastId }-to-${ nextStep.id }`,
 						source: lastId,
@@ -599,68 +636,167 @@ export default function WorkflowEditor( {
 				];
 		setSteps( nextSteps );
 		setEdges( nextEdges );
-	};
+	}, [ setSteps, setEdges ] );
 
-	const moveStep = ( index, direction ) => {
-		if ( ! isLinear ) {
-			return;
-		}
-		const target = index + direction;
-		if ( target < 0 || target >= steps.length ) {
-			return;
-		}
-		const nextSteps = [ ...steps ];
-		const tmp = nextSteps[ index ];
-		nextSteps[ index ] = nextSteps[ target ];
-		nextSteps[ target ] = tmp;
-		const nextIds = resolveStepNodeIds( nextSteps );
-		const nextEdges = defaultLinearEdges( nextIds );
-		setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
-		setEdges( nextEdges );
-		onSelectionChange?.( null );
-	};
+	const moveStep = useCallback(
+		( index, direction ) => {
+			const { steps: curSteps, isLinear: curLinear } = latestRef.current;
+			if ( ! curLinear ) {
+				return;
+			}
+			const target = index + direction;
+			if ( target < 0 || target >= curSteps.length ) {
+				return;
+			}
+			const nextSteps = [ ...curSteps ];
+			const tmp = nextSteps[ index ];
+			nextSteps[ index ] = nextSteps[ target ];
+			nextSteps[ target ] = tmp;
+			const nextIds = resolveStepNodeIds( nextSteps );
+			const nextEdges = defaultLinearEdges( nextIds );
+			setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
+			setEdges( nextEdges );
+			onSelectionChange?.( null );
+		},
+		[ setSteps, setEdges, onSelectionChange ]
+	);
 
-	const toggleLoop = ( stepIndex, enabled ) => {
-		updateStep( stepIndex, {
-			loop: enabled ? { field: '' } : null,
+	const toggleLoop = useCallback(
+		( stepIndex, enabled ) => {
+			updateStep( stepIndex, {
+				loop: enabled ? { field: '' } : null,
+			} );
+		},
+		[ updateStep ]
+	);
+
+	const changeLoopField = useCallback(
+		( stepIndex, field ) => {
+			updateStep( stepIndex, {
+				loop: { field },
+			} );
+		},
+		[ updateStep ]
+	);
+
+	const fixTemplateLoopChoice = useCallback(
+		( targetStepIndex, upstreamStepIndex, prefix = '*' ) => {
+			setSteps(
+				( prev ) =>
+					rewriteDownstreamLoopReferences( {
+						stepIndex: upstreamStepIndex,
+						targetStepIndex,
+						onlyKind: 'template',
+						steps: prev,
+						edges: latestRef.current.edges,
+						abilities: latestRef.current.abilities,
+						prefix,
+					} ).steps
+			);
+		},
+		[ setSteps ]
+	);
+
+	const navigateLoopMismatch = useCallback(
+		( target ) => {
+			if ( ! target ) {
+				return;
+			}
+			if ( target.kind === 'mapping' ) {
+				onOpenFilterModal(
+					target.targetStepIndex,
+					target.upstreamNodeId
+				);
+				return;
+			}
+			onOpenIoModal( target.targetStepIndex, 'input' );
+		},
+		[ onOpenFilterModal, onOpenIoModal ]
+	);
+
+	const upstreamSourcesByIndex = useMemo( () => {
+		if ( isLinear ) {
+			return null;
+		}
+		return steps.map( ( step, stepIdx ) => {
+			const targetId = stepNodeIds[ stepIdx ];
+			const incoming =
+				workflowIndex.incomingByTarget.get( targetId ) || [];
+			const sources = [];
+			if ( graphInfo.hasInputEdge[ targetId ] ) {
+				const count = mappingsForEdge(
+					step?.input_mappings,
+					'input',
+					stepIdx,
+					stepNodeIds,
+					incoming
+				).length;
+				sources.push( {
+					id: 'input',
+					label: __( 'Input', 'baton' ),
+					tooltip: __(
+						'Workflow input — edit data filter for this connection',
+						'baton'
+					),
+					mappingCount: count,
+				} );
+			}
+			( graphInfo.parentsByStep[ targetId ] || [] ).forEach(
+				( parentId ) => {
+					const parentIdx = workflowIndex.stepIndexById.has(
+						parentId
+					)
+						? workflowIndex.stepIndexById.get( parentId )
+						: -1;
+					const parentAbility =
+						parentIdx >= 0
+							? workflowIndex.abilitiesByStep[ parentIdx ]
+							: null;
+					const stepLabel =
+						parentIdx >= 0
+							? sprintf(
+									/* translators: %d: 1-based step number */
+									__( 'Step %d', 'baton' ),
+									parentIdx + 1
+								)
+							: parentId;
+					const tooltip = parentAbility
+						? sprintf(
+								/* translators: 1: step label, 2: ability label, 3: ability slug */
+								__(
+									'%1$s: %2$s (%3$s) — edit data filter for this connection',
+									'baton'
+								),
+								stepLabel,
+								parentAbility.label,
+								parentAbility.slug
+							)
+						: sprintf(
+								/* translators: %s: step label */
+								__(
+									'%s — edit data filter for this connection',
+									'baton'
+								),
+								stepLabel
+							);
+					const count = mappingsForEdge(
+						step?.input_mappings,
+						parentId,
+						stepIdx,
+						stepNodeIds,
+						incoming
+					).length;
+					sources.push( {
+						id: parentId,
+						label: stepLabel,
+						tooltip,
+						mappingCount: count,
+					} );
+				}
+			);
+			return sources;
 		} );
-	};
-
-	const changeLoopField = ( stepIndex, field ) => {
-		updateStep( stepIndex, {
-			loop: { field },
-		} );
-	};
-
-	const fixTemplateLoopChoice = (
-		targetStepIndex,
-		upstreamStepIndex,
-		prefix = '*'
-	) => {
-		setSteps(
-			( prev ) =>
-				rewriteDownstreamLoopReferences( {
-					stepIndex: upstreamStepIndex,
-					targetStepIndex,
-					onlyKind: 'template',
-					steps: prev,
-					edges,
-					abilities,
-					prefix,
-				} ).steps
-		);
-	};
-
-	const navigateLoopMismatch = ( target ) => {
-		if ( ! target ) {
-			return;
-		}
-		if ( target.kind === 'mapping' ) {
-			onOpenFilterModal( target.targetStepIndex, target.upstreamNodeId );
-			return;
-		}
-		onOpenIoModal( target.targetStepIndex, 'input' );
-	};
+	}, [ isLinear, steps, stepNodeIds, workflowIndex, graphInfo ] );
 
 	if ( ! abilities.length ) {
 		return (
@@ -674,77 +810,8 @@ export default function WorkflowEditor( {
 		? steps.map( ( _, idx ) => idx )
 		: graphInfo.orderedIndices;
 
-	const getUpstreamSourcesForStep = ( stepIdx ) => {
-		const targetId = stepNodeIds[ stepIdx ];
-		const incoming = edges.filter( ( e ) => e.target === targetId );
-		const sources = [];
-		if ( graphInfo.hasInputEdge[ targetId ] ) {
-			const count = mappingsForEdge(
-				steps[ stepIdx ]?.input_mappings,
-				'input',
-				stepIdx,
-				stepNodeIds,
-				incoming
-			).length;
-			sources.push( {
-				id: 'input',
-				label: __( 'Input', 'baton' ),
-				tooltip: __(
-					'Workflow input — edit data filter for this connection',
-					'baton'
-				),
-				mappingCount: count,
-			} );
-		}
-		( graphInfo.parentsByStep[ targetId ] || [] ).forEach( ( parentId ) => {
-			const parentIdx = stepNodeIds.indexOf( parentId );
-			const parentStep = parentIdx >= 0 ? steps[ parentIdx ] : null;
-			const parentAbility = parentStep
-				? getAbility( abilities, parentStep.ability )
-				: null;
-			const stepLabel =
-				parentIdx >= 0
-					? sprintf(
-							/* translators: %d: 1-based step number */
-							__( 'Step %d', 'baton' ),
-							parentIdx + 1
-						)
-					: parentId;
-			const tooltip = parentAbility
-				? sprintf(
-						/* translators: 1: step label, 2: ability label, 3: ability slug */
-						__(
-							'%1$s: %2$s (%3$s) — edit data filter for this connection',
-							'baton'
-						),
-						stepLabel,
-						parentAbility.label,
-						parentAbility.slug
-					)
-				: sprintf(
-						/* translators: %s: step label */
-						__(
-							'%s — edit data filter for this connection',
-							'baton'
-						),
-						stepLabel
-					);
-			const count = mappingsForEdge(
-				steps[ stepIdx ]?.input_mappings,
-				parentId,
-				stepIdx,
-				stepNodeIds,
-				incoming
-			).length;
-			sources.push( {
-				id: parentId,
-				label: stepLabel,
-				tooltip,
-				mappingCount: count,
-			} );
-		} );
-		return sources;
-	};
+	const deferAbilityOptions = steps.length > 10;
+	const emptySources = [];
 
 	return (
 		<div className="baton-editor">
@@ -837,14 +904,14 @@ export default function WorkflowEditor( {
 							sourceNodeId="input"
 							steps={ steps }
 							stepNodeIds={ stepNodeIds }
-							edges={ edges }
+							incomingEdges={
+								workflowIndex.incomingByTarget.get(
+									stepNodeIds[ 0 ]
+								) || emptySources
+							}
 							abilities={ abilities }
-							onConfigure={ () =>
-								onOpenFilterModal( 0, 'input' )
-							}
-							onRemove={ () =>
-								onChangeMappings( 0, [], 'input' )
-							}
+							onOpenFilterModal={ onOpenFilterModal }
+							onChangeMappings={ onChangeMappings }
 						/>
 					) }
 				</div>
@@ -852,8 +919,9 @@ export default function WorkflowEditor( {
 					const step = steps[ index ];
 					const nodeId = stepNodeIds[ index ];
 					const upstreamSources = isLinear
-						? []
-						: getUpstreamSourcesForStep( index );
+						? emptySources
+						: upstreamSourcesByIndex[ index ] || emptySources;
+					const nextNodeId = stepNodeIds[ index + 1 ];
 
 					return (
 						<div
@@ -864,31 +932,27 @@ export default function WorkflowEditor( {
 							<StepCard
 								step={ step }
 								index={ index }
-								steps={ steps }
-								stepNodeIds={ stepNodeIds }
-								edges={ edges }
+								ability={
+									workflowIndex.abilitiesByStep[ index ]
+								}
 								abilities={ abilities }
+								abilityGroups={ abilityGroups }
+								deferAbilityOptions={ deferAbilityOptions }
+								validation={ stepValidations[ index ] }
+								downstreamLoopMismatches={
+									workflowIndex
+										.downstreamLoopMismatchesByStep[ index ]
+								}
 								totalSteps={ steps.length }
 								isLinear={ isLinear }
 								upstreamSources={ upstreamSources }
-								onConfigureEdgeFilter={ ( stepIdx, sourceId ) =>
-									onOpenFilterModal( stepIdx, sourceId )
-								}
-								onAbilityChange={ ( slug ) =>
-									changeAbility( index, slug )
-								}
-								onIoClick={ ( stepIndex, kind ) =>
-									onOpenIoModal( stepIndex, kind )
-								}
-								onMoveUp={ () => moveStep( index, -1 ) }
-								onMoveDown={ () => moveStep( index, 1 ) }
-								onRemove={ () => onRemoveStep( index ) }
-								onLoopToggle={ ( stepIndex, enabled ) =>
-									toggleLoop( stepIndex, enabled )
-								}
-								onLoopFieldChange={ ( stepIndex, field ) =>
-									changeLoopField( stepIndex, field )
-								}
+								onConfigureEdgeFilter={ onOpenFilterModal }
+								onAbilityChange={ changeAbility }
+								onIoClick={ onOpenIoModal }
+								onMoveStep={ moveStep }
+								onRemoveStep={ onRemoveStep }
+								onLoopToggle={ toggleLoop }
+								onLoopFieldChange={ changeLoopField }
 								onNavigateLoopMismatch={ navigateLoopMismatch }
 								onFixTemplateLoopChoice={
 									fixTemplateLoopChoice
@@ -900,18 +964,14 @@ export default function WorkflowEditor( {
 									sourceNodeId={ nodeId }
 									steps={ steps }
 									stepNodeIds={ stepNodeIds }
-									edges={ edges }
+									incomingEdges={
+										workflowIndex.incomingByTarget.get(
+											nextNodeId
+										) || emptySources
+									}
 									abilities={ abilities }
-									onConfigure={ () =>
-										onOpenFilterModal( index + 1, nodeId )
-									}
-									onRemove={ () =>
-										onChangeMappings(
-											index + 1,
-											[],
-											nodeId
-										)
-									}
+									onOpenFilterModal={ onOpenFilterModal }
+									onChangeMappings={ onChangeMappings }
 								/>
 							) }
 						</div>
@@ -921,3 +981,5 @@ export default function WorkflowEditor( {
 		</div>
 	);
 }
+
+export default memo( WorkflowEditor );
