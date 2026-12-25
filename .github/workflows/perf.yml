@@ -1,0 +1,95 @@
+# On-demand and release user-journey performance evaluations.
+# Intentionally NOT triggered on pull_request to keep PR CI fast.
+#
+# Manual A/B comparison on the same runner VM:
+#   Actions -> Performance Evals -> Run workflow -> set baseline_ref (e.g. previous tag or main)
+
+name: Performance Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: 'Optional git ref (tag/branch/SHA) to benchmark on the same runner for A/B comparison (leave empty to compare against tests/perf/baselines/latest.json)'
+        required: false
+        default: ''
+      enforce_budgets:
+        description: 'Fail the job on Tier A structural budget breaches (128M OOM, idle admin fetches, etc.)'
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  perf-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe373f7fcc4a7b6c09 # v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install Node dependencies & Playwright Chromium
+        run: |
+          npm ci
+          npx playwright install chromium
+
+      - name: Start wp-env
+        run: npx wp-env start
+
+      - name: Run head performance eval
+        run: |
+          mkdir -p perf-artifacts
+          npm run build
+          node tests/perf/run.mjs --label "${GITHUB_REF_NAME}" --out perf-artifacts/head.json
+
+      - name: Run same-runner baseline eval (optional)
+        if: ${{ inputs.baseline_ref != '' }}
+        run: |
+          # Keep the current eval harness so historical refs are measured with identical journeys.
+          cp -r tests/perf /tmp/baton-perf-harness
+          git checkout --force "${{ inputs.baseline_ref }}"
+          rm -rf tests/perf
+          cp -r /tmp/baton-perf-harness tests/perf
+          npm ci
+          npm run build
+          node tests/perf/run.mjs --label "${{ inputs.baseline_ref }}" --out perf-artifacts/baseline.json
+          git checkout --force "${GITHUB_SHA}"
+
+      - name: Compare results & publish summary
+        run: |
+          ENFORCE=""
+          if [[ "${{ inputs.enforce_budgets }}" == "true" ]]; then
+            ENFORCE="--enforce-budgets"
+          fi
+
+          if [[ -f perf-artifacts/baseline.json ]]; then
+            node tests/perf/compare.mjs perf-artifacts/baseline.json perf-artifacts/head.json ${ENFORCE} | tee perf-artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -f tests/perf/baselines/latest.json ]]; then
+            node tests/perf/compare.mjs tests/perf/baselines/latest.json perf-artifacts/head.json ${ENFORCE} | tee perf-artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            node tests/perf/compare.mjs perf-artifacts/head.json ${ENFORCE} | tee perf-artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload perf artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-eval-${{ github.ref_name }}-${{ github.run_id }}
+          path: perf-artifacts/
+          retention-days: 90

@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "label": "pre-10wh",
+  "timestamp": "2026-12-25T19:55:01.427Z",
+  "git": {
+    "commit": "88d3580",
+    "full_commit": "88d3580ecc5733ea8e71d95a3ca76408a7940c6e",
+    "branch": "perf/user-journey-eval-suite",
+    "dirty": true
+  },
+  "environment": {
+    "wordpress": "7.2",
+    "php": "8.2.37",
+    "node": "v25.2.1",
+    "platform": "darwin-arm64"
+  },
+  "assets": {
+    "build/index.js": {
+      "raw_kb": 210.71,
+      "gzip_kb": 58.4
+    },
+    "build/style-index.css": {
+      "raw_kb": 43.11,
+      "gzip_kb": 7.1
+    },
+    "assets/baton-palette.js": {
+      "raw_kb": 3.63,
+      "gzip_kb": 1.55
+    },
+    "assets/baton-editor.css": {
+      "raw_kb": 8.42,
+      "gzip_kb": 1.99
+    },
+    "assets/admin.css": {
+      "raw_kb": 3.58,
+      "gzip_kb": 1.1
+    }
+  },
+  "journeys": {
+    "public_visitor": {
+      "http_ttfb_ms": 31.73,
+      "http_total_ms": 32.21,
+      "html_raw_kb": 65.23,
+      "html_gzip_kb": 11.53,
+      "php_boot_ms": 157.37,
+      "php_boot_delta_ms": 9.14,
+      "php_alloc_mb": 36.39,
+      "php_alloc_delta_mb": 1.27,
+      "sql_queries": 4,
+      "sql_queries_delta": 0,
+      "included_files": 531,
+      "included_files_delta": 27,
+      "baton_files_loaded": 28
+    },
+    "admin_and_palette": {
+      "idle_screens_visited": 4,
+      "seeded_workflows": 50,
+      "idle_baton_requests": 4,
+      "idle_baton_transfer_bytes": 9936,
+      "first_palette_open_ms": 77.6,
+      "second_palette_open_ms": 59.45,
+      "page_errors": 0
+    },
+    "editor_open": {
+      "typical_site": {
+        "survived_128m": true,
+        "ability_count": 28,
+        "server_render_ms": 1.83,
+        "server_peak_memory_mb": 40.5,
+        "html_raw_kb": 72.39,
+        "html_gzip_kb": 11.2,
+        "sql_queries": 6,
+        "http_status": 200,
+        "ttfb_ms": 48,
+        "time_to_interactive_ms": 407.93,
+        "browser_html_gzip_kb": 25.51,
+        "page_errors": 0
+      },
+      "heavy_ecosystem_250_abilities": {
+        "survived_128m": true,
+        "oom": false,
+        "ability_count": 278,
+        "server_render_ms": 21.84,
+        "server_peak_memory_mb": 58.17,
+        "html_raw_kb": 2877.21,
+        "html_gzip_kb": 52.09,
+        "sql_queries": 5,
+        "http_status": 200,
+        "ttfb_ms": 61.3,
+        "time_to_interactive_ms": 403.96,
+        "browser_html_gzip_kb": 66.22,
+        "page_errors": 0
+      }
+    },
+    "studio_authoring": {
+      "step_count": 80,
+      "normal_cpu_1x": {
+        "cpu_throttle": "1x",
+        "zoom_wall_ms": 252.04,
+        "zoom_script_ms": 115.94,
+        "pan_wall_ms": 372.39,
+        "pan_script_ms": 206.18,
+        "drag_wall_ms": 396.02,
+        "drag_script_ms": 223.61,
+        "typing_avg_ms_per_char": 22,
+        "picker_search_ms": 35.87,
+        "picker_dom_nodes": 228,
+        "stack_switch_ms": 439.43,
+        "stack_dom_nodes": 7369,
+        "save_normal_ms": 78.45,
+        "save_slow3g_ms": 1348.41,
+        "page_errors": 0
+      },
+      "old_device_6x": {
+        "cpu_throttle": "6x",
+        "zoom_wall_ms": 887.15,
+        "zoom_script_ms": 589.72,
+        "pan_wall_ms": 1580.24,
+        "pan_script_ms": 1235.77,
+        "drag_wall_ms": 1727.06,
+        "drag_script_ms": 1304.94,
+        "typing_avg_ms_per_char": 119.04,
+        "picker_search_ms": 55.17,
+        "picker_dom_nodes": 228,
+        "stack_switch_ms": 1135.35,
+        "stack_dom_nodes": 7367,
+        "page_errors": 0
+      }
+    },
+    "workflow_execution": {
+      "admin_ui_run_100_item_workflow_ms": 142.17,
+      "admin_ui_page_errors": 0,
+      "headless_chain_80x1mb": {
+        "survived_128m": false,
+        "oom": true,
+        "wall_ms": null,
+        "heap_delta_mb": null,
+        "peak_memory_mb": null
+      },
+      "loop_500_items": {
+        "survived_128m": true,
+        "wall_ms": 5.48,
+        "peak_memory_mb": 38
+      }
+    },
+    "saved_values_history": {
+      "table_rows": 5000,
+      "target_runs": 100,
+      "survived_128m": true,
+      "oom": false,
+      "server_wall_ms": 171.04,
+      "server_sql_queries": 2,
+      "server_peak_memory_mb": 122.45,
+      "rest_http_status": 200,
+      "rest_response_raw_kb": 2257.43,
+      "rest_response_gzip_kb": 34.43,
+      "tab_ready_ms": 337.4,
+      "expand_entry_ms": 37.84,
+      "page_errors": 0
+    }
+  }
+}
