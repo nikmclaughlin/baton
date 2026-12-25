@@ -551,14 +551,18 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
-	 * Build a nonced delete-action URL for a saved value or run.
+	 * Build a nonced delete-action URL for a saved value or run (raw URL).
+	 *
+	 * Uses add_query_arg() + wp_create_nonce() instead of wp_nonce_url() so
+	 * query separators stay `&` rather than `&amp;` when serialized into JSON
+	 * for the React viewer; HTML output escapes via esc_url().
 	 *
 	 * @param int    $workflow_id  Workflow post ID.
 	 * @param string $action       ACTION_DELETE_VALUE or ACTION_DELETE_RUN.
 	 * @param string $param        Target query parameter ('value_id' or 'run_id').
 	 * @param string $target       Target identifier (URL-encoded).
 	 * @param string $nonce_action Nonce action name.
-	 * @return string Raw URL (escape with esc_url() at the output site).
+	 * @return string Raw URL (escape with esc_url() at HTML output sites).
 	 */
 	private static function delete_link(
 		int $workflow_id,
@@ -567,17 +571,16 @@ final class Baton_Run_Viewer {
 		string $target,
 		string $nonce_action
 	): string {
-		$base = add_query_arg(
+		return add_query_arg(
 			array(
 				'page'        => Baton_Admin::PAGE_SLUG,
 				'action'      => $action,
 				'workflow_id' => $workflow_id,
 				$param        => rawurlencode( $target ),
+				'_wpnonce'    => wp_create_nonce( $nonce_action ),
 			),
 			admin_url( 'tools.php' )
 		);
-
-		return wp_nonce_url( $base, $nonce_action );
 	}
 
 	/**

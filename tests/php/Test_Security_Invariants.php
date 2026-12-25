@@ -843,6 +843,10 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		$this->assertCount( 1, $data['runs'] );
 		$this->assertSame( 'run-csp', $data['runs'][0]['run_id'] );
 		$this->assertSame( '<b>label</b>', $data['runs'][0]['rows'][0]['label'] );
+		$this->assertStringNotContainsString( '&amp;', (string) $data['runs'][0]['delete_run_url'] );
+		$this->assertStringNotContainsString( '&amp;', (string) $data['runs'][0]['rows'][0]['delete_url'] );
+		$this->assertStringContainsString( '&_wpnonce=', (string) $data['runs'][0]['delete_run_url'] );
+		$this->assertStringContainsString( '&_wpnonce=', (string) $data['runs'][0]['rows'][0]['delete_url'] );
 
 		$distignore = (string) file_get_contents( dirname( __DIR__, 2 ) . '/.distignore' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- test reading repo file.
 		foreach ( array( '/.env', '*.map', '/.vscode', '/.idea', '*.log', '/.semgrep', '/tests' ) as $required ) {
