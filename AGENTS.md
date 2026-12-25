@@ -284,6 +284,7 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 8. **CSS** — `npm run lint:css` uses `wp-scripts lint-style`; stylelint fixes are safe (`lint-style --fix`). Dead selectors: verify against `src/`, `includes/`, `admin-run.js`, *and* `build/index.js` before removing (modifiers can be built dynamically).
 9. **Runner-filled context fields** — utility abilities mark `run_id`/`workflow_id`/`step_id` input properties with `'x-baton' => 'context'`; the runner injects them when the schema declares them, and `Baton_Schema_Paths::is_context_property()` hides them from mappable paths and editor input UIs. Never ask users to set these fields, and never remove them from the schemas.
 10. **Telemetry lock-step** — any new telemetry payload field must be added in lock-step to the plugin's `build_snapshot()` allow-list, the `baton-telemetry` backend validation allow-list, and the `readme.txt` External Services disclosure — plus the privacy assertion test in `tests/php/Test_Telemetry.php`.
+11. **Diagnostics & guided fixes** — follow the *Diagnostics & Guided Fixes* pattern in [docs/design-principles.md](docs/design-principles.md) (plain-English workflow copy over internal path syntax, link from cause and fix at destination, attach actions inside existing failed-step UI without duplicate banners; wait for a 2nd–3rd structured diagnostic before generalizing `step_report['loop_mismatches']` into a shared `step_report['diagnostics']` shape).
 
 ## Known gaps / roadmap
 

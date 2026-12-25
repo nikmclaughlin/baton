@@ -56,3 +56,20 @@ The Studio shell exposes WordPress-native extension seams (`src/editor/extension
 * **`Channels`** — declarative channel descriptors (`slug`, `label`, `help`, `snippet`, `status`, `active`) rendered as unified toggle cards in the Workflow Inspector.
 * **`ConsoleTabs`** — tabs in the bottom Dev Console (`run` is built-in; `saved-values` registers through the same API so persistence/o11y can be extracted or extended without touching the core shell).
 * **`HeaderActions`** — optional actions in the top Studio bar (e.g. Versions, Export/Import).
+
+---
+
+## Diagnostics & Guided Fixes
+
+When a workflow configuration change or runtime failure is caused by a known data-flow mismatch, follow this pattern (reference implementation: loop-mismatch warnings and failed-run diagnosis in PR #46):
+
+1. **Speak in workflow terms, not internal syntax.**
+   Explain the user’s decision in plain English (*“choose between acting on the first item or each iteration”*, *“use its single result”*) instead of exposing internal path notation (`*.`, `0.`, “array wrapper”). Keep raw paths and JSON editable as an escape hatch, never the primary prompt.
+2. **Link from the cause; resolve at the destination.**
+   When an edit on an upstream step invalidates something downstream (such as toggling a loop), keep the upstream notice concise and provide a direct link to the affected downstream filter or step. Present the actual decision buttons (**First item** / **Each item** / **Use single result**) at the destination where the author has full context.
+3. **Attach actions to existing error surfaces — don’t duplicate banners.**
+   On a failed run, let the runner append a plain-English warning plus a lightweight structured hint on the step report, and place only the jump/fix button directly inside the failed step (in Dev Console and Inspector `Last Run · Failed`) instead of adding a separate summary callout that repeats the warning text. Always keep the underlying ability’s raw error visible alongside it.
+4. **Converge author-time and run-time on one flow.**
+   Use a lightweight static check to flag affected nodes/wires before a run (amber), escalate the offending wire/step after a failed run (red), navigate to the same fix surface from every entry point (upstream panel, canvas wire, Dev Console, Inspector), and switch to an inline *“Updated — run the workflow again to verify”* confirmation once resolved.
+
+**When to generalize:** Avoid building a generic diagnostics framework off a single case. Once a second or third structured step diagnostic emerges (e.g., schema type mismatches between connected steps, broken paths after switching an upstream ability, or missing required fields with a clear upstream match), consolidate additive per-feature report keys like `step_report['loop_mismatches']` into a single `step_report['diagnostics']` array (`{ code, severity, message, target }`) feeding one shared step-action renderer across Console, Inspector, and Canvas.
