@@ -226,26 +226,10 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
-	 * Render the saved-values panel below the editor/run panel.
-	 *
-	 * @param int $workflow_id Workflow post ID.
-	 */
-	public static function render( int $workflow_id ): void {
-		if ( ! current_user_can( 'manage_options' ) ) {
-			return;
-		}
-
-		// viewer_markup() escapes at every output site — this is the same
-		// internal partial the REST viewer endpoint serves.
-		echo self::viewer_markup( $workflow_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Internal, self-escaped markup.
-	}
-
-	/**
 	 * Markup for the saved-values panel (callers must cap-check).
 	 *
-	 * Identical output to render(), captured instead of echoed so the REST
-	 * viewer endpoint can serve the same partial verbatim for the run
-	 * panel's live refresh — one rendering, one escaping, one markup.
+	 * Rendered once and served verbatim by the REST viewer endpoint for
+	 * live panel refreshes.
 	 *
 	 * @param int $workflow_id Workflow post ID.
 	 * @return string
@@ -259,8 +243,6 @@ final class Baton_Run_Viewer {
 		echo '<h2>' . esc_html__( 'Saved values & logs', 'baton' ) . '</h2>';
 		echo '<p class="description">' . esc_html__( 'Values written by save-output and save-state steps, plus log entries, grouped by run (newest first). Deleting is permanent and removes only what you choose here.', 'baton' ) . '</p>';
 
-		self::maybe_render_notices();
-
 		if ( empty( $runs ) ) {
 			echo '<p class="description baton-runs-panel__empty">' . esc_html__( 'No saved values or logs yet. Run a workflow that includes save-output, save-state, or log steps and its output will appear here.', 'baton' ) . '</p>';
 			echo '</div>';
@@ -268,9 +250,7 @@ final class Baton_Run_Viewer {
 		}
 
 		foreach ( $runs as $run ) {
-			if ( is_array( $run ) ) {
-				self::render_run( $workflow_id, $run );
-			}
+			self::render_run( $workflow_id, $run );
 		}
 
 		echo '</div>';
@@ -301,14 +281,19 @@ final class Baton_Run_Viewer {
 		}
 		echo '</span>';
 		if ( $run_id ) {
-			echo '<a class="baton-run__delete" href="' . esc_url( self::delete_run_link( $workflow_id, $run_id ) ) . '" onclick="event.stopPropagation(); return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
+			$delete_run_url = self::delete_link(
+				$workflow_id,
+				self::ACTION_DELETE_RUN,
+				'run_id',
+				$run_id,
+				self::run_nonce_action( $run_id )
+			);
+			echo '<a class="baton-run__delete" href="' . esc_url( $delete_run_url ) . '" onclick="event.stopPropagation(); return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
 		}
 		echo '</summary>';
 		echo '<ul class="baton-run__timeline">';
 		foreach ( $rows as $row ) {
-			if ( is_array( $row ) ) {
-				self::render_row( $workflow_id, $row );
-			}
+			self::render_row( $workflow_id, $row );
 		}
 		echo '</ul>';
 		echo '</details>';
@@ -321,7 +306,8 @@ final class Baton_Run_Viewer {
 	 * @param array<string, mixed> $row         Formatted saved-value row.
 	 */
 	private static function render_row( int $workflow_id, array $row ): void {
-		$kind = isset( $row['kind'] ) ? (string) $row['kind'] : '';
+		$kind     = isset( $row['kind'] ) ? (string) $row['kind'] : '';
+		$value_id = (int) ( $row['id'] ?? 0 );
 
 		echo '<li class="baton-run__row baton-run__row--' . esc_attr( $kind ) . '">';
 		echo '<span class="baton-run__chip baton-run__chip--' . esc_attr( $kind ) . '">' . esc_html( self::kind_label( $kind ) ) . '</span>';
@@ -333,7 +319,14 @@ final class Baton_Run_Viewer {
 			echo ' · ' . esc_html( sprintf( __( 'step %s', 'baton' ), (string) $row['step_id'] ) );
 		}
 		echo '</span>';
-		echo '<a class="baton-run__delete" href="' . esc_url( self::delete_value_link( $workflow_id, (int) ( $row['id'] ?? 0 ) ) ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete this saved value?', 'baton' ) ) . '\');">' . esc_html__( 'Delete', 'baton' ) . '</a>';
+		$delete_value_url = self::delete_link(
+			$workflow_id,
+			self::ACTION_DELETE_VALUE,
+			'value_id',
+			(string) $value_id,
+			self::value_nonce_action( $value_id )
+		);
+		echo '<a class="baton-run__delete" href="' . esc_url( $delete_value_url ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete this saved value?', 'baton' ) ) . '\');">' . esc_html__( 'Delete', 'baton' ) . '</a>';
 		self::render_value( $row['value'] ?? null );
 		echo '</li>';
 	}
@@ -356,18 +349,18 @@ final class Baton_Run_Viewer {
 			$pretty  = is_string( $encoded ) ? $encoded : '';
 		}
 
-		$truncated = self::char_length( $pretty ) > self::VALUE_DISPLAY_MAX;
+		$truncated = mb_strlen( $pretty, 'UTF-8' ) > self::VALUE_DISPLAY_MAX;
 		if ( $truncated ) {
-			$pretty = self::truncate( $pretty, self::VALUE_DISPLAY_MAX ) . "\n… " . __( '(value truncated for display)', 'baton' );
+			$pretty = mb_substr( $pretty, 0, self::VALUE_DISPLAY_MAX, 'UTF-8' ) . "\n… " . __( '(value truncated for display)', 'baton' );
 		}
 
-		if ( ! $truncated && self::char_length( $pretty ) <= self::VALUE_PREVIEW_CHARS ) {
+		if ( ! $truncated && mb_strlen( $pretty, 'UTF-8' ) <= self::VALUE_PREVIEW_CHARS ) {
 			echo '<code class="baton-run__value-inline">' . esc_html( $pretty ) . '</code>';
 			return;
 		}
 
 		echo '<details class="baton-run__value">';
-		echo '<summary>' . esc_html( self::truncate( $pretty, self::VALUE_PREVIEW_CHARS ) ) . '</summary>';
+		echo '<summary>' . esc_html( mb_substr( $pretty, 0, self::VALUE_PREVIEW_CHARS, 'UTF-8' ) ) . '</summary>';
 		echo '<pre>' . esc_html( $pretty ) . '</pre>';
 		echo '</details>';
 	}
@@ -464,45 +457,33 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
-	 * Delete-row link for the confirm-checked row action.
+	 * Build a nonced delete-action URL for a saved value or run.
 	 *
-	 * @param int $workflow_id Workflow post ID.
-	 * @param int $value_id    Row id.
+	 * @param int    $workflow_id  Workflow post ID.
+	 * @param string $action       ACTION_DELETE_VALUE or ACTION_DELETE_RUN.
+	 * @param string $param        Target query parameter ('value_id' or 'run_id').
+	 * @param string $target       Target identifier (URL-encoded).
+	 * @param string $nonce_action Nonce action name.
 	 * @return string Raw URL (escape with esc_url() at the output site).
 	 */
-	private static function delete_value_link( int $workflow_id, int $value_id ): string {
+	private static function delete_link(
+		int $workflow_id,
+		string $action,
+		string $param,
+		string $target,
+		string $nonce_action
+	): string {
 		$base = add_query_arg(
 			array(
 				'page'        => Baton_Admin::PAGE_SLUG,
-				'action'      => self::ACTION_DELETE_VALUE,
+				'action'      => $action,
 				'workflow_id' => $workflow_id,
-				'value_id'    => $value_id,
+				$param        => rawurlencode( $target ),
 			),
 			admin_url( 'tools.php' )
 		);
 
-		return wp_nonce_url( $base, self::value_nonce_action( $value_id ) );
-	}
-
-	/**
-	 * Delete-run link for the confirm-checked run header action.
-	 *
-	 * @param int    $workflow_id Workflow post ID.
-	 * @param string $run_id      Run id.
-	 * @return string Raw URL (escape with esc_url() at the output site).
-	 */
-	private static function delete_run_link( int $workflow_id, string $run_id ): string {
-		$base = add_query_arg(
-			array(
-				'page'        => Baton_Admin::PAGE_SLUG,
-				'action'      => self::ACTION_DELETE_RUN,
-				'workflow_id' => $workflow_id,
-				'run_id'      => $run_id,
-			),
-			admin_url( 'tools.php' )
-		);
-
-		return wp_nonce_url( $base, self::run_nonce_action( $run_id ) );
+		return wp_nonce_url( $base, $nonce_action );
 	}
 
 	/**
@@ -524,54 +505,5 @@ final class Baton_Run_Viewer {
 
 		wp_safe_redirect( add_query_arg( array_merge( $args, $extra ), admin_url( 'tools.php' ) ) );
 		exit;
-	}
-
-	/**
-	 * Multi-use display-only notices (successful deletes).
-	 */
-	private static function maybe_render_notices(): void {
-		if ( isset( $_GET['value_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Saved value deleted.', 'baton' ) . '</p></div>';
-		}
-
-		if ( isset( $_GET['run_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
-			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Run rows deleted.', 'baton' ) . '</p></div>';
-		}
-	}
-
-	/**
-	 * Multibyte-safe character length for display checks.
-	 *
-	 * @param string $text Input.
-	 * @return int
-	 */
-	private static function char_length( string $text ): int {
-		if ( function_exists( 'mb_strlen' ) ) {
-			return mb_strlen( $text, 'UTF-8' );
-		}
-
-		$count = preg_match_all( '/./su', $text );
-		return false !== $count ? $count : strlen( $text );
-	}
-
-	/**
-	 * Multibyte-safe cut for display strings.
-	 *
-	 * @param string $text   Input.
-	 * @param int    $chars  Max characters.
-	 * @return string
-	 */
-	private static function truncate( string $text, int $chars ): string {
-		if ( self::char_length( $text ) <= $chars ) {
-			return $text;
-		}
-
-		if ( function_exists( 'mb_substr' ) ) {
-			return mb_substr( $text, 0, $chars, 'UTF-8' );
-		}
-
-		$cut = preg_replace( '/^(.{' . $chars . '}).+/su', '$1', $text );
-
-		return is_string( $cut ) ? $cut : substr( $text, 0, $chars );
 	}
 }

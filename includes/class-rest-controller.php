@@ -65,16 +65,18 @@ final class Baton_Rest_Controller {
 			)
 		);
 
+		$id_arg = array(
+			'id' => array(
+				'description' => __( 'Unique identifier for the workflow.', 'baton' ),
+				'type'        => 'integer',
+			),
+		);
+
 		register_rest_route(
 			self::ROUTE_NAMESPACE,
 			'/' . self::ROUTE_BASE . '/(?P<id>\d+)/run',
 			array(
-				'args' => array(
-					'id' => array(
-						'description' => __( 'Unique identifier for the workflow.', 'baton' ),
-						'type'        => 'integer',
-					),
-				),
+				'args' => $id_arg,
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => array( self::class, 'handle_run' ),
@@ -87,12 +89,7 @@ final class Baton_Rest_Controller {
 			self::ROUTE_NAMESPACE,
 			'/' . self::ROUTE_BASE . '/(?P<id>\d+)/viewer',
 			array(
-				'args' => array(
-					'id' => array(
-						'description' => __( 'Unique identifier for the workflow.', 'baton' ),
-						'type'        => 'integer',
-					),
-				),
+				'args' => $id_arg,
 				array(
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( self::class, 'handle_viewer' ),
@@ -332,15 +329,9 @@ final class Baton_Rest_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function handle_run( WP_REST_Request $request ) {
-		$workflow_id = absint( $request['id'] );
-
-		$post = get_post( $workflow_id );
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
-			return new WP_Error(
-				'baton_rest_workflow_not_found',
-				__( 'Workflow not found.', 'baton' ),
-				array( 'status' => 404 )
-			);
+		$workflow_id = self::resolve_workflow_id( $request );
+		if ( is_wp_error( $workflow_id ) ) {
+			return $workflow_id;
 		}
 
 		$definition = Baton_Workflow_CPT::get_definition( $workflow_id );
@@ -373,7 +364,7 @@ final class Baton_Rest_Controller {
 		$report = Baton_Workflow_Runner::run( $definition, $workflow_id );
 
 		if ( 'palette' === $trigger ) {
-			Baton_External_Execution::log_palette_run( $workflow_id, $definition['initial_input'] ?? array(), $report );
+			Baton_External_Execution::log_run( 'palette', $workflow_id, $definition['initial_input'] ?? array(), $report );
 		}
 
 		// Telemetry: palette auto-runs count as their own channel; every
@@ -395,9 +386,28 @@ final class Baton_Rest_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public static function handle_viewer( WP_REST_Request $request ) {
-		$workflow_id = absint( $request['id'] );
+		$workflow_id = self::resolve_workflow_id( $request );
+		if ( is_wp_error( $workflow_id ) ) {
+			return $workflow_id;
+		}
 
-		$post = get_post( $workflow_id );
+		return rest_ensure_response(
+			array(
+				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id ),
+			)
+		);
+	}
+
+	/**
+	 * Validate the route `id` parameter resolves to an existing workflow post.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return int|WP_Error Valid workflow post ID or 404 WP_Error.
+	 */
+	private static function resolve_workflow_id( WP_REST_Request $request ) {
+		$workflow_id = absint( $request['id'] );
+		$post        = get_post( $workflow_id );
+
 		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
 			return new WP_Error(
 				'baton_rest_workflow_not_found',
@@ -406,11 +416,7 @@ final class Baton_Rest_Controller {
 			);
 		}
 
-		return rest_ensure_response(
-			array(
-				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id ),
-			)
-		);
+		return $workflow_id;
 	}
 
 	/**

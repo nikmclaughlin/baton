@@ -10,24 +10,14 @@ declare( strict_types=1 );
  */
 class Test_Workflow_Abilities extends WP_UnitTestCase {
 
+	use Baton_Test_Workflow_Helper_Trait;
+
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		wp_set_current_user( 1 );
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
-
+		$this->ensure_test_abilities_registered();
 	}
 
 	// ──────────────────────────────────────────────────────────────
@@ -83,9 +73,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	// ──────────────────────────────────────────────────────────────
 
 	public function test_get_output_schema_infers_from_last_step(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$definition = array(
 			'steps' => array(
 				array(
@@ -115,9 +103,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_get_output_schema_defaults_for_no_steps(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$post_id = self::factory()->post->create(
 			array(
 				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
@@ -146,9 +132,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 			$this->markTestSkipped( 'required_capabilities requires WordPress 7.2+.' );
 		}
 
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$definition = array(
 			'steps' => array(
 				array(
@@ -190,9 +174,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	// ──────────────────────────────────────────────────────────────
 
 	public function test_execute_workflow_ability_returns_last_step_output(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$definition = array(
 			'steps' => array(
 				array(
@@ -219,9 +201,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_execute_workflow_ability_passes_input_as_initial_input(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$definition = array(
 			'initial_input' => array( 'existing' => 'val' ),
 			'steps'         => array(
@@ -253,9 +233,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_execute_workflow_ability_returns_wp_error_on_failure(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::get_registered' );
 		$definition = array(
 			'steps' => array(
@@ -282,9 +260,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_execute_workflow_ability_empty_steps_returns_wp_error(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$post_id = self::factory()->post->create(
 			array(
 				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
@@ -301,9 +277,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_execute_workflow_ability_null_input_uses_stored_initial_input(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 		$definition = array(
 			'initial_input' => array( 'stored' => 'value' ),
 			'steps'         => array(

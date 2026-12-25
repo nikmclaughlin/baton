@@ -90,6 +90,80 @@ final class Baton_Utility_Abilities {
 	}
 
 	/**
+	 * Shared registration args builder for Baton's built-in utility abilities.
+	 *
+	 * @param string               $label            Human-readable ability label.
+	 * @param string               $description      Human-readable description.
+	 * @param array<string, mixed> $input_schema     JSON Schema for input.
+	 * @param array<string, mixed> $output_schema    JSON Schema for output.
+	 * @param callable             $execute_callback Execution callback.
+	 * @param array<string, bool>  $annotations      Optional annotation overrides.
+	 * @return array<string, mixed>
+	 */
+	public static function build_args(
+		string $label,
+		string $description,
+		array $input_schema,
+		array $output_schema,
+		callable $execute_callback,
+		array $annotations = array()
+	): array {
+		$args = array(
+			'label'               => $label,
+			'description'         => $description,
+			'category'            => self::CATEGORY,
+			'input_schema'        => $input_schema,
+			'output_schema'       => $output_schema,
+			'execute_callback'    => $execute_callback,
+			'permission_callback' => static function (): bool {
+				return self::can_manage_options();
+			},
+			'meta'                => array(
+				'annotations'  => array_merge(
+					array(
+						'readonly'    => false,
+						'destructive' => false,
+						'idempotent'  => false,
+					),
+					$annotations
+				),
+				'show_in_rest' => false,
+			),
+		);
+
+		// WP 7.2+: machine-readable capability declaration for permission-aware
+		// discovery. The permission_callback stays the enforced check on every
+		// supported version (WP 6.9 floor).
+		if ( self::supports_required_capabilities() ) {
+			$args['required_capabilities'] = array( self::PERMISSION );
+		}
+
+		return $args;
+	}
+
+	/**
+	 * Runner-filled execution context schema properties shared by write utilities.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	public static function write_context_properties(): array {
+		return array(
+			'run_id'      => self::context_property(
+				'string',
+				__( 'Execution run ID; filled automatically by the runner.', 'baton' )
+			),
+			'workflow_id' => self::context_property(
+				'integer',
+				__( 'Workflow post ID; filled automatically by the runner.', 'baton' )
+			),
+			'step_id'     => self::context_property(
+				'string',
+				__( 'Editor node ID of the writing step; filled automatically by the runner.', 'baton' )
+			),
+		);
+	}
+
+	/**
 	 * Input schema shared by the write utilities (save-output, save-state).
 	 *
 	 * @param string $label_description Label property description.
@@ -99,27 +173,71 @@ final class Baton_Utility_Abilities {
 	public static function save_input_schema( string $label_description, string $value_description ): array {
 		return array(
 			'type'                 => 'object',
-			'properties'           => array(
-				'label'       => array(
-					'type'        => 'string',
-					'description' => $label_description,
+			'properties'           => array_merge(
+				array(
+					'label' => array(
+						'type'        => 'string',
+						'description' => $label_description,
+					),
+					'value' => self::mixed_property( $value_description ),
 				),
-				'value'       => self::mixed_property( $value_description ),
-				'run_id'      => self::context_property(
-					'string',
-					__( 'Execution run ID; filled automatically by the runner.', 'baton' )
-				),
-				'workflow_id' => self::context_property(
-					'integer',
-					__( 'Workflow post ID; filled automatically by the runner.', 'baton' )
-				),
-				'step_id'     => self::context_property(
-					'string',
-					__( 'Editor node ID of the writing step; filled automatically by the runner.', 'baton' )
-				),
+				self::write_context_properties()
 			),
 			'required'             => array( 'label' ),
 			'additionalProperties' => true,
+		);
+	}
+
+	/**
+	 * Shared execution helper for save-output and save-state abilities.
+	 *
+	 * @param mixed    $input               Ability input.
+	 * @param string   $kind                Stored row kind (KIND_SAVE or KIND_STATE).
+	 * @param callable $writer              Writer callback receiving ($workflow_id, $run_id, $label, $value, $step_id).
+	 * @param string   $label_error_code    WP_Error code when label is empty.
+	 * @param string   $label_error_message Error message when label is empty.
+	 * @param string   $failed_error_code   WP_Error code when write fails.
+	 * @param string   $failed_error_message Error message when write fails.
+	 * @return array<string, mixed>|WP_Error Row summary on success.
+	 */
+	public static function execute_save(
+		$input,
+		string $kind,
+		callable $writer,
+		string $label_error_code,
+		string $label_error_message,
+		string $failed_error_code,
+		string $failed_error_message
+	) {
+		$data  = self::input_data( $input );
+		$label = self::label_from( $data );
+
+		if ( '' === $label ) {
+			return new WP_Error( $label_error_code, $label_error_message );
+		}
+
+		$run_id = self::context_from( $data, 'run_id' );
+		$saved  = $writer(
+			self::workflow_id_from( $data ),
+			$run_id,
+			$label,
+			$data['value'] ?? null,
+			self::context_from( $data, 'step_id' )
+		);
+
+		if ( null === $saved['id'] ) {
+			return new WP_Error(
+				$failed_error_code,
+				$failed_error_message . self::storage_error_suffix()
+			);
+		}
+
+		return array(
+			'id'        => $saved['id'],
+			'label'     => $label,
+			'run_id'    => $run_id,
+			'kind'      => $kind,
+			'truncated' => $saved['truncated'],
 		);
 	}
 

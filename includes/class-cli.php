@@ -70,7 +70,7 @@ class Baton_CLI {
 		$format = $this->format_from_args( $assoc_args, array( 'table', 'json', 'csv' ), 'table' );
 
 		$items = array();
-		foreach ( $this->cli_exposed_workflows() as $post ) {
+		foreach ( Baton_Workflow_CPT::get_exposed_workflows( Baton_Workflow_CPT::SURFACE_CLI ) as $post ) {
 			$items[] = $this->list_row( $post );
 		}
 
@@ -109,19 +109,18 @@ class Baton_CLI {
 	public function info( array $args, array $assoc_args ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- WP-CLI dispatch always passes both arrays.
 		$post_id = $this->positional_id( $args );
 
-		if ( ! $this->is_cli_runnable( $post_id ) ) {
+		if ( ! Baton_Workflow_CPT::is_exposed_on_surface( $post_id, Baton_Workflow_CPT::SURFACE_CLI ) ) {
 			WP_CLI::error( $this->not_runnable_error() );
 			return;
 		}
 
-		$data = $this->info_data( $post_id );
-
-		if ( null === $data ) {
-			// Unreachable after the gate above; defensive fallback keeps
-			// the same generic error so nothing can leak eligibility.
+		$post = get_post( $post_id );
+		if ( ! $post instanceof WP_Post ) {
 			WP_CLI::error( $this->not_runnable_error() );
 			return;
 		}
+
+		$data = $this->info_data( $post );
 
 		WP_CLI::line(
 			sprintf(
@@ -138,13 +137,11 @@ class Baton_CLI {
 			)
 		);
 		WP_CLI::line(
-			'' !== $data['surfaces']
-				? sprintf(
-					/* translators: %s: comma-separated surface slugs */
-					__( 'Surfaces: %s', 'baton' ),
-					$data['surfaces']
-				)
-				: __( 'Surfaces: (none)', 'baton' )
+			sprintf(
+				/* translators: %s: comma-separated surface slugs */
+				__( 'Surfaces: %s', 'baton' ),
+				$data['surfaces']
+			)
 		);
 
 		if ( empty( $data['steps'] ) ) {
@@ -213,7 +210,7 @@ class Baton_CLI {
 
 		// Strict CLI gating: exposed-or-nothing (the workflow must exist, be
 		// published, and carry the 'cli' surface).
-		if ( ! $this->is_cli_runnable( $post_id ) ) {
+		if ( ! Baton_Workflow_CPT::is_exposed_on_surface( $post_id, Baton_Workflow_CPT::SURFACE_CLI ) ) {
 			WP_CLI::error( $this->not_runnable_error() );
 			return;
 		}
@@ -232,7 +229,7 @@ class Baton_CLI {
 
 		// Channel-triggered run: append the same "External run" log row the
 		// REST channel writes. Write failures are silent.
-		Baton_External_Execution::log_cli_run( $post_id, $resolved['input'], $report );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_CLI, $post_id, $resolved['input'], $report );
 
 		if ( 'json' === $format ) {
 			WP_CLI::line( (string) wp_json_encode( $report ) );
@@ -249,56 +246,6 @@ class Baton_CLI {
 				)
 			);
 		}
-	}
-
-	/**
-	 * Whether a workflow may run through the CLI surface: it must exist, be
-	 * published, and have the 'cli' surface enabled. Workflows that fail
-	 * any check get the same generic error (nothing is revealed about a
-	 * missing, unpublished, or unexposed target).
-	 *
-	 * @param int $post_id Requested post ID.
-	 * @return bool
-	 */
-	private function is_cli_runnable( int $post_id ): bool {
-		$post = get_post( $post_id );
-
-		return $post
-			&& Baton_Workflow_CPT::POST_TYPE === $post->post_type
-			&& 'publish' === $post->post_status
-			&& Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_CLI );
-	}
-
-	/**
-	 * Published workflow posts (ascending by ID) exposed for CLI.
-	 *
-	 * Loads full WP_Post objects so WordPress primes post and postmeta caches
-	 * in bulk rather than issuing N+1 queries per workflow.
-	 *
-	 * @return array<int, WP_Post>
-	 */
-	private function cli_exposed_workflows(): array {
-		$posts = get_posts(
-			array(
-				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'orderby'        => 'ID',
-				'order'          => 'ASC',
-			)
-		);
-
-		$exposed = array();
-		foreach ( $posts as $post ) {
-			if ( ! $post instanceof WP_Post ) {
-				continue;
-			}
-			if ( Baton_Workflow_CPT::has_surface( (int) $post->ID, Baton_Workflow_CPT::SURFACE_CLI ) ) {
-				$exposed[] = $post;
-			}
-		}
-
-		return $exposed;
 	}
 
 	/**
@@ -322,20 +269,11 @@ class Baton_CLI {
 	/**
 	 * Inspection data for `wp baton info`.
 	 *
-	 * Callers gate eligibility with is_cli_runnable() first (same gate as
-	 * `wp baton run`); this returns null only when the post is not a Baton
-	 * workflow.
-	 *
-	 * @param int $post_id Workflow post ID.
-	 * @return array{title: string, status: string, surfaces: string, steps: array<int, array{index: int, ability: string}>, newest_run: array<string, mixed>|null}|null
+	 * @param WP_Post $post Validated CLI-exposed workflow post.
+	 * @return array{title: string, status: string, surfaces: string, steps: array<int, array{index: int, ability: string}>, newest_run: array<string, mixed>|null}
 	 */
-	private function info_data( int $post_id ): ?array {
-		$post = get_post( $post_id );
-
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
-			return null;
-		}
-
+	private function info_data( WP_Post $post ): array {
+		$post_id    = (int) $post->ID;
 		$definition = Baton_Workflow_CPT::get_definition( $post_id );
 		$steps      = array();
 

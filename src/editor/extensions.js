@@ -116,18 +116,22 @@ export const registerConsoleTab = consoleTabRegistry.register;
 export const unregisterConsoleTab = consoleTabRegistry.unregister;
 export const getRegisteredConsoleTabs = consoleTabRegistry.getAll;
 
+function useRegistry( registry ) {
+	const [ list, setList ] = useState( () => registry.getAll() );
+	useEffect( () => {
+		setList( registry.getAll() );
+		return registry.subscribe( setList );
+	}, [ registry ] );
+	return list;
+}
+
 /**
  * Subscribe to the ordered list of registered external channels.
  *
  * @return {Array<Object>} Registered channel descriptors.
  */
 export function useChannels() {
-	const [ list, setList ] = useState( () => channelRegistry.getAll() );
-	useEffect( () => {
-		setList( channelRegistry.getAll() );
-		return channelRegistry.subscribe( setList );
-	}, [] );
-	return list;
+	return useRegistry( channelRegistry );
 }
 
 /**
@@ -136,12 +140,7 @@ export function useChannels() {
  * @return {Array<Object>} Registered console tab descriptors.
  */
 export function useConsoleTabs() {
-	const [ list, setList ] = useState( () => consoleTabRegistry.getAll() );
-	useEffect( () => {
-		setList( consoleTabRegistry.getAll() );
-		return consoleTabRegistry.subscribe( setList );
-	}, [] );
-	return list;
+	return useRegistry( consoleTabRegistry );
 }
 
 /**

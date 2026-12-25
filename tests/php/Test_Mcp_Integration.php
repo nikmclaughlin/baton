@@ -22,15 +22,7 @@ declare( strict_types=1 );
 class Test_Mcp_Integration extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
-
-	/**
-	 * Workflow posts created during this test, deleted in tear_down (the
-	 * real-table drop in set_up commits away the harness transaction, so
-	 * created posts must be removed explicitly).
-	 *
-	 * @var int[]
-	 */
-	private array $created_post_ids = array();
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Runs before each test.
@@ -38,21 +30,10 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 	}
@@ -61,12 +42,7 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 	 * Runs after each test.
 	 */
 	public function tear_down(): void {
-		foreach ( $this->created_post_ids as $post_id ) {
-			if ( get_post( $post_id ) ) {
-				wp_delete_post( $post_id, true );
-			}
-		}
-		$this->created_post_ids = array();
+		$this->cleanup_created_workflows();
 
 		$this->drop_baton_table();
 
@@ -541,41 +517,6 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 	private function create_published_workflow( array $surfaces = array(), array $definition = array() ): int {
 		$this->expect_save_time_ability_notices();
 
-		$post_id = self::factory()->post->create(
-			array(
-				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
-				'post_title'  => 'Exposed workflow',
-				'post_status' => 'publish',
-			)
-		);
-		$this->created_post_ids[] = $post_id;
-
-		if ( empty( $definition ) ) {
-			$definition = array(
-				'steps' => array(
-					array(
-						'ability' => 'baton-test/echo',
-						'input'   => array( 'hello' => 'world' ),
-					),
-				),
-			);
-		}
-
-		Baton_Workflow_CPT::save_definition( $post_id, $definition );
-
-		if ( ! empty( $surfaces ) ) {
-			Baton_Workflow_CPT::save_surfaces( $post_id, $surfaces );
-		}
-
-		return $post_id;
-	}
-
-	/**
-	 * Declares the _doing_it_wrong notices the 6.9 registry emits when Baton
-	 * attempts save-time (save_post) ability registration.
-	 */
-	private function expect_save_time_ability_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		return $this->create_workflow_fixture( 'Exposed workflow', $surfaces, 'publish', $definition );
 	}
 }

@@ -15,16 +15,13 @@ declare( strict_types=1 );
 class Test_Viewer_Endpoint extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Runs before each test: admin user, fresh table, simulated cookie auth.
 	 */
 	public function set_up(): void {
 		parent::set_up();
-
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
 
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
@@ -52,8 +49,7 @@ class Test_Viewer_Endpoint extends WP_UnitTestCase {
 	 * notices the save_post hook fires) and remember its ID.
 	 */
 	private function create_workflow(): int {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 
 		$this->workflow_id = (int) wp_insert_post(
 			array(
@@ -237,14 +233,5 @@ class Test_Viewer_Endpoint extends WP_UnitTestCase {
 		$request->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
 
 		return rest_do_request( $request );
-	}
-
-	/**
-	 * Set the simulated cookie-auth state for REST requests.
-	 *
-	 * @param bool|null $state true (cookie auth), null (other auth scheme).
-	 */
-	private function set_rest_cookie_auth( ?bool $state ): void {
-		$GLOBALS['wp_rest_auth_cookie'] = $state;
 	}
 }

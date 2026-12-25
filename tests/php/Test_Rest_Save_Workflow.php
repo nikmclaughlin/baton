@@ -18,26 +18,17 @@ declare( strict_types=1 );
  */
 class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 
+	use Baton_Test_Workflow_Helper_Trait;
+
 	/**
 	 * Runs before each test.
 	 */
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 
 		// Simulate a cookie-authenticated admin (the browser path).
 		$this->set_rest_cookie_auth( true );
@@ -640,20 +631,6 @@ class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Set the simulated cookie-auth state for REST requests.
-	 *
-	 * Core's rest_cookie_check_errors() reads $wp_rest_auth_cookie: true
-	 * means a logged-in cookie was validated. The unit-test environment
-	 * short-circuits that filter (no real cookie processing), so setting the
-	 * global here reproduces the exact state a real browser session is in.
-	 *
-	 * @param bool|null $state true (cookie auth), null (other auth scheme).
-	 */
-	private function set_rest_cookie_auth( ?bool $state ): void {
-		$GLOBALS['wp_rest_auth_cookie'] = $state;
-	}
-
-	/**
 	 * Assert the response is an error payload with the given message.
 	 *
 	 * @param WP_REST_Response $response Response to assert.
@@ -665,15 +642,6 @@ class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 
 		$body = $response->get_data();
 		$this->assertSame( $message, $body['message'] );
-	}
-
-	/**
-	 * Declares the _doing_it_wrong notices the 6.9 registry emits when Baton
-	 * attempts save-time (and save_post-time) ability registration.
-	 */
-	private function expect_save_time_ability_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 	}
 
 	/**

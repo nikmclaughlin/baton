@@ -18,14 +18,7 @@ declare( strict_types=1 );
 class Test_Command_Palette extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
-
-	/**
-	 * Every post created by the current test (the shared table-state trait
-	 * commits away the harness transaction, so posts are deleted by hand).
-	 *
-	 * @var array<int, int>
-	 */
-	private array $created_post_ids = array();
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Runs before each test: admin user, fresh table, simulated cookie auth.
@@ -46,12 +39,7 @@ class Test_Command_Palette extends WP_UnitTestCase {
 	 * Runs after each test.
 	 */
 	public function tear_down(): void {
-		foreach ( $this->created_post_ids as $post_id ) {
-			if ( get_post( $post_id ) ) {
-				wp_delete_post( $post_id, true );
-			}
-		}
-		$this->created_post_ids = array();
+		$this->cleanup_created_workflows();
 
 		$this->drop_baton_table();
 
@@ -356,14 +344,5 @@ class Test_Command_Palette extends WP_UnitTestCase {
 		$this->created_post_ids[] = $this->workflow_id;
 
 		return $this->workflow_id;
-	}
-
-	/**
-	 * Set the simulated cookie-auth state for REST requests.
-	 *
-	 * @param bool|null $state true (cookie auth), null (other auth scheme).
-	 */
-	private function set_rest_cookie_auth( ?bool $state ): void {
-		$GLOBALS['wp_rest_auth_cookie'] = $state;
 	}
 }

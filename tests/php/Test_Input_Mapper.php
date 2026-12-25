@@ -99,6 +99,7 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$result = Baton_Input_Mapper::apply_mappings( array(), $mappings, $previous );
 
 		$this->assertSame( array( 'order_id' => 42 ), $result['input'] );
+		$this->assertSame( array(), $result['warnings'] );
 	}
 
 	public function test_apply_mappings_nested_source_path(): void {
@@ -208,6 +209,7 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 
 		$this->assertSame( array(), $result['input'] );
 		$this->assertNotEmpty( $result['warnings'] );
+		$this->assertStringContainsString( 'order.nonexistent', $result['warnings'][0] );
 	}
 
 	public function test_sanitize_mappings_preserves_nested_target_paths(): void {
@@ -400,38 +402,6 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( 'string', Baton_Input_Mapper::get_scalar_type( array() ) );
 	}
 
-	public function test_get_value_at_path_simple_key(): void {
-		$data = array( 'name' => 'Alice' );
-		$this->assertSame( 'Alice', Baton_Input_Mapper::get_value_at_path( $data, 'name' ) );
-	}
-
-	public function test_get_value_at_path_nested_key(): void {
-		$data = array(
-			'user' => array( 'email' => 'alice@example.com' ),
-		);
-		$this->assertSame( 'alice@example.com', Baton_Input_Mapper::get_value_at_path( $data, 'user.email' ) );
-	}
-
-	public function test_get_value_at_path_array_index(): void {
-		$data = array(
-			'items' => array(
-				array( 'id' => 101 ),
-				array( 'id' => 202 ),
-			),
-		);
-		$this->assertSame( 202, Baton_Input_Mapper::get_value_at_path( $data, 'items.1.id' ) );
-	}
-
-	public function test_get_value_at_path_missing_key_returns_null(): void {
-		$data = array( 'name' => 'Alice' );
-		$this->assertNull( Baton_Input_Mapper::get_value_at_path( $data, 'email' ) );
-	}
-
-	public function test_get_value_at_path_missing_nested_key_returns_null(): void {
-		$data = array( 'user' => array( 'name' => 'Alice' ) );
-		$this->assertNull( Baton_Input_Mapper::get_value_at_path( $data, 'user.email' ) );
-	}
-
 	public function test_get_value_at_path_empty_path_returns_whole_data(): void {
 		$data = array( 'name' => 'Alice' );
 		$this->assertSame( $data, Baton_Input_Mapper::get_value_at_path( $data, '' ) );
@@ -481,39 +451,6 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$arr = array( 'a', 'b' );
 		$this->assertSame( $arr, Baton_Input_Mapper::coerce_value( $arr ) );
 		$this->assertNull( Baton_Input_Mapper::coerce_value( null ) );
-	}
-
-	public function test_apply_maps_from_previous_output(): void {
-		$mappings = array(
-			array(
-				'source' => 'previous',
-				'path'   => 'plan_id',
-				'target' => 'plan_id',
-			),
-		);
-		$previous = array( 'plan_id' => 999 );
-
-		$result = Baton_Input_Mapper::apply_mappings( array(), $mappings, $previous );
-
-		$this->assertSame( array( 'plan_id' => 999 ), $result['input'] );
-		$this->assertSame( array(), $result['warnings'] );
-	}
-
-	public function test_apply_maps_nested_path_from_previous_output(): void {
-		$mappings = array(
-			array(
-				'source' => 'previous',
-				'path'   => 'user.email',
-				'target' => 'email',
-			),
-		);
-		$previous = array(
-			'user' => array( 'email' => 'bob@example.com' ),
-		);
-
-		$result = Baton_Input_Mapper::apply_mappings( array(), $mappings, $previous );
-
-		$this->assertSame( array( 'email' => 'bob@example.com' ), $result['input'] );
 	}
 
 	public function test_apply_maps_from_initial_input(): void {
@@ -601,22 +538,6 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 			),
 			$result['input']
 		);
-	}
-
-	public function test_apply_mappings_missing_path_produces_warning(): void {
-		$mappings = array(
-			array(
-				'source' => 'previous',
-				'path'   => 'nonexistent',
-				'target' => 'out_field',
-			),
-		);
-
-		$result = Baton_Input_Mapper::apply_mappings( array(), $mappings, array( 'other' => 1 ) );
-
-		$this->assertSame( array(), $result['input'] );
-		$this->assertCount( 1, $result['warnings'] );
-		$this->assertStringContainsString( 'nonexistent', $result['warnings'][0] );
 	}
 
 	public function test_apply_mappings_null_previous_produces_warning(): void {
@@ -769,7 +690,7 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		);
 		$previous     = array( 'user' => 'Alice' );
 
-		$result = Baton_Input_Mapper::resolve_input( $input_schema, array(), $mappings, $previous );
+		$result = Baton_Workflow_Runner::resolve_step_input( array(), false, $previous, array(), $mappings, $input_schema );
 
 		$this->assertSame( array( 'name' => 'Alice' ), $result['input'] );
 	}
@@ -785,7 +706,7 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		);
 		$previous     = array( 'value' => 'hello' );
 
-		$result = Baton_Input_Mapper::resolve_input( $input_schema, null, $mappings, $previous );
+		$result = Baton_Workflow_Runner::resolve_step_input( null, false, $previous, array(), $mappings, $input_schema );
 
 		$this->assertSame( 'hello', $result['input'] );
 	}
@@ -974,25 +895,6 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( 'user.email', Baton_Input_Mapper::sanitize_path( 'user..email' ) );
 	}
 
-	public function test_schema_property_keys_returns_keys(): void {
-		$schema = array(
-			'properties' => array(
-				'name'  => array( 'type' => 'string' ),
-				'email' => array( 'type' => 'string' ),
-			),
-		);
-
-		$this->assertSame( array( 'name', 'email' ), Baton_Input_Mapper::schema_property_keys( $schema ) );
-	}
-
-	public function test_schema_property_keys_no_properties_returns_empty(): void {
-		$this->assertSame( array(), Baton_Input_Mapper::schema_property_keys( array( 'type' => 'object' ) ) );
-	}
-
-	public function test_schema_property_keys_empty_schema_returns_empty(): void {
-		$this->assertSame( array(), Baton_Input_Mapper::schema_property_keys( array() ) );
-	}
-
 	public function test_interpolate_string_resolves_previous_and_initial_tokens(): void {
 		$previous = array(
 			'order_number' => 1042,
@@ -1148,28 +1050,26 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( 'Hello World', $scalar['input'] );
 	}
 
-	public function test_resolve_input_interpolates_scalar_string_and_preserves_mapping_safety(): void {
-		$scalar_res = Baton_Input_Mapper::resolve_input(
-			array( 'type' => 'string' ),
+	public function test_resolve_step_input_interpolates_scalar_string_and_preserves_mapping_safety(): void {
+		$scalar_res = Baton_Workflow_Runner::resolve_step_input(
 			'{{previous.count}}',
+			false,
+			array( 'count' => 42 ),
 			array(),
-			array( 'count' => 42 )
+			array(),
+			array( 'type' => 'string' )
 		);
 		$this->assertSame( '42', $scalar_res['input'] );
 		$this->assertSame( array(), $scalar_res['warnings'] );
 
 		// Mapped runtime data containing Baton-like braces must never be interpolated.
-		$obj_res = Baton_Input_Mapper::resolve_input(
-			array(
-				'type'       => 'object',
-				'properties' => array(
-					'summary' => array( 'type' => 'string' ),
-					'raw'     => array( 'type' => 'string' ),
-				),
-			),
+		$obj_res = Baton_Workflow_Runner::resolve_step_input(
 			array(
 				'summary' => 'Note: {{previous.note}}',
 			),
+			false,
+			array( 'note' => '{{initial.secret}}' ),
+			array( 'secret' => 'TOP_SECRET' ),
 			array(
 				array(
 					'source' => 'previous',
@@ -1177,8 +1077,13 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 					'target' => 'raw',
 				),
 			),
-			array( 'note' => '{{initial.secret}}' ),
-			array( 'secret' => 'TOP_SECRET' )
+			array(
+				'type'       => 'object',
+				'properties' => array(
+					'summary' => array( 'type' => 'string' ),
+					'raw'     => array( 'type' => 'string' ),
+				),
+			)
 		);
 
 		$this->assertSame( 'Note: {{initial.secret}}', $obj_res['input']['summary'] );

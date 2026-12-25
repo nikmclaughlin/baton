@@ -33,6 +33,7 @@ declare( strict_types=1 );
 class Test_External_Execution extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Administrator user ID (the only role allowed to run workflows).
@@ -40,14 +41,6 @@ class Test_External_Execution extends WP_UnitTestCase {
 	 * @var int
 	 */
 	private int $admin_user_id = 0;
-
-	/**
-	 * Post IDs created during a test (deleted in tear_down because table DDL
-	 * commits WP_UnitTestCase's open transaction).
-	 *
-	 * @var array<int, int>
-	 */
-	private array $created_post_ids = array();
 
 	/**
 	 * User IDs created during a test (deleted in tear_down).
@@ -65,14 +58,7 @@ class Test_External_Execution extends WP_UnitTestCase {
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 
 		$this->admin_user_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
 		$this->created_user_ids[] = $this->admin_user_id;
@@ -83,12 +69,7 @@ class Test_External_Execution extends WP_UnitTestCase {
 	 * Runs after each test.
 	 */
 	public function tear_down(): void {
-		foreach ( $this->created_post_ids as $post_id ) {
-			if ( get_post( $post_id ) ) {
-				wp_delete_post( $post_id, true );
-			}
-		}
-		$this->created_post_ids = array();
+		$this->cleanup_created_workflows();
 
 		foreach ( $this->created_user_ids as $user_id ) {
 			if ( get_userdata( $user_id ) ) {
@@ -674,17 +655,15 @@ class Test_External_Execution extends WP_UnitTestCase {
 		}
 	}
 
-	public function test_request_attribute_is_set_during_dispatch_and_restored_after_exception(): void {
+	public function test_rest_triggered_flag_is_set_during_dispatch_and_cleared_after_exception(): void {
 		$ability_name = Baton_Workflow_Abilities::get_ability_name( 999 );
 		$request      = new WP_REST_Request( 'POST', '/wp-abilities/v1/abilities/' . $ability_name . '/run' );
 		$request->set_attributes( array( 'existing' => 'keep' ) );
 
-		$observed_attr      = null;
 		$observed_triggered = false;
 
 		$handler = array(
-			'callback' => static function ( WP_REST_Request $req ) use ( $ability_name, &$observed_attr, &$observed_triggered ): void {
-				$observed_attr      = $req->get_attributes()[ Baton_External_Execution::REQUEST_ATTRIBUTE ] ?? null;
+			'callback' => static function () use ( $ability_name, &$observed_triggered ): void {
 				$observed_triggered = Baton_External_Execution::is_rest_triggered( $ability_name );
 				throw new RuntimeException( 'Handler failure.' );
 			},
@@ -698,7 +677,6 @@ class Test_External_Execution extends WP_UnitTestCase {
 		}
 
 		$this->assertInstanceOf( RuntimeException::class, $caught );
-		$this->assertSame( $ability_name, $observed_attr );
 		$this->assertTrue( $observed_triggered );
 		$this->assertFalse( Baton_External_Execution::is_rest_triggered( $ability_name ) );
 		$this->assertSame( array( 'existing' => 'keep' ), $request->get_attributes() );
@@ -720,33 +698,7 @@ class Test_External_Execution extends WP_UnitTestCase {
 	 * @return int Post ID.
 	 */
 	private function create_published_workflow( array $surfaces = array(), array $definition = array() ): int {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
-				'post_title'  => 'Exposed workflow',
-				'post_status' => 'publish',
-			)
-		);
-		$this->created_post_ids[] = $post_id;
-
-		if ( empty( $definition ) ) {
-			$definition = array(
-				'steps' => array(
-					array(
-						'ability' => 'baton-test/echo',
-						'input'   => array( 'hello' => 'world' ),
-					),
-				),
-			);
-		}
-
-		Baton_Workflow_CPT::save_definition( $post_id, $definition );
-
-		if ( ! empty( $surfaces ) ) {
-			Baton_Workflow_CPT::save_surfaces( $post_id, $surfaces );
-		}
-
-		return $post_id;
+		return $this->create_workflow_fixture( 'Exposed workflow', $surfaces, 'publish', $definition );
 	}
 
 	/**
@@ -767,28 +719,6 @@ class Test_External_Execution extends WP_UnitTestCase {
 		$request->set_body( (string) wp_json_encode( array( 'input' => $input ) ) );
 
 		return rest_do_request( $request );
-	}
-
-	/**
-	 * Set the simulated cookie-auth state for REST requests.
-	 *
-	 * Core's rest_cookie_check_errors() reads $wp_rest_auth_cookie: true
-	 * means a logged-in cookie was validated; null means another auth
-	 * scheme (application password) authenticated the request.
-	 *
-	 * @param bool|null $state Cookie-auth state.
-	 */
-	private function set_rest_cookie_auth( ?bool $state ): void {
-		$GLOBALS['wp_rest_auth_cookie'] = $state;
-	}
-
-	/**
-	 * Declares the _doing_it_wrong notices the 6.9 registry emits when Baton
-	 * attempts save-time (save_post) ability registration.
-	 */
-	private function expect_save_time_ability_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 	}
 
 	/**

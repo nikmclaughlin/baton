@@ -13,19 +13,18 @@ declare( strict_types=1 );
  */
 class Test_Structural_Dag extends WP_UnitTestCase {
 
+	use Baton_Test_Workflow_Helper_Trait;
+
 	public function set_up(): void {
 		parent::set_up();
 
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 	}
 
 	public function tear_down(): void {
-		$GLOBALS['wp_rest_auth_cookie'] = null;
+		$this->set_rest_cookie_auth( null );
 		parent::tear_down();
 	}
 
@@ -478,8 +477,7 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 	// ──────────────────────────────────────────────────────────────
 
 	public function test_multi_sink_workflow_returns_step_id_map_and_object_output_schema(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 
 		$definition = array(
 			'steps' => array(
@@ -598,8 +596,7 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 	}
 
 	public function test_single_sink_reordered_dag_infers_output_schema_from_true_sink(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 
 		// Step 0 is the true sink (uppercase -> string), while step 1 is the root (echo -> object).
 		$definition = array(
@@ -781,10 +778,9 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 	// ──────────────────────────────────────────────────────────────
 
 	public function test_rest_save_and_run_round_trip_with_persisted_edges_and_warnings(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		$this->expect_save_time_ability_notices();
 
-		$GLOBALS['wp_rest_auth_cookie'] = true;
+		$this->set_rest_cookie_auth( true );
 
 		$dag_def = array(
 			'initial_input' => array( 'seed' => 5 ),

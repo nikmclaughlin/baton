@@ -14,6 +14,7 @@ declare( strict_types=1 );
 class Test_Run_Viewer extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Workflow post ID under test.
@@ -31,10 +32,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
-		// Creating a published workflow post triggers the WP 6.9
-		// registration gate on the save_post hook (unregister + register).
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->expect_save_time_ability_notices();
 
 		wp_set_current_user( 1 );
 
@@ -113,9 +111,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		self::seed_runs();
 		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-latest', '<b>injected</b>', str_repeat( 'A', 1000 ), 'step-2' );
 
-		ob_start();
-		Baton_Run_Viewer::render( $this->workflow_id );
-		$html = (string) ob_get_clean();
+		$html = Baton_Run_Viewer::viewer_markup( $this->workflow_id );
 
 		// Newest run first.
 		$this->assertLessThan(
@@ -158,38 +154,20 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 	 * Short values render inline; the empty workflow renders a calm empty state.
 	 */
 	public function test_render_empty_state_and_inline_values(): void {
-		ob_start();
-		Baton_Run_Viewer::render( $this->workflow_id );
-		$html = (string) ob_get_clean();
+		$html = Baton_Run_Viewer::viewer_markup( $this->workflow_id );
 
 		$this->assertStringContainsString( 'baton-runs-panel__empty', $html );
 		$this->assertStringNotContainsString( 'baton-run__row', $html );
 
 		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-1', 'short', 'world', '' );
 
-		ob_start();
-		Baton_Run_Viewer::render( $this->workflow_id );
-		$html = (string) ob_get_clean();
+		$html = Baton_Run_Viewer::viewer_markup( $this->workflow_id );
 
 		$this->assertStringContainsString( '<details class="baton-run">', $html );
 		$this->assertStringContainsString( '<summary class="baton-run__header">', $html );
 		$this->assertStringContainsString( 'baton-run__value-inline', $html );
 		$this->assertStringContainsString( 'world', $html );
 		$this->assertStringNotContainsString( '<details class="baton-run__value">', $html );
-	}
-
-	/**
-	 * The viewer is manage_options only.
-	 */
-	public function test_render_requires_manage_options(): void {
-		self::seed_runs();
-		wp_set_current_user( 0 );
-
-		ob_start();
-		Baton_Run_Viewer::render( $this->workflow_id );
-		$html = (string) ob_get_clean();
-
-		$this->assertSame( '', $html );
 	}
 
 	/**
@@ -315,9 +293,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$oversized = str_repeat( 'A', Baton_Run_Viewer::VALUE_DISPLAY_MAX + 2000 );
 		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-big', 'big', $oversized, '' );
 
-		ob_start();
-		Baton_Run_Viewer::render( $this->workflow_id );
-		$html = (string) ob_get_clean();
+		$html = Baton_Run_Viewer::viewer_markup( $this->workflow_id );
 
 		$this->assertStringContainsString( '(value truncated for display)', $html );
 		$this->assertStringNotContainsString( str_repeat( 'A', Baton_Run_Viewer::VALUE_DISPLAY_MAX + 50 ), $html );

@@ -24,36 +24,15 @@ final class Baton_Save_Output_Ability {
 	 * @return array<string, mixed>
 	 */
 	public static function args(): array {
-		$args = array(
-			'label'               => __( 'Save output', 'baton' ),
-			'description'         => __( 'Saves a value under a reusable label so later steps (or later runs) can load it.', 'baton' ),
-			'category'            => Baton_Utility_Abilities::CATEGORY,
-			'input_schema'        => self::input_schema(),
-			'output_schema'       => Baton_Utility_Abilities::save_output_schema(),
-			'execute_callback'    => static function ( $input = null ) {
+		return Baton_Utility_Abilities::build_args(
+			__( 'Save output', 'baton' ),
+			__( 'Saves a value under a reusable label so later steps (or later runs) can load it.', 'baton' ),
+			self::input_schema(),
+			Baton_Utility_Abilities::save_output_schema(),
+			static function ( $input = null ) {
 				return self::execute( $input );
-			},
-			'permission_callback' => static function (): bool {
-				return Baton_Utility_Abilities::can_manage_options();
-			},
-			'meta'                => array(
-				'annotations'  => array(
-					'readonly'    => false,
-					'destructive' => false,
-					'idempotent'  => false,
-				),
-				'show_in_rest' => false,
-			),
+			}
 		);
-
-		// WP 7.2+: machine-readable capability declaration for permission-aware
-		// discovery. The permission_callback stays the enforced check on every
-		// supported version (WP 6.9 floor).
-		if ( Baton_Utility_Abilities::supports_required_capabilities() ) {
-			$args['required_capabilities'] = array( Baton_Utility_Abilities::PERMISSION );
-		}
-
-		return $args;
 	}
 
 	/**
@@ -75,38 +54,23 @@ final class Baton_Save_Output_Ability {
 	 * @return array<string, mixed>|WP_Error Row summary on success.
 	 */
 	public static function execute( $input = null ) {
-		$data = Baton_Utility_Abilities::input_data( $input );
-
-		$label = Baton_Utility_Abilities::label_from( $data );
-		if ( '' === $label ) {
-			return new WP_Error(
-				'baton_save_output_label_required',
-				__( 'Saving output requires a non-empty label.', 'baton' )
-			);
-		}
-
-		$saved = Baton_Saved_Values::append(
+		return Baton_Utility_Abilities::execute_save(
+			$input,
 			Baton_Saved_Values::KIND_SAVE,
-			Baton_Utility_Abilities::workflow_id_from( $data ),
-			Baton_Utility_Abilities::context_from( $data, 'run_id' ),
-			$label,
-			$data['value'] ?? null,
-			Baton_Utility_Abilities::context_from( $data, 'step_id' )
-		);
-
-		if ( null === $saved['id'] ) {
-			return new WP_Error(
-				'baton_save_output_failed',
-				__( 'The saved output could not be written.', 'baton' ) . Baton_Utility_Abilities::storage_error_suffix()
-			);
-		}
-
-		return array(
-			'id'        => $saved['id'],
-			'label'     => $label,
-			'run_id'    => Baton_Utility_Abilities::context_from( $data, 'run_id' ),
-			'kind'      => Baton_Saved_Values::KIND_SAVE,
-			'truncated' => $saved['truncated'],
+			static function ( int $workflow_id, string $run_id, string $label, $value, string $step_id ): array {
+				return Baton_Saved_Values::append(
+					Baton_Saved_Values::KIND_SAVE,
+					$workflow_id,
+					$run_id,
+					$label,
+					$value,
+					$step_id
+				);
+			},
+			'baton_save_output_label_required',
+			__( 'Saving output requires a non-empty label.', 'baton' ),
+			'baton_save_output_failed',
+			__( 'The saved output could not be written.', 'baton' )
 		);
 	}
 }

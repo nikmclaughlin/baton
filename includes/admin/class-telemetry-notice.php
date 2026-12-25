@@ -141,7 +141,7 @@ final class Baton_Telemetry_Notice {
 	 * and, while consent is unset, the dismissible consent card.
 	 */
 	public static function render_notices(): void {
-		if ( ! self::can_render() ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
 
@@ -214,7 +214,7 @@ final class Baton_Telemetry_Notice {
 	 * action link, so admins can change their mind anytime.
 	 */
 	public static function render_toggle(): void {
-		if ( ! self::can_render() ) {
+		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
 
@@ -230,35 +230,6 @@ final class Baton_Telemetry_Notice {
 			<a href="<?php echo esc_url( $on ? $opt_out_url : $opt_in_url ); ?>"><?php echo esc_html( $on ? __( 'Turn off', 'baton' ) : __( 'Turn on', 'baton' ) ); ?></a>
 		</p>
 		<?php
-	}
-
-	/**
-	 * Whether the list screen is the current request (Baton's list page,
-	 * i.e. tools.php?page=baton without action=edit|new). The Studio edit
-	 * screen never renders notices.
-	 *
-	 * @return bool
-	 */
-	public static function is_list_screen(): bool {
-		global $pagenow;
-
-		$current = isset( $pagenow ) ? (string) $pagenow : '';
-
-		if ( 'tools.php' !== $current ) {
-			return false;
-		}
-
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- screen routing only.
-		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : '';
-
-		if ( Baton_Admin::PAGE_SLUG !== $page ) {
-			return false;
-		}
-
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- screen routing only.
-		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : '';
-
-		return ! in_array( $action, array( 'edit', 'new' ), true );
 	}
 
 	/**
@@ -280,15 +251,6 @@ final class Baton_Telemetry_Notice {
 		}
 
 		return false;
-	}
-
-	/**
-	 * Whether the current user has the permission and the screen to render.
-	 *
-	 * @return bool
-	 */
-	private static function can_render(): bool {
-		return current_user_can( 'manage_options' ) && self::is_list_screen();
 	}
 
 	/**

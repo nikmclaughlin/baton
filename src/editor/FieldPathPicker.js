@@ -533,66 +533,68 @@ export default function FieldPathPicker( {
 
 			<div className="baton-token-picker__list">
 				{ isInsert &&
-					( filteredGroups.length > 0 ? (
-						filteredGroups.map( ( group ) => {
-							const open = isSectionOpen( group );
-							return (
-								<div
-									key={ group.id }
-									className="baton-token-picker__section"
-								>
-									<button
-										type="button"
-										className="baton-token-picker__section-toggle"
-										aria-expanded={ open }
-										onClick={ () => toggleSection( group ) }
+					( filteredGroups.length > 0
+						? filteredGroups.map( ( group ) => {
+								const open = isSectionOpen( group );
+								return (
+									<div
+										key={ group.id }
+										className="baton-token-picker__section"
 									>
-										<span
-											className={ `baton-token-tree__chevron${
-												open ? ' is-open' : ''
-											}` }
-											aria-hidden="true"
+										<button
+											type="button"
+											className="baton-token-picker__section-toggle"
+											aria-expanded={ open }
+											onClick={ () =>
+												toggleSection( group )
+											}
 										>
-											{ ChevronRightIcon }
-										</span>
-										<span className="baton-token-picker__section-title">
-											{ group.label }
-										</span>
-										<span className="baton-token-tree__count">
-											{ group.leafCount }
-										</span>
-									</button>
-									{ open && (
-										<div className="baton-token-picker__section-body">
-											<FieldTreeBranch
-												nodes={ group.tree || [] }
-												depth={ 0 }
-												mode="insert"
-												expandedNodes={ expandedNodes }
-												forceExpand={ Boolean(
-													needle
-												) }
-												onToggleNode={ toggleTreeNode }
-												onSelectItem={ ( token ) =>
-													commitSelection(
-														token,
-														onClose
-													)
-												}
-												onPreviewItem={ setPreviewItem }
-											/>
-										</div>
-									) }
-								</div>
-							);
-						} )
-					) : (
-						<p className="baton-token-picker__empty">
-							{ needle
-								? __( 'No matching fields found.', 'baton' )
-								: resolvedEmptyMessage }
-						</p>
-					) ) }
+											<span
+												className={ `baton-token-tree__chevron${
+													open ? ' is-open' : ''
+												}` }
+												aria-hidden="true"
+											>
+												{ ChevronRightIcon }
+											</span>
+											<span className="baton-token-picker__section-title">
+												{ group.label }
+											</span>
+											<span className="baton-token-tree__count">
+												{ group.leafCount }
+											</span>
+										</button>
+										{ open && (
+											<div className="baton-token-picker__section-body">
+												<FieldTreeBranch
+													nodes={ group.tree || [] }
+													depth={ 0 }
+													mode="insert"
+													expandedNodes={
+														expandedNodes
+													}
+													forceExpand={ Boolean(
+														needle
+													) }
+													onToggleNode={
+														toggleTreeNode
+													}
+													onSelectItem={ ( token ) =>
+														commitSelection(
+															token,
+															onClose
+														)
+													}
+													onPreviewItem={
+														setPreviewItem
+													}
+												/>
+											</div>
+										) }
+									</div>
+								);
+						  } )
+						: null ) }
 
 				{ ! isInsert &&
 					( filteredSelectTree.length > 0 ? (
@@ -626,13 +628,17 @@ export default function FieldPathPicker( {
 								onPreviewItem={ setPreviewItem }
 							/>
 						</div>
-					) : (
-						<p className="baton-token-picker__empty">
-							{ needle
-								? __( 'No matching fields found.', 'baton' )
-								: resolvedEmptyMessage }
-						</p>
-					) ) }
+					) : null ) }
+
+				{ ( isInsert
+					? filteredGroups.length === 0
+					: filteredSelectTree.length === 0 ) && (
+					<p className="baton-token-picker__empty">
+						{ needle
+							? __( 'No matching fields found.', 'baton' )
+							: resolvedEmptyMessage }
+					</p>
+				) }
 			</div>
 
 			<div className="baton-token-picker__preview" aria-live="polite">

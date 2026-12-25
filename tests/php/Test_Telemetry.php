@@ -18,27 +18,7 @@ declare( strict_types=1 );
  */
 class Test_Telemetry extends WP_UnitTestCase {
 
-	/**
-	 * Fake ingest endpoint URL used with the baton_telemetry_endpoint filter.
-	 *
-	 * @var string
-	 */
-	private const FAKE_ENDPOINT = 'https://telemetry.example.com/telemetry';
-
-	/**
-	 * Captured outbound requests: array of url/raw body/decoded payload.
-	 *
-	 * @var array<int, array<string, mixed>>
-	 */
-	private $requests = array();
-
-	/**
-	 * Flushed request list: URLs/raw/decoded bodies sent during the most
-	 * recent flush_events() call.
-	 *
-	 * @var array<int, array<string, mixed>>
-	 */
-	private $flushed_requests = array();
+	use Baton_Test_Telemetry_Trait;
 
 	/**
 	 * Saved admin email (restored in tear_down).
@@ -53,17 +33,12 @@ class Test_Telemetry extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		$this->requests            = array();
-		$this->flushed_requests    = array();
+		$this->requests             = array();
+		$this->flushed_requests     = array();
 		$this->original_admin_email = null;
 
 		$this->delete_telemetry_state();
-		Baton_Telemetry::reset_for_tests();
-
-		remove_all_filters( 'baton_telemetry_endpoint' );
-		remove_all_filters( 'baton_telemetry_disabled' );
-		remove_all_filters( 'baton_telemetry_default_enabled' );
-		remove_all_filters( 'pre_http_request' );
+		$this->reset_telemetry_filters();
 	}
 
 	/**
@@ -71,98 +46,14 @@ class Test_Telemetry extends WP_UnitTestCase {
 	 */
 	public function tear_down(): void {
 		$this->delete_telemetry_state();
-		Baton_Telemetry::reset_for_tests();
 
 		if ( null !== $this->original_admin_email ) {
 			update_option( 'admin_email', $this->original_admin_email );
 		}
 
-		remove_all_filters( 'baton_telemetry_endpoint' );
-		remove_all_filters( 'baton_telemetry_disabled' );
-		remove_all_filters( 'baton_telemetry_default_enabled' );
-		remove_all_filters( 'pre_http_request' );
+		$this->reset_telemetry_filters();
 
 		parent::tear_down();
-	}
-
-	/**
-	 * Delete every telemetry option, transient, and scheduled cron event.
-	 */
-	private function delete_telemetry_state(): void {
-		delete_option( Baton_Telemetry::OPTION_CONSENT );
-		delete_option( Baton_Telemetry::OPTION_SITE_ID );
-		delete_option( Baton_Telemetry::OPTION_MILESTONES );
-		delete_option( Baton_Telemetry::OPTION_COUNTERS );
-		delete_transient( Baton_Telemetry::TRANSIENT_LAST_PING );
-		wp_clear_scheduled_hook( Baton_Telemetry::CRON_HOOK );
-	}
-
-	/**
-	 * Enable telemetry by supplying an endpoint through the filter seam.
-	 */
-	private function enable_endpoint(): void {
-		add_filter(
-			'baton_telemetry_endpoint',
-			function () {
-				return self::FAKE_ENDPOINT;
-			}
-		);
-	}
-
-	/**
-	 * Install the pre_http_request capture. Every captured request stores
-	 * the URL, raw body, and decoded JSON payload (null on decode failure).
-	 */
-	private function capture_requests(): void {
-		add_filter(
-			'pre_http_request',
-			function ( $preempt, $parsed_args, $url ) {
-				$raw = ( isset( $parsed_args['body'] ) && is_scalar( $parsed_args['body'] ) )
-					? (string) $parsed_args['body']
-					: '';
-
-				$this->requests[] = array(
-					'url'  => (string) $url,
-					'raw'  => $raw,
-					'body' => '' !== $raw ? json_decode( $raw, true ) : null,
-				);
-
-				return array(
-					'headers'  => array(),
-					'body'     => '',
-					'response' => array(
-						'code'    => 204,
-						'message' => 'No Content',
-					),
-				);
-			},
-			10,
-			3
-		);
-	}
-
-	/**
-	 * Flush the telemetry queue and return the event names that were sent.
-	 * The request payloads stay available through flushed_requests() until
-	 * the next flush.
-	 *
-	 * @return array<int, string> Sent event names in order.
-	 */
-	private function flush_events(): array {
-		Baton_Telemetry::flush();
-
-		$this->flushed_requests = $this->requests;
-		$this->requests         = array();
-
-		$events = array();
-		foreach ( $this->flushed_requests as $request ) {
-			$body     = $request['body'];
-			$events[] = ( is_array( $body ) && isset( $body['event'] ) && is_string( $body['event'] ) )
-				? $body['event']
-				: 'unknown-event';
-		}
-
-		return $events;
 	}
 
 	/**
@@ -172,15 +63,6 @@ class Test_Telemetry extends WP_UnitTestCase {
 	 */
 	private function flushed_requests(): array {
 		return $this->flushed_requests;
-	}
-
-	/**
-	 * Count outbound requests without flushing.
-	 *
-	 * @return int
-	 */
-	private function request_count(): int {
-		return count( $this->requests );
 	}
 
 	/**
@@ -330,7 +212,7 @@ class Test_Telemetry extends WP_UnitTestCase {
 
 		$this->enable_endpoint();
 
-		$this->assertSame( self::FAKE_ENDPOINT, Baton_Telemetry::get_endpoint() );
+		$this->assertSame( $this->fake_telemetry_endpoint, Baton_Telemetry::get_endpoint() );
 	}
 
 	/**

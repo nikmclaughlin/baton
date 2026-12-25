@@ -23,27 +23,8 @@ declare( strict_types=1 );
 class Test_Telemetry_Integration extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
-
-	/**
-	 * Fake ingest endpoint URL used with the baton_telemetry_endpoint filter.
-	 *
-	 * @var string
-	 */
-	private const FAKE_ENDPOINT = 'https://telemetry.example.com/telemetry';
-
-	/**
-	 * Captured outbound requests: URL, raw body, and decoded payload.
-	 *
-	 * @var array<int, array<string, mixed>>
-	 */
-	private $requests = array();
-
-	/**
-	 * Requests flushed by the most recent flush_events() call.
-	 *
-	 * @var array<int, array<string, mixed>>
-	 */
-	private $flushed_requests = array();
+	use Baton_Test_Telemetry_Trait;
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Runs before each test: clean telemetry state, enable the endpoint,
@@ -52,10 +33,6 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
 		// Channel log methods append saved-values rows; keep the table
@@ -63,31 +40,19 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 
 		$this->requests         = array();
 		$this->flushed_requests = array();
 
 		$this->delete_telemetry_state();
-		Baton_Telemetry::reset_for_tests();
-
-		remove_all_filters( 'baton_telemetry_endpoint' );
-		remove_all_filters( 'baton_telemetry_disabled' );
-		remove_all_filters( 'baton_telemetry_default_enabled' );
-		remove_all_filters( 'pre_http_request' );
+		$this->reset_telemetry_filters();
 
 		$this->enable_endpoint();
 		$this->capture_requests();
 
 		// Simulate the browser auth handshake for REST dispatches.
-		$GLOBALS['wp_rest_auth_cookie'] = true;
+		$this->set_rest_cookie_auth( true );
 	}
 
 	/**
@@ -97,121 +62,11 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		$this->drop_baton_table();
 
 		$this->delete_telemetry_state();
-		Baton_Telemetry::reset_for_tests();
+		$this->reset_telemetry_filters();
 
-		remove_all_filters( 'baton_telemetry_endpoint' );
-		remove_all_filters( 'baton_telemetry_disabled' );
-		remove_all_filters( 'baton_telemetry_default_enabled' );
-		remove_all_filters( 'pre_http_request' );
-
-		$GLOBALS['wp_rest_auth_cookie'] = null;
+		$this->set_rest_cookie_auth( null );
 
 		parent::tear_down();
-	}
-
-	/**
-	 * Deleting telemetry state between tests (options, transient, cron).
-	 */
-	private function delete_telemetry_state(): void {
-		delete_option( Baton_Telemetry::OPTION_CONSENT );
-		delete_option( Baton_Telemetry::OPTION_SITE_ID );
-		delete_option( Baton_Telemetry::OPTION_MILESTONES );
-		delete_option( Baton_Telemetry::OPTION_COUNTERS );
-		delete_transient( Baton_Telemetry::TRANSIENT_LAST_PING );
-		wp_clear_scheduled_hook( Baton_Telemetry::CRON_HOOK );
-	}
-
-	/**
-	 * Enable telemetry by supplying an endpoint through the filter seam.
-	 */
-	private function enable_endpoint(): void {
-		add_filter(
-			'baton_telemetry_endpoint',
-			function () {
-				return self::FAKE_ENDPOINT;
-			}
-		);
-	}
-
-	/**
-	 * Install the pre_http_request capture.
-	 */
-	private function capture_requests(): void {
-		add_filter(
-			'pre_http_request',
-			function ( $preempt, $parsed_args, $url ) {
-				$raw = ( isset( $parsed_args['body'] ) && is_scalar( $parsed_args['body'] ) )
-					? (string) $parsed_args['body']
-					: '';
-
-				$this->requests[] = array(
-					'url'  => (string) $url,
-					'raw'  => $raw,
-					'body' => '' !== $raw ? json_decode( $raw, true ) : null,
-				);
-
-				return array(
-					'headers'  => array(),
-					'body'     => '',
-					'response' => array(
-						'code'    => 204,
-						'message' => 'No Content',
-					),
-				);
-			},
-			10,
-			3
-		);
-	}
-
-	/**
-	 * Flush the telemetry queue and return the event names that were sent.
-	 *
-	 * @return array<int, string> Sent event names in order.
-	 */
-	private function flush_events(): array {
-		Baton_Telemetry::flush();
-
-		$this->flushed_requests = $this->requests;
-		$this->requests         = array();
-
-		$events = array();
-		foreach ( $this->flushed_requests as $request ) {
-			$body     = $request['body'];
-			$events[] = ( is_array( $body ) && isset( $body['event'] ) && is_string( $body['event'] ) )
-				? $body['event']
-				: 'unknown-event';
-		}
-
-		return $events;
-	}
-
-	/**
-	 * Count outbound requests without flushing.
-	 *
-	 * @return int
-	 */
-	private function request_count(): int {
-		return count( $this->requests );
-	}
-
-	/**
-	 * Count outbound requests after a flush (requests sent during it).
-	 *
-	 * @return int
-	 */
-	private function flushed_request_count(): int {
-		return count( $this->flushed_requests );
-	}
-
-	/**
-	 * The WP 6.9 registration-gate notices a published-workflow save fires
-	 * outside wp_abilities_api_init (unregister on every save; the
-	 * wp_register_ability no-op on publishing).
-	 */
-	private function expect_publish_save_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 	}
 
 	/**
@@ -221,7 +76,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	 * @return int Post ID.
 	 */
 	private function create_workflow( string $title = 'Telemetry workflow' ): int {
-		$this->expect_publish_save_notices();
+		$this->expect_save_time_ability_notices();
 
 		$post_id = (int) wp_insert_post(
 			array(
@@ -261,7 +116,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	 * @param array<int, string>|null $surfaces Surfaces param (null = stored map).
 	 */
 	private function persist_published( int $post_id, array $definition, ?array $surfaces = null ): void {
-		$this->expect_publish_save_notices();
+		$this->expect_save_time_ability_notices();
 
 		Baton_Admin::persist_workflow( $post_id, $definition, '{}', $surfaces );
 	}
@@ -459,12 +314,12 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Baton_External_Execution::log_cli_run() counts the cli channel.
+	 * Baton_External_Execution::log_run( 'cli', ... ) counts the cli channel.
 	 */
 	public function test_log_cli_run_counts_cli_channel(): void {
 		$post_id = $this->create_workflow();
 
-		Baton_External_Execution::log_cli_run( $post_id, array(), $this->channel_report( 'run-cli-1' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_CLI, $post_id, array(), $this->channel_report( 'run-cli-1' ) );
 
 		$this->assertSame(
 			array(
@@ -485,13 +340,13 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	}
 
 	/**
-	 * log_rest_run() and log_mcp_run() count their own channels.
+	 * log_run() counts rest and mcp channels separately.
 	 */
 	public function test_log_rest_and_mcp_runs_count_their_channels(): void {
 		$post_id = $this->create_workflow();
 
-		Baton_External_Execution::log_rest_run( $post_id, array(), $this->channel_report( 'run-rest-1' ) );
-		Baton_External_Execution::log_mcp_run( $post_id, array(), $this->channel_report( 'run-mcp-1' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_REST, $post_id, array(), $this->channel_report( 'run-rest-1' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_MCP, $post_id, array(), $this->channel_report( 'run-mcp-1' ) );
 
 		$this->assertSame(
 			array(
@@ -508,13 +363,13 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	}
 
 	/**
-	 * log_palette_run() deliberately does not touch telemetry (the palette
+	 * log_run( 'palette', ... ) deliberately does not touch telemetry (the palette
 	 * channel is counted by the run endpoint to avoid double counting).
 	 */
 	public function test_log_palette_run_does_not_increment(): void {
 		$post_id = $this->create_workflow();
 
-		Baton_External_Execution::log_palette_run( $post_id, array(), $this->channel_report( 'run-palette-1' ) );
+		Baton_External_Execution::log_run( 'palette', $post_id, array(), $this->channel_report( 'run-palette-1' ) );
 
 		$this->assertSame( false, get_option( Baton_Telemetry::OPTION_COUNTERS ) );
 		$this->assertSame( false, get_option( Baton_Telemetry::OPTION_MILESTONES ) );
@@ -582,7 +437,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		$definition['steps'][0]['input']['secret'] = 'super-secret-value';
 
 		// Save through persist_workflow.
-		$this->expect_publish_save_notices();
+		$this->expect_save_time_ability_notices();
 		Baton_Admin::persist_workflow( $post_id, $definition, '{}' );
 
 		// Run through the REST endpoint.
@@ -590,9 +445,9 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		$this->assertSame( 200, $response->get_status() );
 
 		// Channel log methods.
-		Baton_External_Execution::log_rest_run( $post_id, array(), $this->channel_report( 'run-rest-2' ) );
-		Baton_External_Execution::log_cli_run( $post_id, array(), $this->channel_report( 'run-cli-2' ) );
-		Baton_External_Execution::log_mcp_run( $post_id, array(), $this->channel_report( 'run-mcp-2' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_REST, $post_id, array(), $this->channel_report( 'run-rest-2' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_CLI, $post_id, array(), $this->channel_report( 'run-cli-2' ) );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_MCP, $post_id, array(), $this->channel_report( 'run-mcp-2' ) );
 
 		// Editor-mode event and the weekly cron hook.
 		Baton_Telemetry::on_editor_mode( 'stack' );

@@ -130,22 +130,14 @@ final class Baton_Telemetry {
 	);
 
 	/**
-	 * Utility abilities reported under uses_utilities (namespace prefixes
-	 * of Baton's own tools).
+	 * Utility abilities reported under uses_utilities.
 	 */
 	private const UTILITY_ABILITIES = array(
-		'baton/save-output',
-		'baton/save-state',
-		'baton/load-output',
-		'baton/log',
+		Baton_Save_Output_Ability::SLUG,
+		Baton_Save_State_Ability::SLUG,
+		Baton_Load_Output_Ability::SLUG,
+		Baton_Log_Ability::SLUG,
 	);
-
-	/**
-	 * External exposure surfaces reported in exposed_by_channel (mirrors
-	 * Baton_Workflow_CPT::AVAILABLE_SURFACES; kept local so this class has
-	 * no hard load-time coupling when the plugin bootstrap did not run).
-	 */
-	private const EXPOSED_SURFACES = array( 'rest', 'cli', 'mcp' );
 
 	/**
 	 * Maximum number of ability namespaces reported per snapshot.
@@ -364,7 +356,7 @@ final class Baton_Telemetry {
 				return 'staging';
 			default:
 				// Production: treat obvious local dev hosts as local.
-				if ( in_array( $host, array( 'localhost', '127.0.0.1' ), true ) || self::ends_with( $host, '.local' ) || self::ends_with( $host, '.test' ) ) {
+				if ( in_array( $host, array( 'localhost', '127.0.0.1' ), true ) || '.local' === substr( $host, -6 ) || '.test' === substr( $host, -5 ) ) {
 					return 'local';
 				}
 
@@ -570,7 +562,7 @@ final class Baton_Telemetry {
 			$fired = self::record_milestone( 'first_workflow_saved' );
 		}
 
-		$clean_surfaces = is_array( $surfaces ) ? array_values( array_intersect( array_map( 'strval', $surfaces ), self::EXPOSED_SURFACES ) ) : array();
+		$clean_surfaces = is_array( $surfaces ) ? array_values( array_intersect( array_map( 'strval', $surfaces ), Baton_Workflow_CPT::AVAILABLE_SURFACES ) ) : array();
 
 		if ( ! empty( $clean_surfaces ) ) {
 			$fired = self::record_milestone(
@@ -797,7 +789,7 @@ final class Baton_Telemetry {
 			'exposed_by_channel' => array(),
 		);
 
-		foreach ( self::EXPOSED_SURFACES as $surface ) {
+		foreach ( Baton_Workflow_CPT::AVAILABLE_SURFACES as $surface ) {
 			$shapes['exposed_by_channel'][ $surface ] = 0;
 		}
 
@@ -838,7 +830,7 @@ final class Baton_Telemetry {
 				$ability = isset( $step['ability'] ) && is_string( $step['ability'] ) ? $step['ability'] : '';
 
 				if ( '' !== $ability ) {
-					if ( 0 === strpos( $ability, 'baton/workflow-' ) ) {
+					if ( 0 === strpos( $ability, Baton_Workflow_Abilities::ABILITY_PREFIX ) ) {
 						$shapes['uses_nesting'] = true;
 					}
 
@@ -892,22 +884,6 @@ final class Baton_Telemetry {
 		}
 
 		return strtolower( trim( $host ) );
-	}
-
-	/**
-	 * Whether a haystack ends with the given suffix (PHP 7.4 compatible).
-	 *
-	 * @param string $haystack Full string.
-	 * @param string $suffix   Suffix to look for.
-	 * @return bool
-	 */
-	private static function ends_with( string $haystack, string $suffix ): bool {
-		$length = strlen( $suffix );
-		if ( 0 === $length ) {
-			return true;
-		}
-
-		return '' !== $haystack && substr( $haystack, -$length ) === $suffix;
 	}
 
 	/**

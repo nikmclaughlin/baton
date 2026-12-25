@@ -640,7 +640,7 @@ final class Baton_Workflow_Runner {
 			return $value;
 		}
 
-		$non_null_types = self::extract_non_null_schema_types( $schema );
+		$non_null_types = Baton_Schema_Paths::extract_non_null_types( $schema );
 
 		if ( array( 'string' ) === $non_null_types ) {
 			return Baton_Input_Mapper::stringify_value( $value );
@@ -673,39 +673,5 @@ final class Baton_Workflow_Runner {
 		}
 
 		return $value;
-	}
-
-	/**
-	 * Extract non-null JSON Schema type strings from a schema fragment.
-	 *
-	 * @param array<string, mixed> $schema Schema fragment.
-	 * @return array<int, string>
-	 */
-	private static function extract_non_null_schema_types( array $schema ): array {
-		$raw_type = $schema['type'] ?? null;
-
-		if ( is_string( $raw_type ) ) {
-			return 'null' === $raw_type ? array() : array( $raw_type );
-		}
-
-		if ( is_array( $raw_type ) ) {
-			$types = array();
-			foreach ( $raw_type as $t ) {
-				if ( is_string( $t ) && 'null' !== $t ) {
-					$types[] = $t;
-				}
-			}
-			return $types;
-		}
-
-		if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
-			return array( 'object' );
-		}
-
-		if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
-			return array( 'array' );
-		}
-
-		return array();
 	}
 }

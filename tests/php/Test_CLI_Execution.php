@@ -19,15 +19,7 @@ declare( strict_types=1 );
 class Test_CLI_Execution extends WP_UnitTestCase {
 
 	use Baton_Test_Table_State_Trait;
-
-	/**
-	 * Workflow posts created during this test, deleted in tear_down (the
-	 * real-table drop in set_up commits away the harness transaction, so
-	 * created posts must be removed explicitly).
-	 *
-	 * @var int[]
-	 */
-	private array $created_post_ids = array();
+	use Baton_Test_Workflow_Helper_Trait;
 
 	/**
 	 * Temp input files created during a test, removed in tear_down.
@@ -45,14 +37,7 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
-
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+		$this->ensure_test_abilities_registered();
 
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 
@@ -63,12 +48,7 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	 * Runs after each test.
 	 */
 	public function tear_down(): void {
-		foreach ( $this->created_post_ids as $post_id ) {
-			if ( get_post( $post_id ) ) {
-				wp_delete_post( $post_id, true );
-			}
-		}
-		$this->created_post_ids = array();
+		$this->cleanup_created_workflows();
 
 		foreach ( $this->temp_files as $temp_file ) {
 			if ( file_exists( $temp_file ) ) {
@@ -314,12 +294,11 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 		$cli = new Baton_CLI();
 
 		foreach ( array( (string) $id_rest, (string) $id_none, (string) $id_draft, (string) $missing_id ) as $target ) {
-			try {
-				$cli->run( array( $target ), array() );
-				$this->fail( 'Expected WP_CLI::error() to exit for ' . $target );
-			} catch ( \WP_CLI\ExitException $exception ) {
-				$this->assertSame( 1, $exception->getExitCode() );
-			}
+			$this->catch_cli_exit(
+				static function () use ( $cli, $target ) {
+					$cli->run( array( $target ), array() );
+				}
+			);
 		}
 
 		// Every rejection is the same generic error (indistinguishable —
@@ -487,12 +466,11 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::get_registered' );
 
 		$cli = new Baton_CLI();
-		try {
-			$cli->run( array( (string) $post_id ), array( 'format' => 'json' ) );
-			$this->fail( 'Expected WP_CLI::error() to exit for a failed run.' );
-		} catch ( \WP_CLI\ExitException $exception ) {
-			$this->assertSame( 1, $exception->getExitCode() );
-		}
+		$this->catch_cli_exit(
+			static function () use ( $cli, $post_id ) {
+				$cli->run( array( (string) $post_id ), array( 'format' => 'json' ) );
+			}
+		);
 
 		// The full JSON report is printed (stdout) BEFORE the error exits:
 		// scripted callers get the report body and can still see non-zero.
@@ -610,33 +588,7 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	 * @return int Post ID.
 	 */
 	private function create_workflow( string $title, array $surfaces = array(), string $status = 'publish', array $definition = array() ): int {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
-				'post_title'  => $title,
-				'post_status' => $status,
-			)
-		);
-		$this->created_post_ids[] = $post_id;
-
-		if ( empty( $definition ) ) {
-			$definition = array(
-				'steps' => array(
-					array(
-						'ability' => 'baton-test/echo',
-						'input'   => array( 'hello' => 'world' ),
-					),
-				),
-			);
-		}
-
-		Baton_Workflow_CPT::save_definition( $post_id, $definition );
-
-		if ( ! empty( $surfaces ) ) {
-			Baton_Workflow_CPT::save_surfaces( $post_id, $surfaces );
-		}
-
-		return $post_id;
+		return $this->create_workflow_fixture( $title, $surfaces, $status, $definition );
 	}
 
 	/**
@@ -648,16 +600,7 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	 * @return int Post ID.
 	 */
 	private function create_published_workflow( string $title, array $surfaces = array(), array $definition = array() ): int {
-		return $this->create_workflow( $title, $surfaces, 'publish', $definition );
-	}
-
-	/**
-	 * Declares the _doing_it_wrong notices the 6.9 registry emits when Baton
-	 * attempts save-time (save_post) ability registration.
-	 */
-	private function expect_save_time_ability_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+		return $this->create_workflow_fixture( $title, $surfaces, 'publish', $definition );
 	}
 
 	public function test_run_rejects_empty_array_empty_flags_and_malformed_ids_and_accepts_numeric_key_object(): void {

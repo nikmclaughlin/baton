@@ -778,8 +778,34 @@ export default function EditorShell( {
 		);
 	}, [] );
 
+	const handleChangeMappings = useCallback(
+		( stepIndex, edgeMappings, edgeSource = null ) => {
+			if ( edgeSource ) {
+				const curSteps = latestRef.current.steps;
+				const curIds = latestRef.current.stepNodeIds;
+				const targetId = curIds[ stepIndex ] || '';
+				const incomingEdges = latestRef.current.edges.filter(
+					( e ) => e.target === targetId
+				);
+				const merged = replaceMappingsForEdge(
+					curSteps[ stepIndex ]?.input_mappings,
+					edgeMappings,
+					edgeSource,
+					stepIndex,
+					curIds,
+					incomingEdges
+				);
+				handleUpdateStep( stepIndex, { input_mappings: merged } );
+				return;
+			}
+			handleUpdateStep( stepIndex, { input_mappings: edgeMappings } );
+		},
+		[ handleUpdateStep ]
+	);
+
 	const handleRemoveStep = useCallback(
 		( index ) => {
+			setExpandFilter( null );
 			if (
 				'node' === view &&
 				canvasActionsRef.current?.removeStepIndex
@@ -1326,11 +1352,24 @@ export default function EditorShell( {
 									setEdges={ setEdges }
 									graphInfo={ graphInfo }
 									multiRootWarning={ multiRootWarning }
-									initialInput={ initialInput }
-									saving={ saving }
-									onSave={ handleModalSave }
-									onInitialInputChange={ setInitialInput }
 									onSelectionChange={ handleSelectionChange }
+									onChangeMappings={ handleChangeMappings }
+									onRemoveStep={ handleRemoveStep }
+									onOpenFilterModal={ (
+										stepIndex,
+										sourceNodeId = null
+									) =>
+										setExpandFilter( {
+											stepIndex,
+											sourceNodeId,
+										} )
+									}
+									onOpenIoModal={ ( stepIndex, kind ) =>
+										setExpandIoPanel( { stepIndex, kind } )
+									}
+									onOpenInputModal={ () =>
+										setExpandInputOpen( true )
+									}
 								/>
 							</div>
 						) }
@@ -1425,36 +1464,7 @@ export default function EditorShell( {
 						abilities={ abilities }
 						initialInput={ initialInput }
 						onClose={ () => setExpandFilter( null ) }
-						onChangeMappings={ (
-							stepIndex,
-							edgeMappings,
-							edgeSource
-						) => {
-							if ( edgeSource ) {
-								const curSteps = latestRef.current.steps;
-								const curIds = latestRef.current.stepNodeIds;
-								const targetId = curIds[ stepIndex ];
-								const incomingEdges =
-									latestRef.current.edges.filter(
-										( e ) => e.target === targetId
-									);
-								const merged = replaceMappingsForEdge(
-									curSteps[ stepIndex ]?.input_mappings,
-									edgeMappings,
-									edgeSource,
-									stepIndex,
-									curIds,
-									incomingEdges
-								);
-								handleUpdateStep( stepIndex, {
-									input_mappings: merged,
-								} );
-								return;
-							}
-							handleUpdateStep( stepIndex, {
-								input_mappings: edgeMappings,
-							} );
-						} }
+						onChangeMappings={ handleChangeMappings }
 						onSave={ handleModalSave }
 						saving={ saving }
 					/>

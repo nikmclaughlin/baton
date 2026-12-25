@@ -21,16 +21,15 @@ if ( ! defined( 'ABSPATH' ) ) {
  *
  * The REST channel is observed (core owns the run controller): a late
  * rest_dispatch_request filter executes core's matched run callback inside a
- * try/finally block while tagging the WP_REST_Request object's attributes and
- * tracking it via WeakReference (with a shutdown reset as belt-and-braces).
- * That guarantees immediate cleanup even if an exception or Error escapes
- * mid-dispatch, avoids spl_object_id() reuse hazards, and keeps concurrent or
- * nested internal dispatches isolated.
+ * try/finally block while incrementing a ref-counted active-ability map (with
+ * a shutdown reset as belt-and-braces). That guarantees immediate cleanup even
+ * if an exception or Error escapes mid-dispatch and keeps nested internal
+ * dispatches isolated.
  *
  * Baton-owned channels that call the runner directly (WP-CLI's `wp baton run`
- * and MCP tool calls registered with the WordPress MCP Adapter) log through the
- * public `log_*_run()` methods instead, as does the admin Command Palette
- * (`trigger: "palette"` on the `baton/v1` run endpoint).
+ * and MCP tool calls registered with the WordPress MCP Adapter) log through
+ * `log_run()` instead, as does the admin Command Palette (`trigger: "palette"`
+ * on the `baton/v1` run endpoint).
  */
 final class Baton_External_Execution {
 
@@ -41,30 +40,12 @@ final class Baton_External_Execution {
 	private const RUN_ROUTE_PATTERN = '#^wp-abilities/v1/abilities/(?P<name>[a-zA-Z0-9\-\/]+?)/run$#';
 
 	/**
-	 * WP_REST_Request attribute key storing the matched workflow ability name
-	 * while the request is executing under the core Abilities run route.
-	 */
-	public const REQUEST_ATTRIBUTE = '_baton_external_rest_ability';
-
-	/**
-	 * Weak references to WP_REST_Request objects currently executing under
-	 * the core Abilities run route, keyed by monotonic dispatch token.
+	 * Reference counts of workflow abilities currently executing under core's
+	 * Abilities REST run route, keyed by ability name.
 	 *
-	 * The marker itself lives on each WP_REST_Request's attributes; holding
-	 * only WeakReferences avoids spl_object_id() reuse hazards and ensures
-	 * markers die automatically with their request object.
-	 *
-	 * @var array<int, WeakReference<WP_REST_Request>>
+	 * @var array<string, int>
 	 */
-	private static $active_requests = array();
-
-	/**
-	 * Monotonic dispatch token counter so concurrent or nested dispatches
-	 * never collide on array keys.
-	 *
-	 * @var int
-	 */
-	private static $next_token = 0;
+	private static $active_abilities = array();
 
 	/**
 	 * Register hooks.
@@ -76,14 +57,12 @@ final class Baton_External_Execution {
 
 	/**
 	 * Execute a matched Baton workflow ability's core REST run handler while
-	 * marking the WP_REST_Request object in a try/finally block.
+	 * tracking the active ability in a try/finally block.
 	 *
 	 * Runs late on `rest_dispatch_request` so earlier filters (caching,
-	 * halting, auth wrappers) can short-circuit first. Marking on the
-	 * request's own attributes inside try/finally guarantees immediate
-	 * cleanup even if an exception or Error escapes mid-dispatch (where
-	 * WP_REST_Server::dispatch() skips both rest_request_after_callbacks
-	 * and popping its internal $dispatching_requests reference).
+	 * halting, auth wrappers) can short-circuit first. Tracking inside
+	 * try/finally guarantees immediate cleanup even if an exception or Error
+	 * escapes mid-dispatch.
 	 *
 	 * @param mixed                $dispatch_result Prior dispatch result, or null to continue.
 	 * @param WP_REST_Request      $request         Request being dispatched.
@@ -105,28 +84,16 @@ final class Baton_External_Execution {
 			return $dispatch_result;
 		}
 
-		$attributes         = $request->get_attributes();
-		$had_attribute      = array_key_exists( self::REQUEST_ATTRIBUTE, $attributes );
-		$previous_attribute = $had_attribute ? $attributes[ self::REQUEST_ATTRIBUTE ] : null;
-
-		$attributes[ self::REQUEST_ATTRIBUTE ] = $ability_name;
-		$request->set_attributes( $attributes );
-
-		$token                           = ++self::$next_token;
-		self::$active_requests[ $token ] = WeakReference::create( $request );
+		self::$active_abilities[ $ability_name ] = ( self::$active_abilities[ $ability_name ] ?? 0 ) + 1;
 
 		try {
 			$result = call_user_func( $handler['callback'], $request );
 		} finally {
-			unset( self::$active_requests[ $token ] );
-
-			$current_attributes = $request->get_attributes();
-			if ( $had_attribute ) {
-				$current_attributes[ self::REQUEST_ATTRIBUTE ] = $previous_attribute;
+			if ( isset( self::$active_abilities[ $ability_name ] ) && self::$active_abilities[ $ability_name ] > 1 ) {
+				--self::$active_abilities[ $ability_name ];
 			} else {
-				unset( $current_attributes[ self::REQUEST_ATTRIBUTE ] );
+				unset( self::$active_abilities[ $ability_name ] );
 			}
-			$request->set_attributes( $current_attributes );
 		}
 
 		// A null return from rest_dispatch_request tells WP_REST_Server to
@@ -144,41 +111,14 @@ final class Baton_External_Execution {
 	 * @return bool
 	 */
 	public static function is_rest_triggered( string $ability_name ): bool {
-		foreach ( self::$active_requests as $token => $ref ) {
-			$request = $ref->get();
-
-			if ( ! $request instanceof WP_REST_Request ) {
-				unset( self::$active_requests[ $token ] );
-				continue;
-			}
-
-			$attributes = $request->get_attributes();
-			if ( isset( $attributes[ self::REQUEST_ATTRIBUTE ] ) && $ability_name === $attributes[ self::REQUEST_ATTRIBUTE ] ) {
-				return true;
-			}
-		}
-
-		return false;
+		return ! empty( self::$active_abilities[ $ability_name ] );
 	}
 
 	/**
 	 * Clear any active REST dispatch markers (belt-and-braces shutdown guard).
 	 */
 	public static function reset(): void {
-		foreach ( self::$active_requests as $ref ) {
-			$request = $ref->get();
-			if ( ! $request instanceof WP_REST_Request ) {
-				continue;
-			}
-
-			$attributes = $request->get_attributes();
-			if ( array_key_exists( self::REQUEST_ATTRIBUTE, $attributes ) ) {
-				unset( $attributes[ self::REQUEST_ATTRIBUTE ] );
-				$request->set_attributes( $attributes );
-			}
-		}
-
-		self::$active_requests = array();
+		self::$active_abilities = array();
 	}
 
 	/**
@@ -204,65 +144,27 @@ final class Baton_External_Execution {
 	}
 
 	/**
-	 * Log an externally triggered (core REST) run as a saved-values log row.
+	 * Log a channel-triggered run as a saved-values log row and record
+	 * external-channel telemetry when applicable.
 	 *
-	 * @param int                  $post_id Workflow post ID.
-	 * @param mixed                $input   Caller input.
-	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
-	 */
-	public static function log_rest_run( int $post_id, $input, array $report ): void {
-		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_REST, __( 'External run', 'baton' ), $post_id, $input, $report );
-
-		Baton_Telemetry::on_workflow_run( 'rest', $report );
-	}
-
-	/**
-	 * Log a WP-CLI (`wp baton run`) run as a saved-values log row.
-	 *
-	 * @param int                  $post_id Workflow post ID.
-	 * @param mixed                $input   Caller input.
-	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
-	 */
-	public static function log_cli_run( int $post_id, $input, array $report ): void {
-		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_CLI, __( 'External run', 'baton' ), $post_id, $input, $report );
-
-		Baton_Telemetry::on_workflow_run( 'cli', $report );
-	}
-
-	/**
-	 * Log an MCP tool-call run as a saved-values log row.
-	 *
-	 * @param int                  $post_id Workflow post ID.
-	 * @param mixed                $input   Caller input (tool call arguments).
-	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
-	 */
-	public static function log_mcp_run( int $post_id, $input, array $report ): void {
-		self::log_trigger_run( Baton_Workflow_CPT::SURFACE_MCP, __( 'MCP run', 'baton' ), $post_id, $input, $report );
-
-		Baton_Telemetry::on_workflow_run( 'mcp', $report );
-	}
-
-	/**
-	 * Log a Command Palette run as a saved-values log row.
-	 *
-	 * @param int                  $post_id Workflow post ID.
-	 * @param mixed                $input   Effective run input (the saved initial input).
-	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
-	 */
-	public static function log_palette_run( int $post_id, $input, array $report ): void {
-		self::log_trigger_run( 'palette', __( 'Palette run', 'baton' ), $post_id, $input, $report );
-	}
-
-	/**
-	 * Shared trigger-run log-row writer (REST/CLI/MCP channels + palette today).
+	 * Palette runs record their own telemetry in Baton_Rest_Controller::handle_run()
+	 * alongside admin runs, so telemetry is skipped for 'palette' here.
 	 *
 	 * @param string               $trigger Channel/trigger slug ('rest', 'cli', 'mcp', 'palette').
-	 * @param string               $label   Row label ("External run", "Palette run", "MCP run").
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Caller input.
 	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
 	 */
-	private static function log_trigger_run( string $trigger, string $label, int $post_id, $input, array $report ): void {
+	public static function log_run( string $trigger, int $post_id, $input, array $report ): void {
+		$labels = array(
+			Baton_Workflow_CPT::SURFACE_REST => __( 'External run', 'baton' ),
+			Baton_Workflow_CPT::SURFACE_CLI  => __( 'External run', 'baton' ),
+			Baton_Workflow_CPT::SURFACE_MCP  => __( 'MCP run', 'baton' ),
+			'palette'                        => __( 'Palette run', 'baton' ),
+		);
+
+		$label = $labels[ $trigger ] ?? __( 'External run', 'baton' );
+
 		$value = array(
 			'trigger' => $trigger,
 			'success' => ! empty( $report['success'] ),
@@ -280,5 +182,9 @@ final class Baton_External_Execution {
 			$label,
 			$value
 		);
+
+		if ( in_array( $trigger, Baton_Workflow_CPT::AVAILABLE_SURFACES, true ) ) {
+			Baton_Telemetry::on_workflow_run( $trigger, $report );
+		}
 	}
 }

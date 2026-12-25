@@ -10,29 +10,38 @@ declare( strict_types=1 );
  */
 class Test_Workflow_Runner extends WP_UnitTestCase {
 
+	use Baton_Test_Workflow_Helper_Trait;
 
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		wp_set_current_user( 1 );
 
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
+		$this->ensure_test_abilities_registered();
+	}
 
-		$registration_error = baton_tests_ensure_abilities_registered();
-		if ( '' !== $registration_error ) {
-			$this->fail( $registration_error );
-		}
+	public function tear_down(): void {
+		$this->cleanup_created_workflows();
 
-		if ( ! function_exists( 'wp_get_ability' ) || ! wp_get_ability( 'baton-test/echo' ) ) {
-			$this->fail( 'Test ability baton-test/echo is not registered after ensure.' );
-		}
+		parent::tear_down();
+	}
 
+	/**
+	 * Create and register a nested workflow post for runner nesting tests.
+	 *
+	 * @param array<string, mixed> $definition Inner workflow definition.
+	 * @return int Inner workflow post ID.
+	 */
+	private function create_nested_workflow( array $definition ): int {
+		$this->expect_save_time_ability_notices();
+
+		$inner_id = $this->create_workflow_fixture( 'Inner Workflow', array(), 'publish', $definition );
+
+		// Re-fire the registry init so the just-saved workflow ability registers (WP 6.9 gate).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
+		do_action( 'wp_abilities_api_init' );
+
+		return $inner_id;
 	}
 
 	public function test_cycle_detection(): void {
@@ -821,30 +830,16 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 	}
 
 	public function test_nested_workflow_execution(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
-		// Inner workflow: echo with static input.
-		$inner_definition = array(
-			'steps' => array(
-				array(
-					'ability' => 'baton-test/echo',
-					'input'   => array( 'inner' => 'data' ),
-				),
-			),
-		);
-
-		$inner_id = self::factory()->post->create(
+		$inner_id = $this->create_nested_workflow(
 			array(
-				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
-				'post_title' => 'Inner Workflow',
+				'steps' => array(
+					array(
+						'ability' => 'baton-test/echo',
+						'input'   => array( 'inner' => 'data' ),
+					),
+				),
 			)
 		);
-		Baton_Workflow_CPT::save_definition( $inner_id, $inner_definition );
-		// Re-fire the registry init so the just-saved workflow ability registers (WP 6.9 gate).
-		// The re-fire re-runs the fixtures' priority-0 registration callback, double-registering abilities.
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
-		do_action( 'wp_abilities_api_init' );
 
 		// Outer workflow calls baton/workflow-{inner_id}.
 		$outer_definition = array(
@@ -864,35 +859,19 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 
 		// The nested workflow's last step output should be returned.
 		$this->assertSame( 'data', $report['steps'][0]['output']['inner'] ?? null );
-
-		wp_delete_post( $inner_id, true );
 	}
 
 	public function test_nested_workflow_passes_input_as_initial_input(): void {
-		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
-		// Inner workflow: echo (returns its input).
-		$inner_definition = array(
-			'steps' => array(
-				array(
-					'ability' => 'baton-test/echo',
-					'input'   => array(),
-				),
-			),
-		);
-
-		$inner_id = self::factory()->post->create(
+		$inner_id = $this->create_nested_workflow(
 			array(
-				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
-				'post_title' => 'Inner Workflow',
+				'steps' => array(
+					array(
+						'ability' => 'baton-test/echo',
+						'input'   => array(),
+					),
+				),
 			)
 		);
-		Baton_Workflow_CPT::save_definition( $inner_id, $inner_definition );
-		// Re-fire the registry init so the just-saved workflow ability registers (WP 6.9 gate).
-		// The re-fire re-runs the fixtures' priority-0 registration callback, double-registering abilities.
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
-		do_action( 'wp_abilities_api_init' );
 
 		// Outer workflow passes input to nested workflow.
 		$outer_definition = array(
@@ -909,8 +888,6 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $report['success'] );
 		// The input should be merged into the inner workflow's initial_input and echoed back.
 		$this->assertSame( 'yes', $report['steps'][0]['output']['passed_through'] ?? null );
-
-		wp_delete_post( $inner_id, true );
 	}
 
 	public function test_nested_workflow_not_found_returns_error(): void {

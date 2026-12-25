@@ -35,6 +35,9 @@ require $_tests_dir . '/includes/functions.php';
  * outside the WP-CLI binary (I/O is captured, not printed).
  */
 require dirname( __DIR__ ) . '/tests/php/wp-cli-stub.php';
+require_once dirname( __DIR__ ) . '/tests/php/Baton_Test_Table_State_Trait.php';
+require_once dirname( __DIR__ ) . '/tests/php/Baton_Test_Telemetry_Trait.php';
+require_once dirname( __DIR__ ) . '/tests/php/Baton_Test_Workflow_Helper_Trait.php';
 
 /**
  * Load test fixtures before Baton so ability hooks register in time.
