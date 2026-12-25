@@ -152,7 +152,7 @@ export function exposeStudioGlobals() {
 	if ( typeof window === 'undefined' ) {
 		return;
 	}
-	window.BatonStudio = {
+	window.BatonStudio = Object.freeze( {
 		registerChannel,
 		unregisterChannel,
 		getRegisteredChannels,
@@ -162,5 +162,5 @@ export function exposeStudioGlobals() {
 		WorkflowInspectorFill,
 		StepInspectorFill,
 		HeaderActionsFill,
-	};
+	} );
 }

@@ -425,6 +425,7 @@ final class Baton_Rest_Controller {
 		return rest_ensure_response(
 			array(
 				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id ),
+				'runs' => Baton_Run_Viewer::viewer_data( $workflow_id ),
 			)
 		);
 	}

@@ -47,7 +47,7 @@ final class Baton_Migration_Notice {
 	 * Handle the migration row action from the notice button (redirects).
 	 */
 	public static function maybe_handle_action(): void {
-		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- action routing; nonce verified in handle_action().
 
 		if ( self::ACTION_RUN_MIGRATION !== $action ) {
 			return;
@@ -57,7 +57,7 @@ final class Baton_Migration_Notice {
 			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ), '', array( 'response' => 403 ) );
 		}
 
-		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce extracted for handle_action() verification.
 
 		$result = self::handle_action( $nonce );
 

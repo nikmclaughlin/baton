@@ -58,6 +58,7 @@ import {
 	defaultStep,
 	defaultStepId,
 	definitionFromSteps,
+	isSafeAdminUrl,
 	normalizeStepsWithIds,
 } from './utils';
 import {
@@ -389,6 +390,8 @@ export default function EditorShell( {
 	const canvasActionsRef = useRef( null );
 	const titleInputRef = useRef( null );
 	const savingRef = useRef( false );
+	const runningRef = useRef( false );
+	const runRequestIdRef = useRef( 0 );
 	const paletteAutoRunFiredRef = useRef( false );
 
 	// Dirty state compares current state against the last-saved fingerprint.
@@ -456,8 +459,10 @@ export default function EditorShell( {
 		}
 	}, [] );
 
-	// Clear stale run badges when step or edge structure changes.
+	// Clear stale run badges and invalidate any in-flight run response when
+	// step or edge structure changes.
 	useEffect( () => {
+		runRequestIdRef.current += 1;
 		setRunReport( null );
 	}, [ steps, edges ] );
 
@@ -623,7 +628,7 @@ export default function EditorShell( {
 			const serverWarnings = Array.isArray( result?.warnings )
 				? result.warnings.filter(
 						( w ) => typeof w === 'string' && w.trim()
-				  )
+					)
 				: [];
 			const saveNoticeWarning =
 				serverWarnings[ 0 ] || snap.multiRootWarning || '';
@@ -680,55 +685,64 @@ export default function EditorShell( {
 			trigger,
 			skipAutoSave = false,
 		} = {} ) => {
+			if ( runningRef.current ) {
+				return;
+			}
+			runningRef.current = true;
+			const runRequestId = ++runRequestIdRef.current;
+
 			setConsoleOpen( true );
 			setConsoleTab( 'run' );
 			setRunError( '' );
 
 			let targetRunUrl = latestRef.current.runUrl;
 
-			if (
-				! skipAutoSave &&
-				( latestRef.current.isDirty || ! targetRunUrl )
-			) {
-				const saved = await saveWorkflow();
-				if ( ! saved ) {
+			try {
+				if (
+					! skipAutoSave &&
+					( latestRef.current.isDirty || ! targetRunUrl )
+				) {
+					const saved = await saveWorkflow();
+					if ( ! saved ) {
+						return;
+					}
+					targetRunUrl = saved.run_url || latestRef.current.runUrl;
+				}
+
+				if ( ! targetRunUrl || ! restNonce ) {
+					setRunError(
+						__(
+							'Save this workflow first before running it.',
+							'baton'
+						)
+					);
 					return;
 				}
-				targetRunUrl = saved.run_url || latestRef.current.runUrl;
-			}
 
-			if ( ! targetRunUrl || ! restNonce ) {
-				setRunError(
-					__( 'Save this workflow first before running it.', 'baton' )
+				const validSteps = latestRef.current.steps.filter( ( s ) =>
+					Boolean( s?.ability )
 				);
-				return;
-			}
+				if ( ! validSteps.length && ! trigger ) {
+					setRunError(
+						__(
+							'Select an ability for at least one step before running.',
+							'baton'
+						)
+					);
+					return;
+				}
 
-			const validSteps = latestRef.current.steps.filter( ( s ) =>
-				Boolean( s?.ability )
-			);
-			if ( ! validSteps.length && ! trigger ) {
-				setRunError(
-					__(
-						'Select an ability for at least one step before running.',
-						'baton'
-					)
-				);
-				return;
-			}
+				setRunning( true );
+				setRunReport( null );
 
-			setRunning( true );
-			setRunReport( null );
+				const body = {};
+				if ( initialInputOverride !== undefined ) {
+					body.initial_input = initialInputOverride;
+				}
+				if ( trigger ) {
+					body.trigger = trigger;
+				}
 
-			const body = {};
-			if ( initialInputOverride !== undefined ) {
-				body.initial_input = initialInputOverride;
-			}
-			if ( trigger ) {
-				body.trigger = trigger;
-			}
-
-			try {
 				const response = await window.fetch( targetRunUrl, {
 					method: 'POST',
 					headers: {
@@ -739,6 +753,10 @@ export default function EditorShell( {
 					credentials: 'same-origin',
 				} );
 				const data = await response.json();
+
+				if ( runRequestId !== runRequestIdRef.current ) {
+					return;
+				}
 
 				if ( ! response.ok ) {
 					setRunError(
@@ -752,10 +770,13 @@ export default function EditorShell( {
 				setRunReport( data );
 				setRunVersion( ( v ) => v + 1 );
 			} catch {
-				setRunError(
-					__( 'Network error while running workflow.', 'baton' )
-				);
+				if ( runRequestId === runRequestIdRef.current ) {
+					setRunError(
+						__( 'Network error while running workflow.', 'baton' )
+					);
+				}
 			} finally {
+				runningRef.current = false;
 				setRunning( false );
 			}
 		},
@@ -926,7 +947,7 @@ export default function EditorShell( {
 						( edge ) =>
 							edge.source !== removedId &&
 							edge.target !== removedId
-				  );
+					);
 			setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
 			setEdges( nextEdges );
 		},
@@ -1020,12 +1041,12 @@ export default function EditorShell( {
 						__( '%1$d steps · %2$d connections', 'baton' ),
 						steps.length,
 						canvasMeta.edgeCount
-				  )
+					)
 				: sprintf(
 						/* translators: %d: number of steps */
 						__( '%d steps', 'baton' ),
 						steps.length
-				  ) }
+					) }
 			{ 'node' === view &&
 				canvasMeta.selectedCount > 0 &&
 				` · ${ sprintf(
@@ -1085,7 +1106,7 @@ export default function EditorShell( {
 				{ /* Sticky Top Studio Header — single Gutenberg-style bar */ }
 				<header className="baton-studio__header">
 					<div className="baton-studio__header-left">
-						{ listUrl && (
+						{ isSafeAdminUrl( listUrl ) && (
 							<Tooltip
 								text={ __( 'Back to workflows', 'baton' ) }
 							>
@@ -1115,11 +1136,11 @@ export default function EditorShell( {
 											? __(
 													'Close abilities inserter',
 													'baton'
-											  )
+												)
 											: __(
 													'Toggle abilities inserter',
 													'baton'
-											  )
+												)
 									}
 									showTooltip
 									isPressed={ inserterOpen }

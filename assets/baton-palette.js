@@ -29,7 +29,8 @@
 
 		items.forEach( function ( item ) {
 			const id = parseInt( item && item.id, 10 );
-			const title = item && typeof item.title === 'string' ? item.title : '';
+			const title =
+				item && typeof item.title === 'string' ? item.title : '';
 
 			if ( ! Number.isSafeInteger( id ) || id <= 0 ) {
 				return;
@@ -42,7 +43,7 @@
 				} ),
 				keywords: [ title.toLowerCase(), 'baton', 'workflow' ],
 				category: 'action',
-				callback: function ( options ) {
+				callback( options ) {
 					if ( options && typeof options.close === 'function' ) {
 						options.close();
 					}
@@ -62,7 +63,7 @@
 								expiresAt: Date.now() + PALETTE_INTENT_TTL_MS,
 							} )
 						);
-					} catch ( e ) {
+					} catch {
 						// Ignore storage errors; server nonce still gates navigation.
 					}
 
@@ -73,8 +74,11 @@
 
 					let resolvedUrl;
 					try {
-						resolvedUrl = new URL( rawTarget, window.location.origin );
-					} catch ( e ) {
+						resolvedUrl = new URL(
+							rawTarget,
+							window.location.origin
+						);
+					} catch {
 						return;
 					}
 

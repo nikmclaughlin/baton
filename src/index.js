@@ -26,6 +26,14 @@ document.addEventListener( 'DOMContentLoaded', () => {
 	} );
 	const layout = readJsonElement( 'baton-layout-data', {} );
 	const surfaces = readJsonElement( 'baton-surfaces-data', [] );
+	const editorConfig = readJsonElement( 'baton-editor-config', {} );
+	if (
+		editorConfig &&
+		typeof editorConfig === 'object' &&
+		! Array.isArray( editorConfig )
+	) {
+		window.BatonEditor = editorConfig;
+	}
 	const mode = window.BatonEditor?.editorMode === 'stack' ? 'stack' : 'node';
 
 	const root = createRoot( rootEl );

@@ -55,21 +55,21 @@ final class Baton_Run_Viewer {
 	 * Handle viewer delete actions from row links (redirects on completion).
 	 */
 	public static function maybe_handle_action(): void {
-		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- screen routing; nonce verified in handle_action().
 		if ( Baton_Admin::PAGE_SLUG !== $page ) {
 			return;
 		}
 
-		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- action routing; nonce verified in handle_action().
 
 		if ( ! in_array( $action, array( self::ACTION_DELETE_VALUE, self::ACTION_DELETE_RUN ), true ) ) {
 			return;
 		}
 
-		$workflow_id = isset( $_GET['workflow_id'] ) ? absint( $_GET['workflow_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$value_id    = isset( $_GET['value_id'] ) ? absint( $_GET['value_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$run_id      = isset( $_GET['run_id'] ) ? sanitize_text_field( wp_unslash( $_GET['run_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$nonce       = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$workflow_id = isset( $_GET['workflow_id'] ) ? absint( $_GET['workflow_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce verified in handle_action().
+		$value_id    = isset( $_GET['value_id'] ) ? absint( $_GET['value_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce verified in handle_action().
+		$run_id      = isset( $_GET['run_id'] ) ? sanitize_text_field( wp_unslash( $_GET['run_id'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce verified in handle_action().
+		$nonce       = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce extracted for handle_action() verification.
 
 		$result = self::handle_action( $action, $workflow_id, $value_id, $run_id, $nonce );
 
@@ -233,6 +233,106 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
+	 * Structured saved-values data for the React Saved Values & Logs tab
+	 * (enables native React rendering without dangerouslySetInnerHTML or
+	 * inline onclick event handlers).
+	 *
+	 * @param int $workflow_id Workflow post ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function viewer_data( int $workflow_id ): array {
+		$runs   = self::get_runs( $workflow_id );
+		$output = array();
+
+		foreach ( $runs as $run ) {
+			$rows    = is_array( $run['rows'] ?? null ) ? $run['rows'] : array();
+			$latest  = (string) ( $run['latest'] ?? '' );
+			$run_id  = (string) ( $run['run_id'] ?? '' );
+			$display = $run_id ? $run_id : __( 'unknown run', 'baton' );
+
+			$formatted_rows = array();
+			foreach ( $rows as $row ) {
+				$kind      = isset( $row['kind'] ) ? (string) $row['kind'] : '';
+				$value_id  = (int) ( $row['id'] ?? 0 );
+				$formatted = self::format_value_for_display( $row['value'] ?? null );
+
+				$formatted_rows[] = array(
+					'id'              => $value_id,
+					'kind'            => $kind,
+					'kind_label'      => self::kind_label( $kind ),
+					'label'           => (string) ( $row['label'] ?? '' ),
+					'step_id'         => (string) ( $row['step_id'] ?? '' ),
+					'created_at'      => (string) ( $row['created_at'] ?? '' ),
+					'time_label'      => self::time_label( (string) ( $row['created_at'] ?? '' ) ),
+					'delete_url'      => self::delete_link(
+						$workflow_id,
+						self::ACTION_DELETE_VALUE,
+						'value_id',
+						(string) $value_id,
+						self::value_nonce_action( $value_id, $workflow_id )
+					),
+					'value_preview'   => $formatted['preview'],
+					'value_full'      => $formatted['full'],
+					'value_truncated' => $formatted['truncated'],
+					'is_inline'       => $formatted['is_inline'],
+				);
+			}
+
+			$output[] = array(
+				'run_id'         => $run_id,
+				'display_id'     => $display,
+				'latest'         => $latest,
+				'latest_label'   => '' !== $latest ? self::time_label( $latest ) : '',
+				'row_count'      => count( $formatted_rows ),
+				'delete_run_url' => '' !== $run_id
+					? self::delete_link(
+						$workflow_id,
+						self::ACTION_DELETE_RUN,
+						'run_id',
+						$run_id,
+						self::run_nonce_action( $run_id, $workflow_id )
+					)
+					: '',
+				'rows'           => $formatted_rows,
+			);
+		}
+
+		return $output;
+	}
+
+	/**
+	 * Format a decoded stored value into display-capped strings.
+	 *
+	 * @param mixed $value Decoded stored value.
+	 * @return array{preview: string, full: string, truncated: bool, is_inline: bool}
+	 */
+	private static function format_value_for_display( $value ): array {
+		if ( is_string( $value ) ) {
+			$pretty = $value;
+		} else {
+			$encoded = wp_json_encode(
+				$value,
+				JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+			);
+			$pretty  = is_string( $encoded ) ? $encoded : '';
+		}
+
+		$truncated = mb_strlen( $pretty, 'UTF-8' ) > self::VALUE_DISPLAY_MAX;
+		if ( $truncated ) {
+			$pretty = mb_substr( $pretty, 0, self::VALUE_DISPLAY_MAX, 'UTF-8' ) . "\n… " . __( '(value truncated for display)', 'baton' );
+		}
+
+		$is_inline = ! $truncated && mb_strlen( $pretty, 'UTF-8' ) <= self::VALUE_PREVIEW_CHARS;
+
+		return array(
+			'preview'   => $is_inline ? $pretty : mb_substr( $pretty, 0, self::VALUE_PREVIEW_CHARS, 'UTF-8' ),
+			'full'      => $pretty,
+			'truncated' => $truncated,
+			'is_inline' => $is_inline,
+		);
+	}
+
+	/**
 	 * Markup for the saved-values panel (callers must cap-check).
 	 *
 	 * Rendered once and served verbatim by the REST viewer endpoint for
@@ -295,7 +395,7 @@ final class Baton_Run_Viewer {
 				$run_id,
 				self::run_nonce_action( $run_id, $workflow_id )
 			);
-			echo '<a class="baton-run__delete" href="' . esc_url( $delete_run_url ) . '" onclick="event.stopPropagation(); return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
+			echo '<a class="baton-run__delete" href="' . esc_url( $delete_run_url ) . '" data-baton-confirm="' . esc_attr__( 'Delete every row from this run?', 'baton' ) . '">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
 		}
 		echo '</summary>';
 		echo '<ul class="baton-run__timeline">';
@@ -333,7 +433,7 @@ final class Baton_Run_Viewer {
 			(string) $value_id,
 			self::value_nonce_action( $value_id, $workflow_id )
 		);
-		echo '<a class="baton-run__delete" href="' . esc_url( $delete_value_url ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete this saved value?', 'baton' ) ) . '\');">' . esc_html__( 'Delete', 'baton' ) . '</a>';
+		echo '<a class="baton-run__delete" href="' . esc_url( $delete_value_url ) . '" data-baton-confirm="' . esc_attr__( 'Delete this saved value?', 'baton' ) . '">' . esc_html__( 'Delete', 'baton' ) . '</a>';
 		self::render_value( $row['value'] ?? null );
 		echo '</li>';
 	}
@@ -346,29 +446,16 @@ final class Baton_Run_Viewer {
 	 * @param mixed $value Decoded stored value.
 	 */
 	private static function render_value( $value ): void {
-		if ( is_string( $value ) ) {
-			$pretty = $value;
-		} else {
-			$encoded = wp_json_encode(
-				$value,
-				JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
-			);
-			$pretty  = is_string( $encoded ) ? $encoded : '';
-		}
+		$formatted = self::format_value_for_display( $value );
 
-		$truncated = mb_strlen( $pretty, 'UTF-8' ) > self::VALUE_DISPLAY_MAX;
-		if ( $truncated ) {
-			$pretty = mb_substr( $pretty, 0, self::VALUE_DISPLAY_MAX, 'UTF-8' ) . "\n… " . __( '(value truncated for display)', 'baton' );
-		}
-
-		if ( ! $truncated && mb_strlen( $pretty, 'UTF-8' ) <= self::VALUE_PREVIEW_CHARS ) {
-			echo '<code class="baton-run__value-inline">' . esc_html( $pretty ) . '</code>';
+		if ( $formatted['is_inline'] ) {
+			echo '<code class="baton-run__value-inline">' . esc_html( $formatted['full'] ) . '</code>';
 			return;
 		}
 
 		echo '<details class="baton-run__value">';
-		echo '<summary>' . esc_html( mb_substr( $pretty, 0, self::VALUE_PREVIEW_CHARS, 'UTF-8' ) ) . '</summary>';
-		echo '<pre>' . esc_html( $pretty ) . '</pre>';
+		echo '<summary>' . esc_html( $formatted['preview'] ) . '</summary>';
+		echo '<pre>' . esc_html( $formatted['full'] ) . '</pre>';
 		echo '</details>';
 	}
 
@@ -464,14 +551,18 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
-	 * Build a nonced delete-action URL for a saved value or run.
+	 * Build a nonced delete-action URL for a saved value or run (raw URL).
+	 *
+	 * Uses add_query_arg() + wp_create_nonce() instead of wp_nonce_url() so
+	 * query separators stay `&` rather than `&amp;` when serialized into JSON
+	 * for the React viewer; HTML output escapes via esc_url().
 	 *
 	 * @param int    $workflow_id  Workflow post ID.
 	 * @param string $action       ACTION_DELETE_VALUE or ACTION_DELETE_RUN.
 	 * @param string $param        Target query parameter ('value_id' or 'run_id').
 	 * @param string $target       Target identifier (URL-encoded).
 	 * @param string $nonce_action Nonce action name.
-	 * @return string Raw URL (escape with esc_url() at the output site).
+	 * @return string Raw URL (escape with esc_url() at HTML output sites).
 	 */
 	private static function delete_link(
 		int $workflow_id,
@@ -480,17 +571,16 @@ final class Baton_Run_Viewer {
 		string $target,
 		string $nonce_action
 	): string {
-		$base = add_query_arg(
+		return add_query_arg(
 			array(
 				'page'        => Baton_Admin::PAGE_SLUG,
 				'action'      => $action,
 				'workflow_id' => $workflow_id,
 				$param        => rawurlencode( $target ),
+				'_wpnonce'    => wp_create_nonce( $nonce_action ),
 			),
 			admin_url( 'tools.php' )
 		);
-
-		return wp_nonce_url( $base, $nonce_action );
 	}
 
 	/**

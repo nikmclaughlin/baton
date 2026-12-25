@@ -116,7 +116,7 @@ export function MappingLoopWarning( { mismatch, upstreamLabel, onApplyPath } ) {
 								'baton'
 							),
 							upstreamLabel
-					  )
+						)
 					: sprintf(
 							/* translators: %s: upstream step label */
 							__(
@@ -124,7 +124,7 @@ export function MappingLoopWarning( { mismatch, upstreamLabel, onApplyPath } ) {
 								'baton'
 							),
 							upstreamLabel
-					  ) }
+						) }
 			</p>
 			{ typeof onApplyPath === 'function' && (
 				<div className="baton-mapping-warning__actions">
@@ -199,12 +199,12 @@ export function StepLoopWarning( { mismatches = [], onApplyChoice = null } ) {
 							__( 'Step %1$d (%2$s)', 'baton' ),
 							group.upstreamStepNumber,
 							group.upstreamAbilityLabel
-					  )
+						)
 					: sprintf(
 							/* translators: %d: 1-based step number */
 							__( 'Step %d', 'baton' ),
 							group.upstreamStepNumber
-					  );
+						);
 
 				return (
 					<div
@@ -221,7 +221,7 @@ export function StepLoopWarning( { mismatches = [], onApplyChoice = null } ) {
 											'baton'
 										),
 										upstreamLabel
-								  )
+									)
 								: sprintf(
 										/* translators: %s: upstream step label */
 										__(
@@ -229,7 +229,7 @@ export function StepLoopWarning( { mismatches = [], onApplyChoice = null } ) {
 											'baton'
 										),
 										upstreamLabel
-								  ) }
+									) }
 						</p>
 						{ group.canFix &&
 							typeof onApplyChoice === 'function' && (
@@ -328,7 +328,7 @@ export function DataFilterPanel( {
 			? scopedSaved.map( ( row ) => ( {
 					...row,
 					source: mappingSource,
-			  } ) )
+				} ) )
 			: [ defaultMappingRow( stepIndex, mappingSource ) ]
 	);
 
@@ -566,7 +566,7 @@ export function DataFilterPanel( {
 								? __(
 										'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
 										'baton'
-								  )
+									)
 								: undefined
 						}
 						popoverPlacement="bottom-start"
@@ -581,7 +581,7 @@ export function DataFilterPanel( {
 							mapping.path,
 							upstreamLoops,
 							upstreamAbility
-					  )
+						)
 					: null;
 
 				return (
@@ -823,11 +823,11 @@ export function LoopPanel( {
 							? __(
 									'For looped output, later steps and filters must choose between acting on the first item or each iteration.',
 									'baton'
-							  )
+								)
 							: __(
 									'This step no longer loops, so later steps and filters set up for a loop need to be updated.',
 									'baton'
-							  ) }
+								) }
 					</p>
 					<ul className="baton-loop-panel__warning-list">
 						{ destinations.map( ( dest ) => {
@@ -837,12 +837,12 @@ export function LoopPanel( {
 										__( 'Step %1$d (%2$s)', 'baton' ),
 										dest.targetStepNumber,
 										dest.targetAbilityLabel
-								  )
+									)
 								: sprintf(
 										/* translators: %d: 1-based step number */
 										__( 'Step %d', 'baton' ),
 										dest.targetStepNumber
-								  );
+									);
 							const linkText =
 								dest.kind === 'mapping'
 									? sprintf(
@@ -852,12 +852,12 @@ export function LoopPanel( {
 												'baton'
 											),
 											stepLabel
-									  )
+										)
 									: sprintf(
 											/* translators: %s: downstream step label */
 											__( 'Update %s →', 'baton' ),
 											stepLabel
-									  );
+										);
 
 							return (
 								<li key={ dest.key }>
@@ -954,11 +954,11 @@ export function IoDetailPanel( {
 					? `${ __( 'Step input & schema', 'baton' ) } — ${ __(
 							'Step',
 							'baton'
-					  ) } ${ panel.stepIndex + 1 }`
+						) } ${ panel.stepIndex + 1 }`
 					: `${ __( 'Ability output schema', 'baton' ) } — ${ __(
 							'Step',
 							'baton'
-					  ) } ${ panel.stepIndex + 1 }`
+						) } ${ panel.stepIndex + 1 }`
 			}
 			className="baton-io-modal"
 			onRequestClose={ handleClose }

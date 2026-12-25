@@ -3,6 +3,7 @@ parameters:
 	paths:
 		- baton.php
 		- includes/
+		- uninstall.php
 	excludePaths:
 		- vendor/
 		- node_modules (?)

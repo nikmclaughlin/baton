@@ -206,7 +206,7 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 				$_GET = $orig_get;
 			}
 
-			if ( 1 !== preg_match( '/window\.BatonEditor\s*=\s*(\{.*?\});<\/script>/s', $html, $matches ) ) {
+			if ( 1 !== preg_match( '/<script type="application\/json" id="baton-editor-config">(\{.*?\})<\/script>/s', $html, $matches ) ) {
 				return array();
 			}
 
@@ -816,5 +816,41 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		);
 		$this->assertSame( array( array( 'name' => 'other_tool' ) ), $filtered );
 		wp_set_current_user( 1 );
+	}
+
+	/**
+	 * SEC-12, SEC-17: Viewer endpoint returns structured JSON `runs` alongside
+	 * CSP-safe markup (no inline onclick), edit screen uses application/json
+	 * config (no inline executable script), and .distignore excludes secrets/maps.
+	 */
+	public function test_csp_safe_viewer_and_distignore_invariants(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id = $this->create_workflow_fixture( 'CSP viewer' );
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $post_id, 'run-csp', '<b>label</b>', array( 'ok' => true ), 's1' );
+
+		$html = Baton_Run_Viewer::viewer_markup( $post_id );
+		$this->assertStringNotContainsString( 'onclick=', $html );
+		$this->assertStringContainsString( 'data-baton-confirm=', $html );
+
+		$this->set_rest_cookie_auth( true );
+		$req = new WP_REST_Request( 'GET', '/baton/v1/workflows/' . $post_id . '/viewer' );
+		$req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+		$res  = rest_do_request( $req );
+		$data = $res->get_data();
+
+		$this->assertSame( 200, $res->get_status() );
+		$this->assertArrayHasKey( 'runs', $data );
+		$this->assertCount( 1, $data['runs'] );
+		$this->assertSame( 'run-csp', $data['runs'][0]['run_id'] );
+		$this->assertSame( '<b>label</b>', $data['runs'][0]['rows'][0]['label'] );
+		$this->assertStringNotContainsString( '&amp;', (string) $data['runs'][0]['delete_run_url'] );
+		$this->assertStringNotContainsString( '&amp;', (string) $data['runs'][0]['rows'][0]['delete_url'] );
+		$this->assertStringContainsString( '&_wpnonce=', (string) $data['runs'][0]['delete_run_url'] );
+		$this->assertStringContainsString( '&_wpnonce=', (string) $data['runs'][0]['rows'][0]['delete_url'] );
+
+		$distignore = (string) file_get_contents( dirname( __DIR__, 2 ) . '/.distignore' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- test reading repo file.
+		foreach ( array( '/.env', '*.map', '/.vscode', '/.idea', '*.log', '/.semgrep', '/tests' ) as $required ) {
+			$this->assertStringContainsString( $required, $distignore );
+		}
 	}
 }

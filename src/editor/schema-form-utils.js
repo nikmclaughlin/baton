@@ -6,7 +6,7 @@
  * tested directly in Node as well as bundled into the Studio editor.
  */
 
-import { getAbility } from './utils.js';
+import { DANGEROUS_KEYS, getAbility } from './utils.js';
 import {
 	findMappingTargetCollisions,
 	normalizeEdges,
@@ -471,7 +471,7 @@ function buildUpstreamOutputItems( ability, loops, sourcePrefix = '' ) {
 			outputPaths.length > 0
 				? 'object'
 				: normalizeSchemaTypes( ability.output_schema ).primaryType ||
-				  '';
+					'';
 		const items = [
 			{
 				path: '*',
@@ -895,6 +895,9 @@ export function getVisibleProperties( schema ) {
 
 	return Object.keys( schema.properties )
 		.filter( ( key ) => {
+			if ( DANGEROUS_KEYS.has( key ) ) {
+				return false;
+			}
 			const prop = schema.properties[ key ];
 			return isPlainObject( prop ) && ! isContextProperty( prop );
 		} )
@@ -1113,7 +1116,7 @@ export function formatFieldLabel( key, propSchema ) {
 
 /**
  * Shallow/deep clone a JSON-compatible default value so mutations cannot leak
- * back into the schema object.
+ * back into the schema object. Drops prototype-hazard keys.
  *
  * @param {*} value Value to clone.
  * @return {*}
@@ -1125,6 +1128,9 @@ function cloneJsonValue( value ) {
 	if ( isPlainObject( value ) ) {
 		const out = {};
 		Object.keys( value ).forEach( ( k ) => {
+			if ( DANGEROUS_KEYS.has( k ) ) {
+				return;
+			}
 			out[ k ] = cloneJsonValue( value[ k ] );
 		} );
 		return out;
@@ -1222,6 +1228,9 @@ export function setPathValue( obj, path, value ) {
 	if ( ! segments.length ) {
 		return value;
 	}
+	if ( segments.some( ( seg ) => DANGEROUS_KEYS.has( seg ) ) ) {
+		return isPlainObject( obj ) ? { ...obj } : {};
+	}
 
 	const base = isPlainObject( obj ) ? { ...obj } : {};
 	const [ head, ...rest ] = segments;
@@ -1246,7 +1255,11 @@ export function setPathValue( obj, path, value ) {
  */
 export function removePathKey( obj, path, keepEmptySet = null ) {
 	const segments = toPathSegments( path );
-	if ( ! segments.length || ! isPlainObject( obj ) ) {
+	if (
+		! segments.length ||
+		! isPlainObject( obj ) ||
+		segments.some( ( seg ) => DANGEROUS_KEYS.has( seg ) )
+	) {
 		return isPlainObject( obj ) ? { ...obj } : {};
 	}
 
@@ -2772,7 +2785,7 @@ export function rewriteDownstreamLoopReferences( {
 						upstreamAbility,
 						lastDirectParent,
 						prefix,
-				  } );
+					} );
 
 		if ( tokenRes.updatedCount > 0 ) {
 			totalUpdated += tokenRes.updatedCount;
@@ -2862,7 +2875,7 @@ export function extractRunLoopFailureDiagnostics( {
 					stepNodeIds,
 					edges,
 					abilities,
-			  } )
+				} )
 			: [];
 
 		const runtimeList = Array.isArray( runStep.loop_mismatches )
@@ -2902,7 +2915,7 @@ export function extractRunLoopFailureDiagnostics( {
 							targetStepNumber: fallbackStepIdx + 1,
 							targetAbilityLabel: targetAbility?.label || '',
 						};
-				  } )
+					} )
 				: liveMismatches.map( ( m ) => ( {
 						kind: m.kind,
 						reason: m.reason,
@@ -2914,7 +2927,7 @@ export function extractRunLoopFailureDiagnostics( {
 						targetNodeId: m.targetNodeId,
 						targetStepNumber: m.targetStepNumber,
 						targetAbilityLabel: m.targetAbilityLabel,
-				  } ) );
+					} ) );
 
 		rawEntries.forEach( ( entry ) => {
 			const key = `${ entry.targetNodeId || entry.targetStepIndex }:${

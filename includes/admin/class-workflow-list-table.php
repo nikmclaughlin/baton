@@ -62,8 +62,8 @@ class Baton_Workflow_List_Table extends WP_List_Table {
 		$per_page = 20;
 		$paged    = $this->get_pagenum();
 
-		$orderby = isset( $_GET['orderby'] ) ? sanitize_text_field( wp_unslash( $_GET['orderby'] ) ) : 'modified'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$order   = isset( $_GET['order'] ) ? sanitize_text_field( wp_unslash( $_GET['order'] ) ) : 'desc'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$orderby = isset( $_GET['orderby'] ) ? sanitize_text_field( wp_unslash( $_GET['orderby'] ) ) : 'modified'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only list-table sort parameter.
+		$order   = isset( $_GET['order'] ) ? sanitize_text_field( wp_unslash( $_GET['order'] ) ) : 'desc'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only list-table sort direction.
 
 		$allowed_orderby = array( 'title', 'modified' );
 		if ( ! in_array( $orderby, $allowed_orderby, true ) ) {
@@ -81,8 +81,8 @@ class Baton_Workflow_List_Table extends WP_List_Table {
 			'order'          => $order,
 		);
 
-		if ( ! empty( $_GET['s'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$query_args['s'] = sanitize_text_field( wp_unslash( $_GET['s'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( ! empty( $_GET['s'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only list-table search filter.
+			$query_args['s'] = sanitize_text_field( wp_unslash( $_GET['s'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only list-table search filter.
 		}
 
 		$query = new WP_Query( $query_args );

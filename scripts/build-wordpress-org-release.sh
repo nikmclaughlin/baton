@@ -90,8 +90,21 @@ for rel in "${required_assets[@]}"; do
 	fi
 done
 
+if [[ "$DRY_RUN" -eq 0 ]]; then
+	echo "Building fresh production editor bundle..."
+	rm -rf "$ROOT/build"
+	( cd "$ROOT" && npm run build )
+else
+	echo "[dry-run] rm -rf $ROOT/build && npm run build"
+fi
+
 if [[ ! -f "$ROOT/build/index.js" ]]; then
 	echo "Missing build/index.js — run npm run build" >&2
+	exit 1
+fi
+
+if compgen -G "$ROOT/build/*.map" > /dev/null; then
+	echo "Refusing to package release: sourcemap files found in build/." >&2
 	exit 1
 fi
 

@@ -310,9 +310,9 @@ function FieldHeader( {
 	const showRawKey = propKey && label.toLowerCase() !== propKey.toLowerCase();
 	const hasStatusOrPicker = Boolean(
 		wire ||
-			( isTemplated && ! wire ) ||
-			( isMissing && ! wire ) ||
-			( showTokenPicker && typeof onInsertToken === 'function' )
+		( isTemplated && ! wire ) ||
+		( isMissing && ! wire ) ||
+		( showTokenPicker && typeof onInsertToken === 'function' )
 	);
 
 	return (
@@ -472,11 +472,11 @@ function LeafField( {
 		? __(
 				'Overridden by Data Filter — this template is ignored at run time unless the mapped path is missing. Remove the Data Filter mapping to use this template.',
 				'baton'
-		  )
+			)
 		: __(
 				'Overridden by Data Filter — this value is ignored at run time unless the mapped path is missing.',
 				'baton'
-		  );
+			);
 
 	const handleInsertToken = ( token, selectionStart, selectionEnd ) => {
 		const { value: nextVal, cursor } = insertTemplateToken(
@@ -1037,7 +1037,11 @@ function ObjectFieldsGroup( {
 			prop.key
 		);
 		const isWired =
-			Boolean( validation.wired[ fullPath ] ) ||
+			( Object.prototype.hasOwnProperty.call(
+				validation.wired,
+				fullPath
+			) &&
+				Boolean( validation.wired[ fullPath ] ) ) ||
 			hasDescendantWire( fullPath, wires );
 
 		if ( prop.required ) {
@@ -1067,9 +1071,19 @@ function ObjectFieldsGroup( {
 			currentVal
 		);
 		const label = formatFieldLabel( prop.key, prop.schema );
-		const wire = validation.wired[ fullPath ] || null;
+		const wire = Object.prototype.hasOwnProperty.call(
+			validation.wired,
+			fullPath
+		)
+			? validation.wired[ fullPath ]
+			: null;
 		const isMissing = missingPathSet.has( fullPath );
-		const constraintIssue = validation.constraintIssues[ fullPath ] || null;
+		const constraintIssue = Object.prototype.hasOwnProperty.call(
+			validation.constraintIssues,
+			fullPath
+		)
+			? validation.constraintIssues[ fullPath ]
+			: null;
 
 		if ( fieldSpec.kind === 'object' ) {
 			return (
