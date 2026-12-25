@@ -13,7 +13,12 @@ import {
 import { __, sprintf } from '@wordpress/i18n';
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import { buildAbilityTargetTree } from './schema-form-utils';
+import {
+	buildAbilityTargetTree,
+	canAutoFixLoopMismatch,
+	getLoopPathMismatch,
+	rewritePathForLoopMismatch,
+} from './schema-form-utils';
 import { applyMappingRowUpdate, useEdgeFilterContext } from './hooks';
 import {
 	getAbility,
@@ -80,6 +85,89 @@ export function IoChip( { label, sublabel, summary, isSingleValue, onClick } ) {
 			) }
 			<span className="baton-io-chip__value">{ summary }</span>
 		</button>
+	);
+}
+
+export function MappingLoopWarning( { mismatch, upstreamLabel, onApplyPath } ) {
+	if ( ! mismatch ) {
+		return null;
+	}
+
+	const isMissing = mismatch.reason === 'missing_loop_prefix';
+	const wildcardPath = isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '*' )
+		: null;
+	const firstItemPath = isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '0' )
+		: null;
+	const unwrappedPath = ! isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason )
+		: null;
+
+	return (
+		<div className="baton-mapping-warning" role="status">
+			<p className="baton-mapping-warning__text">
+				{ isMissing
+					? sprintf(
+							/* translators: %s: upstream step label */
+							__(
+								'%s loops and outputs an array — prefix this path with *. (all iterations) or 0. (first iteration).',
+								'baton'
+							),
+							upstreamLabel
+					  )
+					: sprintf(
+							/* translators: %s: upstream step label */
+							__(
+								'%s no longer loops — remove the leading loop prefix so this path matches.',
+								'baton'
+							),
+							upstreamLabel
+					  ) }
+			</p>
+			{ typeof onApplyPath === 'function' && (
+				<div className="baton-mapping-warning__actions">
+					{ isMissing ? (
+						<>
+							<Button
+								variant="secondary"
+								size="small"
+								onClick={ () => onApplyPath( wildcardPath ) }
+							>
+								{ sprintf(
+									/* translators: %s: suggested wildcard path */
+									__( 'Use %s', 'baton' ),
+									wildcardPath
+								) }
+							</Button>
+							<Button
+								variant="secondary"
+								size="small"
+								onClick={ () => onApplyPath( firstItemPath ) }
+							>
+								{ sprintf(
+									/* translators: %s: suggested first-item path */
+									__( 'Use %s', 'baton' ),
+									firstItemPath
+								) }
+							</Button>
+						</>
+					) : (
+						<Button
+							variant="secondary"
+							size="small"
+							onClick={ () => onApplyPath( unwrappedPath ) }
+						>
+							{ sprintf(
+								/* translators: %s: suggested unwrapped path */
+								__( 'Use %s', 'baton' ),
+								unwrappedPath
+							) }
+						</Button>
+					) }
+				</div>
+			) }
+		</div>
 	);
 }
 
@@ -373,8 +461,21 @@ export function DataFilterPanel( {
 					/>
 				);
 
+				const loopMismatch = ! isInitialSource
+					? getLoopPathMismatch(
+							mapping.path,
+							upstreamLoops,
+							upstreamAbility
+					  )
+					: null;
+
 				return (
-					<div key={ rowIndex } className="baton-mapping-row">
+					<div
+						key={ rowIndex }
+						className={ `baton-mapping-row${
+							loopMismatch ? ' is-loop-mismatch' : ''
+						}` }
+					>
 						<div className="baton-mapping-row__fields">
 							{ sourceControl }
 							<span className="baton-mapping-arrow">→</span>
@@ -412,6 +513,13 @@ export function DataFilterPanel( {
 								/>
 							) }
 						</div>
+						<MappingLoopWarning
+							mismatch={ loopMismatch }
+							upstreamLabel={ sourceTitleLabel }
+							onApplyPath={ ( nextPath ) =>
+								updateMapping( rowIndex, 'path', nextPath )
+							}
+						/>
 						{ draftMappings.length > 1 && (
 							<Button
 								variant="link"
@@ -491,7 +599,14 @@ export function DataFilterPanel( {
 	);
 }
 
-export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
+export function LoopPanel( {
+	step,
+	ability,
+	mismatches = [],
+	onToggle,
+	onFieldChange,
+	onFixMismatches = null,
+} ) {
 	const fieldTree = useMemo(
 		() => buildAbilityTargetTree( ability ),
 		[ ability ]
@@ -499,6 +614,10 @@ export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
 
 	const hasLoop = !! step.loop;
 	const loopField = step.loop?.field || '';
+	const hasActiveLoop = Boolean( loopField );
+	const hasFixableMismatches =
+		typeof onFixMismatches === 'function' &&
+		mismatches.some( canAutoFixLoopMismatch );
 
 	return (
 		<div className="baton-loop-panel">
@@ -561,6 +680,95 @@ export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
 						</p>
 					) }
 				</div>
+			) }
+			{ mismatches.length > 0 && (
+				<Notice
+					status="warning"
+					isDismissible={ false }
+					className="baton-loop-panel__warning"
+				>
+					<p className="baton-loop-panel__warning-title">
+						{ hasActiveLoop
+							? __(
+									'Looping wraps this step’s output in an array. Downstream paths need a *. (all iterations) or 0. (first iteration) prefix:',
+									'baton'
+							  )
+							: __(
+									'This step no longer loops. Remove the leading *. or 0. loop prefix from these downstream paths:',
+									'baton'
+							  ) }
+					</p>
+					<ul className="baton-loop-panel__warning-list">
+						{ mismatches.map( ( item, idx ) => {
+							const stepLabel = item.targetAbilityLabel
+								? sprintf(
+										/* translators: 1: 1-based step number, 2: ability label */
+										__( 'Step %1$d (%2$s)', 'baton' ),
+										item.targetStepNumber,
+										item.targetAbilityLabel
+								  )
+								: sprintf(
+										/* translators: %d: 1-based step number */
+										__( 'Step %d', 'baton' ),
+										item.targetStepNumber
+								  );
+							const fieldLabel =
+								item.field || __( 'entire input', 'baton' );
+							const displayRef =
+								item.kind === 'template'
+									? item.token
+									: item.path;
+
+							return (
+								<li
+									key={ `${ item.targetNodeId }-${ item.kind }-${ idx }` }
+								>
+									<strong>{ stepLabel }</strong>
+									{ ' · ' }
+									{ item.kind === 'template'
+										? sprintf(
+												/* translators: %s: target field name */
+												__( '%s (template)', 'baton' ),
+												fieldLabel
+										  )
+										: fieldLabel }
+									{ ': ' }
+									<code>{ displayRef }</code>
+								</li>
+							);
+						} ) }
+					</ul>
+					{ hasFixableMismatches && (
+						<div className="baton-loop-panel__warning-actions">
+							{ hasActiveLoop ? (
+								<>
+									<Button
+										variant="secondary"
+										size="small"
+										onClick={ () => onFixMismatches( '*' ) }
+									>
+										{ __( 'Prefix with *.', 'baton' ) }
+									</Button>
+									<Button
+										variant="secondary"
+										size="small"
+										onClick={ () => onFixMismatches( '0' ) }
+									>
+										{ __( 'Prefix with 0.', 'baton' ) }
+									</Button>
+								</>
+							) : (
+								<Button
+									variant="secondary"
+									size="small"
+									onClick={ () => onFixMismatches() }
+								>
+									{ __( 'Remove loop prefix', 'baton' ) }
+								</Button>
+							) }
+						</div>
+					) }
+				</Notice>
 			) }
 		</div>
 	);

@@ -53,6 +53,7 @@ import {
 } from './extensions';
 import { registerBuiltInChannels } from './channels';
 import { registerSavedValuesTab } from './modules/saved-values-tab';
+import { rewriteDownstreamLoopReferences } from './schema-form-utils';
 import {
 	defaultStep,
 	defaultStepId,
@@ -778,6 +779,22 @@ export default function EditorShell( {
 		);
 	}, [] );
 
+	const handleFixLoopMismatches = useCallback(
+		( stepIndex, prefix = '*' ) => {
+			setSteps(
+				( prev ) =>
+					rewriteDownstreamLoopReferences( {
+						stepIndex,
+						steps: prev,
+						edges: latestRef.current.edges,
+						abilities,
+						prefix,
+					} ).steps
+			);
+		},
+		[ abilities ]
+	);
+
 	const handleChangeMappings = useCallback(
 		( stepIndex, edgeMappings, edgeSource = null ) => {
 			if ( edgeSource ) {
@@ -1407,6 +1424,7 @@ export default function EditorShell( {
 							runReport={ runReport }
 							onInitialInputChange={ setInitialInput }
 							onUpdateStep={ handleUpdateStep }
+							onFixLoopMismatches={ handleFixLoopMismatches }
 							onDuplicateStep={ handleDuplicateStep }
 							onRemoveStep={ handleRemoveStep }
 							onDisconnectEdge={ handleDisconnectEdge }

@@ -2000,6 +2000,9 @@ export default function NodeView( {
 							);
 							const missingFields = validation.missing;
 							const hasMissing = missingFields.length > 0;
+							const loopMismatches =
+								validation.loopMismatches || [];
+							const hasLoopMismatch = loopMismatches.length > 0;
 							const missingTooltip = hasMissing
 								? sprintf(
 										/* translators: %s: comma-separated list of missing required input paths */
@@ -2009,6 +2012,18 @@ export default function NodeView( {
 										),
 										missingFields
 											.map( ( m ) => m.path )
+											.join( ', ' )
+								  )
+								: '';
+							const loopMismatchTooltip = hasLoopMismatch
+								? sprintf(
+										/* translators: %s: comma-separated list of mismatched paths */
+										__(
+											'Loop path mismatch: %s — update mapping or template to match the upstream step’s loop state.',
+											'baton'
+										),
+										loopMismatches
+											.map( ( m ) => m.token || m.path )
 											.join( ', ' )
 								  )
 								: '';
@@ -2110,7 +2125,8 @@ export default function NodeView( {
 									{ ( hasLoop ||
 										hasInput ||
 										filterCount > 0 ||
-										hasMissing ) && (
+										hasMissing ||
+										hasLoopMismatch ) && (
 										<div className="baton-compact-node__meta">
 											{ hasMissing && (
 												<span
@@ -2136,6 +2152,31 @@ export default function NodeView( {
 																	'baton'
 																),
 																missingFields.length
+														  ) }
+												</span>
+											) }
+											{ hasLoopMismatch && (
+												<span
+													className="baton-compact-node__chip baton-compact-node__chip--warn"
+													title={
+														loopMismatchTooltip
+													}
+												>
+													{ loopMismatches.length ===
+													1
+														? __(
+																'Loop path mismatch',
+																'baton'
+														  )
+														: sprintf(
+																/* translators: %d: number of loop-mismatched paths */
+																_n(
+																	'%d loop mismatch',
+																	'%d loop mismatches',
+																	loopMismatches.length,
+																	'baton'
+																),
+																loopMismatches.length
 														  ) }
 												</span>
 											) }

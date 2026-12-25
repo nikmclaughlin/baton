@@ -19,7 +19,12 @@ import {
 	pruneOrphanedMappings,
 	resolveStepNodeIds,
 } from './graph';
-import { validateStepInputs } from './schema-form-utils';
+import {
+	findLoopMismatchedDownstreamRefs,
+	getLoopPathMismatch,
+	rewriteDownstreamLoopReferences,
+	validateStepInputs,
+} from './schema-form-utils';
 import { AbilitySelect, IoChip, LoopPanel } from './components';
 
 function FlowLine() {
@@ -124,6 +129,25 @@ function DataFilterNode( {
 } ) {
 	const downstream = steps[ downstreamIndex ];
 	const downstreamAbility = getAbility( abilities, downstream?.ability );
+	const upstreamIdx =
+		'input' === sourceNodeId ? -1 : stepNodeIds.indexOf( sourceNodeId );
+	const upstream = upstreamIdx >= 0 ? steps[ upstreamIdx ] : null;
+	const upstreamAbility = upstream
+		? getAbility( abilities, upstream.ability )
+		: null;
+	const upstreamLoops = Boolean( upstream?.loop?.field );
+	const loopMismatchCount =
+		'input' === sourceNodeId
+			? 0
+			: mappings.filter( ( m ) =>
+					Boolean(
+						getLoopPathMismatch(
+							m.path,
+							upstreamLoops,
+							upstreamAbility
+						)
+					)
+			  ).length;
 
 	const fromLabel =
 		'input' === sourceNodeId
@@ -201,6 +225,19 @@ function DataFilterNode( {
 						</li>
 					) ) }
 				</ul>
+				{ loopMismatchCount > 0 && (
+					<div className="baton-filter-node__warning" role="status">
+						{ upstreamLoops
+							? __(
+									'Upstream step loops — edit mapping to prefix path(s) with *. or 0.',
+									'baton'
+							  )
+							: __(
+									'Upstream step no longer loops — edit mapping to remove the leading loop prefix.',
+									'baton'
+							  ) }
+					</div>
+				) }
 			</CardBody>
 		</Card>
 	);
@@ -224,6 +261,7 @@ function StepCard( {
 	onRemove,
 	onLoopToggle,
 	onLoopFieldChange,
+	onFixLoopMismatches,
 } ) {
 	const ability = getAbility( abilities, step.ability );
 	const inputSummary =
@@ -238,6 +276,17 @@ function StepCard( {
 		abilities,
 	} );
 	const missingFields = validation.missing;
+	const incomingLoopMismatches = validation.loopMismatches || [];
+	const downstreamLoopMismatches = useMemo(
+		() =>
+			findLoopMismatchedDownstreamRefs( {
+				stepIndex: index,
+				steps,
+				edges,
+				abilities,
+			} ),
+		[ index, steps, edges, abilities ]
+	);
 
 	return (
 		<Card
@@ -364,6 +413,20 @@ function StepCard( {
 						</span>
 					</button>
 				) }
+				{ incomingLoopMismatches.length > 0 && (
+					<Notice status="warning" isDismissible={ false }>
+						{ sprintf(
+							/* translators: %s: comma-separated list of mismatched paths or tokens */
+							__(
+								'Loop path mismatch: %s — update the data filter or template token to match the upstream step’s loop state.',
+								'baton'
+							),
+							incomingLoopMismatches
+								.map( ( m ) => m.token || m.path )
+								.join( ', ' )
+						) }
+					</Notice>
+				) }
 				<div className="baton-schema-section">
 					<p className="baton-schema-section__heading">
 						{ __( 'Ability contract (schema)', 'baton' ) }
@@ -397,11 +460,15 @@ function StepCard( {
 					<LoopPanel
 						step={ step }
 						ability={ ability }
+						mismatches={ downstreamLoopMismatches }
 						onToggle={ ( checked ) =>
 							onLoopToggle( index, checked )
 						}
 						onFieldChange={ ( field ) =>
 							onLoopFieldChange( index, field )
+						}
+						onFixMismatches={ ( prefix ) =>
+							onFixLoopMismatches( index, prefix )
 						}
 					/>
 				) }
@@ -490,6 +557,19 @@ export default function WorkflowEditor( {
 		updateStep( stepIndex, {
 			loop: { field },
 		} );
+	};
+
+	const fixLoopMismatches = ( stepIndex, prefix = '*' ) => {
+		setSteps(
+			( prev ) =>
+				rewriteDownstreamLoopReferences( {
+					stepIndex,
+					steps: prev,
+					edges,
+					abilities,
+					prefix,
+				} ).steps
+		);
 	};
 
 	if ( ! abilities.length ) {
@@ -719,6 +799,7 @@ export default function WorkflowEditor( {
 								onLoopFieldChange={ ( stepIndex, field ) =>
 									changeLoopField( stepIndex, field )
 								}
+								onFixLoopMismatches={ fixLoopMismatches }
 							/>
 							{ isLinear && orderPos < steps.length - 1 && (
 								<DataFilterSlot

@@ -1123,6 +1123,11 @@ body.admin-bar .baton-studio {
 	background: #f6f7f7;
 }
 
+.baton-inspector__mapping-card.is-loop-mismatch {
+	border-color: #dba617;
+	background: #fffdf5;
+}
+
 .baton-inspector__mapping-card .components-base-control,
 .baton-inspector__mapping-card .components-base-control__field,
 .baton-schema-field__control .components-base-control,
