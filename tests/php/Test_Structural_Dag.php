@@ -873,4 +873,29 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 
 		wp_delete_post( $post_id, true );
 	}
+
+	public function test_sanitize_edges_fast_path_and_fallback_behavior(): void {
+		$valid_ids = array( 's-1', 's-2', 's-3' );
+		$raw_edges = array(
+			array( 'source' => 'input', 'target' => 's-1' ),
+			array( 'source' => 's-1', 'target' => 's-2' ),
+			array( 'source' => 'S-2', 'target' => 'S-3' ), // Mixed case -> fallback sanitize_node_id().
+			array( 'source' => 's-1', 'target' => 's-2' ), // Duplicate -> dropped.
+			array( 'source' => 's-2', 'target' => 's-2' ), // Self-loop -> dropped.
+			array( 'source' => 's-1', 'target' => 'input' ), // Target input -> dropped.
+			array( 'source' => 'unknown', 'target' => 's-1' ), // Unknown source -> dropped.
+		);
+
+		$clean = Baton_Workflow_Graph::sanitize_edges( $raw_edges, $valid_ids );
+
+		$this->assertSame(
+			array(
+				array( 'source' => 'input', 'target' => 's-1' ),
+				array( 'source' => 's-1', 'target' => 's-2' ),
+				array( 'source' => 's-2', 'target' => 's-3' ),
+			),
+			$clean
+		);
+		$this->assertSame( array(), Baton_Workflow_Graph::sanitize_edges( array(), $valid_ids ) );
+	}
 }

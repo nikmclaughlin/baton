@@ -1091,4 +1091,62 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( array(), $obj_res['warnings'] );
 	}
 
+	public function test_wildcard_extraction_deep_nested_and_trailing_paths(): void {
+		$data = array(
+			'posts'  => array(
+				array(
+					'author' => array(
+						'profile' => array( 'name' => 'Alice' ),
+					),
+				),
+				array(
+					'author' => array(
+						'profile' => array( 'name' => 'Bob' ),
+					),
+				),
+				array(
+					'author' => array(),
+				),
+			),
+			'groups' => array(
+				array(
+					'items' => array(
+						array( 'id' => 1 ),
+						array( 'id' => 2 ),
+					),
+				),
+				array(
+					'items' => array(
+						array( 'id' => 3 ),
+					),
+				),
+			),
+			'tags'   => array(
+				'a' => 'php',
+				'b' => 'wp',
+			),
+		);
+
+		$this->assertSame(
+			array( 'Alice', 'Bob' ),
+			Baton_Input_Mapper::get_value_at_path( $data, 'posts.*.author.profile.name' )
+		);
+		$this->assertSame(
+			array( array( 1, 2 ), array( 3 ) ),
+			Baton_Input_Mapper::get_value_at_path( $data, 'groups.*.items.*.id' )
+		);
+		$this->assertSame(
+			array( 'php', 'wp' ),
+			Baton_Input_Mapper::get_value_at_path( $data, 'tags.*' )
+		);
+		$this->assertSame(
+			array( 'php', 'wp' ),
+			Baton_Input_Mapper::get_value_at_path( $data['tags'], '*' )
+		);
+		$this->assertSame(
+			array(),
+			Baton_Input_Mapper::sanitize_mappings( array(), array( 's1', 's2' ) )
+		);
+	}
+
 }
