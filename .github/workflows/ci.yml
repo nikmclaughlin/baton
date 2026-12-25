@@ -46,6 +46,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint:js
+      - run: npm run lint:css
+      - run: npm run test:js
 
   phpunit:
     name: phpunit (WP ${{ matrix.wp }})

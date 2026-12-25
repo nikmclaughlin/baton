@@ -21,6 +21,10 @@ class Test_Admin_Assets extends WP_UnitTestCase {
 		wp_deregister_script( 'baton-editor' );
 		wp_dequeue_style( 'baton-editor-build' );
 		wp_deregister_style( 'baton-editor-build' );
+		wp_dequeue_style( 'baton-editor' );
+		wp_deregister_style( 'baton-editor' );
+		wp_dequeue_style( 'baton-admin' );
+		wp_deregister_style( 'baton-admin' );
 
 		parent::tear_down();
 	}

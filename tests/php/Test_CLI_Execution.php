@@ -37,6 +37,13 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	private array $created_post_ids = array();
 
 	/**
+	 * Temp input files created during a test, removed in tear_down.
+	 *
+	 * @var string[]
+	 */
+	private array $temp_files = array();
+
+	/**
 	 * Runs before each test.
 	 */
 	public function set_up(): void {
@@ -74,6 +81,13 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 			}
 		}
 		$this->created_post_ids = array();
+
+		foreach ( $this->temp_files as $temp_file ) {
+			if ( file_exists( $temp_file ) ) {
+				unlink( $temp_file );
+			}
+		}
+		$this->temp_files = array();
 
 		$this->drop_baton_table();
 		WP_CLI::reset();
@@ -584,14 +598,15 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Write a JSON input file into the system temp dir.
+	 * Write a JSON input file into the system temp dir (removed in tear_down).
 	 *
 	 * @param string $json JSON body.
-	 * @return string File path (caller unlinks).
+	 * @return string File path.
 	 */
 	private function temp_input_file( string $json ): string {
 		$path = tempnam( sys_get_temp_dir(), 'baton-cli-input-' );
 		$this->assertIsString( $path );
+		$this->temp_files[] = $path;
 		$this->assertNotFalse( file_put_contents( $path, $json ) );
 
 		return $path;
