@@ -519,8 +519,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		$this->assertSame( false, get_option( Baton_Telemetry::OPTION_COUNTERS ) );
 		$this->assertSame( false, get_option( Baton_Telemetry::OPTION_MILESTONES ) );
 
-		Baton_Telemetry::reset_for_tests();
-
+		$this->assertSame( array(), $this->flush_events() );
 		$this->assertSame( 0, $this->request_count() );
 		$this->assertSame( 0, $this->flushed_request_count() );
 	}
@@ -599,6 +598,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 		Baton_Telemetry::on_editor_mode( 'stack' );
 		do_action( Baton_Telemetry::CRON_HOOK );
 
+		$this->assertSame( array(), $this->flush_events() );
 		$this->assertSame( 0, $this->request_count() );
 		$this->assertSame( 0, $this->flushed_request_count() );
 

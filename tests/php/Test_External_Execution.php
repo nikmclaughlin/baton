@@ -42,6 +42,21 @@ class Test_External_Execution extends WP_UnitTestCase {
 	private int $admin_user_id = 0;
 
 	/**
+	 * Post IDs created during a test (deleted in tear_down because table DDL
+	 * commits WP_UnitTestCase's open transaction).
+	 *
+	 * @var array<int, int>
+	 */
+	private array $created_post_ids = array();
+
+	/**
+	 * User IDs created during a test (deleted in tear_down).
+	 *
+	 * @var array<int, int>
+	 */
+	private array $created_user_ids = array();
+
+	/**
 	 * Runs before each test.
 	 */
 	public function set_up(): void {
@@ -63,7 +78,8 @@ class Test_External_Execution extends WP_UnitTestCase {
 			$this->fail( $registration_error );
 		}
 
-		$this->admin_user_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$this->admin_user_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$this->created_user_ids[] = $this->admin_user_id;
 		wp_set_current_user( $this->admin_user_id );
 	}
 
@@ -71,6 +87,21 @@ class Test_External_Execution extends WP_UnitTestCase {
 	 * Runs after each test.
 	 */
 	public function tear_down(): void {
+		foreach ( $this->created_post_ids as $post_id ) {
+			if ( get_post( $post_id ) ) {
+				wp_delete_post( $post_id, true );
+			}
+		}
+		$this->created_post_ids = array();
+
+		foreach ( $this->created_user_ids as $user_id ) {
+			if ( get_userdata( $user_id ) ) {
+				wp_delete_user( $user_id );
+			}
+		}
+		$this->created_user_ids = array();
+		wp_set_current_user( 0 );
+
 		$this->drop_baton_table();
 
 		parent::tear_down();
@@ -314,7 +345,9 @@ class Test_External_Execution extends WP_UnitTestCase {
 		$this->assertFalse( (bool) $ability->check_permissions( array( 'who' => 'rest' ) ) );
 
 		// Non-admin: denied.
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+		$editor_id                = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$this->created_user_ids[] = $editor_id;
+		wp_set_current_user( $editor_id );
 		$this->assertFalse( (bool) $ability->check_permissions( array( 'who' => 'rest' ) ) );
 
 		// Admin: allowed (the only thing B2 changes is show_in_rest).
@@ -422,7 +455,9 @@ class Test_External_Execution extends WP_UnitTestCase {
 		$this->expect_reregistration_notices();
 		do_action( 'wp_abilities_api_init' );
 
-		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+		$editor_id                = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$this->created_user_ids[] = $editor_id;
+		wp_set_current_user( $editor_id );
 		$response = $this->dispatch_core_run( Baton_Workflow_Abilities::get_ability_name( $post_id ), array( 'who' => 'x' ) );
 		$this->assertSame( 403, $response->get_status(), 'Logged-in non-admin must be 403.' );
 		$this->assertSame( 'rest_ability_cannot_execute', $response->get_data()['code'] );
@@ -509,6 +544,7 @@ class Test_External_Execution extends WP_UnitTestCase {
 				'post_status' => 'publish',
 			)
 		);
+		$this->created_post_ids[] = $outer_id;
 		Baton_Workflow_CPT::save_definition(
 			$outer_id,
 			array(
@@ -695,6 +731,7 @@ class Test_External_Execution extends WP_UnitTestCase {
 				'post_status' => 'publish',
 			)
 		);
+		$this->created_post_ids[] = $post_id;
 
 		if ( empty( $definition ) ) {
 			$definition = array(

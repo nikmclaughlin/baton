@@ -344,6 +344,55 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'filter' => array(
+							'order_id' => array( 10, 20, 30 ),
+							'status'   => 'paid',
+						),
+					),
+					'loop'    => array(
+						'field' => 'filter.order_id',
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'] );
+		$this->assertSame( 'filter.order_id', $report['steps'][0]['loop']['field'] ?? null );
+		$this->assertSame( 3, $report['steps'][0]['loop']['iterations'] ?? null );
+		$this->assertSame(
+			array(
+				array(
+					'filter' => array(
+						'order_id' => 10,
+						'status'   => 'paid',
+					),
+				),
+				array(
+					'filter' => array(
+						'order_id' => 20,
+						'status'   => 'paid',
+					),
+				),
+				array(
+					'filter' => array(
+						'order_id' => 30,
+						'status'   => 'paid',
+					),
+				),
+			),
+			$report['steps'][0]['output']
+		);
+
+		// When a mapped dot-path resolves to a non-array scalar, the loop falls
+		// back to single execution with a warning.
+		$fallback_definition = array(
+			'initial_input' => array(),
+			'steps'         => array(
+				array(
 					'ability'        => 'baton-test/order-producer',
 					'input'          => array(),
 					'input_mappings' => array(),
@@ -365,14 +414,12 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			),
 		);
 
-		// Step 1 produces a single order (not an array), so the loop field
-		// resolves to a single integer. The loop falls back to single execution
-		// with a warning.
-		$report = Baton_Workflow_Runner::run( $definition );
+		$fallback_report = Baton_Workflow_Runner::run( $fallback_definition );
 
-		$this->assertTrue( $report['success'] );
-		$this->assertArrayNotHasKey( 'loop', $report['steps'][1] );
-		$this->assertSame( 123, $report['steps'][1]['output']['processed_id'] ?? null );
+		$this->assertTrue( $fallback_report['success'] );
+		$this->assertArrayNotHasKey( 'loop', $fallback_report['steps'][1] );
+		$this->assertSame( 123, $fallback_report['steps'][1]['output']['processed_id'] ?? null );
+		$this->assertNotEmpty( $fallback_report['steps'][1]['warnings'] );
 	}
 
 	public function test_loop_output_usable_by_wildcard_downstream(): void {
