@@ -38,7 +38,37 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 			waitUntil: 'domcontentloaded',
 		} );
 
-		// Wait until baton-palette.js finishes registering our workflow command in wp.data.
+		// Wait until core/commands store is mounted. Because baton-palette.js
+		// lazy-loads workflows only when the palette opens, no Baton workflow
+		// commands should be registered while the palette is closed.
+		await page.waitForFunction(
+			() =>
+				typeof window.wp?.data?.select( 'core/commands' )?.isOpen ===
+				'function',
+			null,
+			{ timeout: 15_000 }
+		);
+
+		const registeredBeforeOpen = await page.evaluate( () => {
+			const cmds =
+				window.wp?.data?.select( 'core/commands' )?.getCommands?.() ||
+				[];
+			return cmds.filter( ( cmd ) =>
+				String( cmd?.name || '' ).startsWith( 'baton/run-workflow-' )
+			).length;
+		} );
+		expect( registeredBeforeOpen ).toBe( 0 );
+
+		// Open Command Palette via keyboard shortcut (Cmd+K / Ctrl+K) to
+		// trigger lazy loading of Baton workflow commands.
+		await page.keyboard.press( 'ControlOrMeta+k' );
+		const paletteInput = page
+			.locator(
+				'.commands-command-menu__container input[type="text"], [role="combobox"]'
+			)
+			.first();
+		await expect( paletteInput ).toBeVisible();
+
 		await page.waitForFunction(
 			( commandName ) => {
 				const store = window.wp?.data?.select( 'core/commands' );
@@ -53,14 +83,6 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 			{ timeout: 15_000 }
 		);
 
-		// Open Command Palette via keyboard shortcut (Cmd+K / Ctrl+K).
-		await page.keyboard.press( 'ControlOrMeta+k' );
-		const paletteInput = page
-			.locator(
-				'.commands-command-menu__container input[type="text"], [role="combobox"]'
-			)
-			.first();
-		await expect( paletteInput ).toBeVisible();
 		await paletteInput.fill( 'Palette Smoke Target' );
 
 		const commandOption = page

@@ -131,23 +131,25 @@ final class Baton_Rest_Controller {
 	 * @return WP_REST_Response
 	 */
 	public static function handle_list( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- REST dispatch always passes the request.
-		$posts = get_posts(
-			array(
-				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'orderby'        => 'title',
-				'order'          => 'ASC',
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Lean ID + post_title projection avoids hydrating postmeta and WP_Post caches for every workflow.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT ID, post_title FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish' ORDER BY post_title ASC, ID ASC",
+				Baton_Workflow_CPT::POST_TYPE
 			)
 		);
 
 		$items = array();
 
-		foreach ( $posts as $post ) {
-			$items[] = array(
-				'id'    => (int) $post->ID,
-				'title' => (string) $post->post_title,
-			);
+		if ( is_array( $rows ) ) {
+			foreach ( $rows as $row ) {
+				$items[] = array(
+					'id'    => (int) $row->ID,
+					'title' => (string) $row->post_title,
+				);
+			}
 		}
 
 		return rest_ensure_response( $items );
