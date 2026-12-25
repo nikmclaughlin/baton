@@ -36,6 +36,7 @@ import {
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
 import {
+	extractRunLoopFailureDiagnostics,
 	findLoopMismatchedDownstreamRefs,
 	getLoopPathMismatch,
 	validateStepInputs,
@@ -474,6 +475,22 @@ function StepTab( {
 		[ stepValidation.loopMismatches ]
 	);
 
+	const runStepLoopDiagnostics = useMemo( () => {
+		if ( ! runStep || runStep.success ) {
+			return [];
+		}
+		return extractRunLoopFailureDiagnostics( {
+			runReport,
+			steps,
+			edges,
+			abilities,
+		} ).filter(
+			( d ) =>
+				d.targetStepIndex === stepIndex ||
+				( stepId && d.targetNodeId === stepId )
+		);
+	}, [ runStep, runReport, steps, edges, abilities, stepIndex, stepId ] );
+
 	if ( ! step ) {
 		return null;
 	}
@@ -674,6 +691,55 @@ function StepTab( {
 								{ runStep.warnings.join( ' ' ) }
 							</Notice>
 						) }
+					{ runStepLoopDiagnostics.length > 0 && (
+						<>
+							{ runStepLoopDiagnostics.every(
+								( d ) => d.isResolved
+							) ? (
+								<p
+									className="baton-console__inline-resolved"
+									role="status"
+								>
+									{ __(
+										'Loop setting updated — run the workflow again to verify.',
+										'baton'
+									) }
+								</p>
+							) : (
+								typeof onNavigateLoopMismatch === 'function' &&
+								runStepLoopDiagnostics.some(
+									( d ) =>
+										! d.isResolved && d.kind === 'mapping'
+								) && (
+									<div className="baton-console__step-loop-actions">
+										{ runStepLoopDiagnostics
+											.filter(
+												( d ) =>
+													! d.isResolved &&
+													d.kind === 'mapping'
+											)
+											.map( ( diag ) => (
+												<Button
+													key={ diag.key }
+													variant="secondary"
+													size="small"
+													onClick={ () =>
+														onNavigateLoopMismatch(
+															diag
+														)
+													}
+												>
+													{ __(
+														'Update data filter →',
+														'baton'
+													) }
+												</Button>
+											) ) }
+									</div>
+								)
+							) }
+						</>
+					) }
 					{ runStep.output !== undefined && (
 						/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */
 						<pre

@@ -46,7 +46,11 @@ import {
 	runStepForNode,
 	wouldCreateCycle,
 } from './graph';
-import { validateStepInputs } from './schema-form-utils';
+import {
+	extractRunLoopFailureDiagnostics,
+	getLoopPathMismatch,
+	validateStepInputs,
+} from './schema-form-utils';
 import {
 	DEFAULT_NODE_HEIGHT,
 	DEFAULT_NODE_WIDTH,
@@ -1601,6 +1605,25 @@ export default function NodeView( {
 		const stepIndexByNodeId = new Map();
 		stepNodeIds.forEach( ( id, idx ) => stepIndexByNodeId.set( id, idx ) );
 
+		const failedLoopEdgePairs = new Set();
+		extractRunLoopFailureDiagnostics( {
+			runReport,
+			steps,
+			edges,
+			abilities,
+		} ).forEach( ( diag ) => {
+			if (
+				diag.kind === 'mapping' &&
+				! diag.isResolved &&
+				diag.upstreamNodeId &&
+				diag.targetNodeId
+			) {
+				failedLoopEdgePairs.add(
+					`${ diag.upstreamNodeId }->${ diag.targetNodeId }`
+				);
+			}
+		} );
+
 		return edges.map( ( edge ) => {
 			const start = getPortAnchor( edge.source, 'out' );
 			const end = getPortAnchor( edge.target, 'in' );
@@ -1633,6 +1656,31 @@ export default function NodeView( {
 				? connectorSummary( scopedMappings, targetAbility )
 				: '';
 
+			const sourceStepIndex =
+				'input' !== edge.source && stepIndexByNodeId.has( edge.source )
+					? stepIndexByNodeId.get( edge.source )
+					: -1;
+			const sourceStep =
+				sourceStepIndex >= 0 ? steps[ sourceStepIndex ] : null;
+			const sourceAbility = sourceStep
+				? getAbility( abilities, sourceStep.ability )
+				: null;
+			const sourceLoops = Boolean( sourceStep?.loop?.field );
+			const hasLoopMismatch =
+				sourceStepIndex >= 0 &&
+				scopedMappings.some( ( row ) =>
+					Boolean(
+						getLoopPathMismatch(
+							row.path,
+							sourceLoops,
+							sourceAbility
+						)
+					)
+				);
+			const causedRunFailure = failedLoopEdgePairs.has(
+				`${ edge.source }->${ edge.target }`
+			);
+
 			return {
 				...edge,
 				path,
@@ -1640,9 +1688,11 @@ export default function NodeView( {
 				labelY,
 				targetStepIndex,
 				summary,
+				hasLoopMismatch,
+				causedRunFailure,
 			};
 		} );
-	}, [ edges, stepNodeIds, steps, abilities, getPortAnchor ] );
+	}, [ edges, stepNodeIds, steps, abilities, runReport, getPortAnchor ] );
 
 	const draftWire = useMemo( () => {
 		if ( ! connectDraft ) {
@@ -1777,12 +1827,18 @@ export default function NodeView( {
 
 							{ renderedEdges.map( ( edge ) => {
 								const isSelected = selectedEdgeId === edge.id;
+								let edgeStateClass = '';
+								if ( edge.causedRunFailure ) {
+									edgeStateClass = ' is-loop-fail';
+								} else if ( edge.hasLoopMismatch ) {
+									edgeStateClass = ' is-loop-mismatch';
+								}
 								return (
 									<g
 										key={ edge.id }
 										className={ `baton-freeform__edge${
 											isSelected ? ' is-selected' : ''
-										}` }
+										}${ edgeStateClass }` }
 									>
 										<path
 											d={ edge.path }
@@ -1834,6 +1890,12 @@ export default function NodeView( {
 						<div className="baton-freeform__edge-labels">
 							{ renderedEdges.map( ( edge ) => {
 								const isSelected = selectedEdgeId === edge.id;
+								let chipStateClass = '';
+								if ( edge.causedRunFailure ) {
+									chipStateClass = ' baton-edge-chip--fail';
+								} else if ( edge.hasLoopMismatch ) {
+									chipStateClass = ' baton-edge-chip--warn';
+								}
 								return (
 									<div
 										key={ `label-${ edge.id }` }
@@ -1850,7 +1912,16 @@ export default function NodeView( {
 												edge.summary
 													? ''
 													: ' baton-edge-chip--empty'
-											}` }
+											}${ chipStateClass }` }
+											title={
+												edge.causedRunFailure ||
+												edge.hasLoopMismatch
+													? __(
+															'Open filter to update for upstream loop',
+															'baton'
+													  )
+													: undefined
+											}
 											onClick={ ( event ) => {
 												event.stopPropagation();
 												setSelectedEdgeId( edge.id );
@@ -1858,8 +1929,20 @@ export default function NodeView( {
 												onRequestInspector?.();
 											} }
 										>
-											{ edge.summary ||
-												__( '+ Data filter', 'baton' ) }
+											{ edge.causedRunFailure ||
+											edge.hasLoopMismatch
+												? `! ${
+														edge.summary ||
+														__(
+															'Update for loop',
+															'baton'
+														)
+												  }`
+												: edge.summary ||
+												  __(
+														'+ Data filter',
+														'baton'
+												  ) }
 										</button>
 										<button
 											type="button"

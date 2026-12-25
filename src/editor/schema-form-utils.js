@@ -2795,3 +2795,151 @@ export function rewriteDownstreamLoopReferences( {
 		updatedCount: totalUpdated,
 	};
 }
+
+/**
+ * Extract plain-language loop failure diagnostics from a failed workflow run
+ * report, combining runtime-reported `loop_mismatches` with current editor
+ * state so the UI can highlight the cause and track once the user fixes it.
+ *
+ * @param {Object}      params
+ * @param {Object|null} params.runReport   Runner report (`{ success, steps }`).
+ * @param {Object[]}    [params.steps]     Current editor steps array.
+ * @param {Array}       [params.edges]     Current editor edges array.
+ * @param {Object[]}    [params.abilities] Abilities catalog.
+ * @return {Array<Object>} Deduplicated failure diagnostics per `(target, upstream, kind, reason)`.
+ */
+export function extractRunLoopFailureDiagnostics( {
+	runReport,
+	steps = [],
+	edges = null,
+	abilities = [],
+} ) {
+	if ( ! runReport || runReport.success ) {
+		return [];
+	}
+
+	const reportSteps = Array.isArray( runReport.steps ) ? runReport.steps : [];
+	if ( ! reportSteps.length ) {
+		return [];
+	}
+
+	const stepNodeIds = resolveStepNodeIds( steps );
+	const diagnostics = [];
+	const seen = new Set();
+
+	reportSteps.forEach( ( runStep, reportPos ) => {
+		if ( ! runStep || runStep.success ) {
+			return;
+		}
+
+		let targetStepIndex = -1;
+		if ( typeof runStep.step_id === 'string' && runStep.step_id ) {
+			targetStepIndex = stepNodeIds.indexOf( runStep.step_id );
+		}
+		if ( targetStepIndex < 0 && runStep.index !== undefined ) {
+			const idx = Number( runStep.index );
+			if ( Number.isInteger( idx ) && idx >= 0 && idx < steps.length ) {
+				targetStepIndex = idx;
+			}
+		}
+		const fallbackStepIdx =
+			targetStepIndex >= 0
+				? targetStepIndex
+				: Number( runStep.index ?? reportPos );
+		const targetStep =
+			targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
+		const targetNodeId =
+			( targetStepIndex >= 0 ? stepNodeIds[ targetStepIndex ] : '' ) ||
+			runStep.step_id ||
+			'';
+		const targetAbility = targetStep
+			? getAbility( abilities, targetStep.ability )
+			: getAbility( abilities, runStep.ability );
+
+		const liveMismatches = targetStep
+			? findLoopMismatchesForStep( targetStep, targetStepIndex, {
+					steps,
+					stepNodeIds,
+					edges,
+					abilities,
+			  } )
+			: [];
+
+		const runtimeList = Array.isArray( runStep.loop_mismatches )
+			? runStep.loop_mismatches
+			: [];
+
+		const rawEntries =
+			runtimeList.length > 0
+				? runtimeList.map( ( m ) => {
+						let upIdx =
+							typeof m.upstream_step_index === 'number'
+								? m.upstream_step_index
+								: -1;
+						const upId = m.upstream_step_id || '';
+						if ( upId && stepNodeIds.includes( upId ) ) {
+							upIdx = stepNodeIds.indexOf( upId );
+						}
+						const upStep = upIdx >= 0 ? steps[ upIdx ] : null;
+						const upAbility = upStep
+							? getAbility( abilities, upStep.ability )
+							: null;
+						return {
+							kind:
+								m.kind === 'template' ? 'template' : 'mapping',
+							reason:
+								m.reason === 'stale_loop_prefix'
+									? 'stale_loop_prefix'
+									: 'missing_loop_prefix',
+							upstreamStepIndex: upIdx,
+							upstreamNodeId:
+								upId ||
+								( upIdx >= 0 ? stepNodeIds[ upIdx ] : '' ),
+							upstreamStepNumber: upIdx >= 0 ? upIdx + 1 : 0,
+							upstreamAbilityLabel: upAbility?.label || '',
+							targetStepIndex: fallbackStepIdx,
+							targetNodeId,
+							targetStepNumber: fallbackStepIdx + 1,
+							targetAbilityLabel: targetAbility?.label || '',
+						};
+				  } )
+				: liveMismatches.map( ( m ) => ( {
+						kind: m.kind,
+						reason: m.reason,
+						upstreamStepIndex: m.upstreamStepIndex,
+						upstreamNodeId: m.upstreamNodeId,
+						upstreamStepNumber: m.upstreamStepNumber,
+						upstreamAbilityLabel: m.upstreamAbilityLabel,
+						targetStepIndex: m.targetStepIndex,
+						targetNodeId: m.targetNodeId,
+						targetStepNumber: m.targetStepNumber,
+						targetAbilityLabel: m.targetAbilityLabel,
+				  } ) );
+
+		rawEntries.forEach( ( entry ) => {
+			const key = `${ entry.targetNodeId || entry.targetStepIndex }:${
+				entry.upstreamNodeId || entry.upstreamStepIndex
+			}:${ entry.kind }:${ entry.reason }`;
+			if ( seen.has( key ) ) {
+				return;
+			}
+			seen.add( key );
+
+			const stillActive = liveMismatches.some(
+				( live ) =>
+					live.kind === entry.kind &&
+					live.reason === entry.reason &&
+					( live.upstreamNodeId === entry.upstreamNodeId ||
+						live.upstreamStepIndex === entry.upstreamStepIndex )
+			);
+
+			diagnostics.push( {
+				key,
+				...entry,
+				isResolved: Boolean( targetStep ) && ! stillActive,
+			} );
+		} );
+	} );
+
+	return diagnostics;
+}

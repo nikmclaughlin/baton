@@ -67,6 +67,7 @@ final class Baton_Workflow_Runner {
 
 		$all_step_ids    = array_values( $graph['ids_by_index'] );
 		$outputs_by_step = array();
+		$looped_step_ids = array();
 		$topo_pos        = array();
 		foreach ( $graph['order'] as $pos => $ordered_id ) {
 			$topo_pos[ $ordered_id ] = $pos;
@@ -147,6 +148,43 @@ final class Baton_Workflow_Runner {
 			$step_report['input']    = $resolved['input'];
 			$step_report['warnings'] = $resolved['warnings'];
 
+			$loop_mismatches = self::detect_loop_path_mismatches(
+				$static_input,
+				$mappings,
+				$parent_ids,
+				$looped_step_ids,
+				$outputs_by_step,
+				$graph['index_by_id'],
+				Baton_Input_Mapper::is_scalar_input_schema( $input_schema )
+			);
+
+			if ( ! empty( $loop_mismatches ) ) {
+				$step_report['loop_mismatches'] = $loop_mismatches;
+				$seen_loop_hints                = array();
+				foreach ( $loop_mismatches as $mismatch ) {
+					$hint_key = $mismatch['upstream_step_id'] . ':' . $mismatch['reason'];
+					if ( isset( $seen_loop_hints[ $hint_key ] ) ) {
+						continue;
+					}
+					$seen_loop_hints[ $hint_key ] = true;
+					$upstream_num                 = (int) $mismatch['upstream_step_index'] + 1;
+
+					if ( 'missing_loop_prefix' === $mismatch['reason'] ) {
+						$step_report['warnings'][] = sprintf(
+							/* translators: %d: 1-based upstream step number */
+							__( 'Step %d loops, so this step must choose between acting on the first item or each iteration of that loop.', 'baton' ),
+							$upstream_num
+						);
+					} else {
+						$step_report['warnings'][] = sprintf(
+							/* translators: %d: 1-based upstream step number */
+							__( 'Step %d no longer loops, so this step should use its single result instead.', 'baton' ),
+							$upstream_num
+						);
+					}
+				}
+			}
+
 			// --- Loop over array field -------------------------------------
 			$loop_field = '';
 			if ( isset( $step['loop'] ) && is_array( $step['loop'] ) && isset( $step['loop']['field'] ) ) {
@@ -159,6 +197,8 @@ final class Baton_Workflow_Runner {
 			}
 
 			if ( '' !== $loop_field && is_array( $loop_array ) ) {
+				$looped_step_ids[ $step_id ] = true;
+
 				if ( empty( $loop_array ) ) {
 					$step_report['warnings'][] = sprintf(
 						/* translators: %s: field name */
@@ -673,5 +713,246 @@ final class Baton_Workflow_Runner {
 		}
 
 		return $value;
+	}
+
+	/**
+	 * Detect runtime-verified loop path mismatches on a step's Data Filter
+	 * mappings and static-input template tokens.
+	 *
+	 * Only reports paths that actually failed to resolve (`null`) against an
+	 * upstream step's runtime output and either:
+	 * - lacked a leading `*` / numeric index when that upstream step looped
+	 *   (`missing_loop_prefix`), or
+	 * - carried a stale leading `*` / numeric index when that upstream step did
+	 *   not loop and its output is not a sequential list (or stripping the
+	 *   leading segment resolves on the output) (`stale_loop_prefix`).
+	 *
+	 * @param mixed                             $static_input    Raw static step input.
+	 * @param array<int, array<string, string>> $mappings        Sanitized step mappings.
+	 * @param array<int, string>                $parent_ids      Direct parent step IDs in topological order.
+	 * @param array<string, bool>               $looped_step_ids Upstream step IDs that executed as a loop.
+	 * @param array<string, mixed>              $outputs_by_step Upstream runtime outputs keyed by step ID.
+	 * @param array<string, int>                $index_by_id     Definition step index keyed by step ID.
+	 * @param bool                              $is_scalar_input Whether the step ability expects scalar input.
+	 * @return array<int, array{kind: string, reason: string, upstream_step_id: string, upstream_step_index: int, path: string, field: string}>
+	 */
+	private static function detect_loop_path_mismatches(
+		$static_input,
+		array $mappings,
+		array $parent_ids,
+		array $looped_step_ids,
+		array $outputs_by_step,
+		array $index_by_id,
+		bool $is_scalar_input
+	): array {
+		$mismatches  = array();
+		$last_parent = ! empty( $parent_ids ) ? $parent_ids[ count( $parent_ids ) - 1 ] : '';
+
+		foreach ( $mappings as $mapping ) {
+			if ( ! is_array( $mapping ) ) {
+				continue;
+			}
+			$path = isset( $mapping['path'] ) ? trim( (string) $mapping['path'] ) : '';
+			if ( '' === $path || '$' === $path ) {
+				continue;
+			}
+			$source = isset( $mapping['source'] ) ? (string) $mapping['source'] : 'previous';
+			if ( 'initial' === $source ) {
+				continue;
+			}
+			$source_step_id = ( 'previous' === $source || '' === $source ) ? $last_parent : $source;
+			if ( '' === $source_step_id || ! array_key_exists( $source_step_id, $outputs_by_step ) ) {
+				continue;
+			}
+
+			$reason = self::classify_runtime_loop_mismatch(
+				$outputs_by_step[ $source_step_id ],
+				$path,
+				! empty( $looped_step_ids[ $source_step_id ] )
+			);
+			if ( null === $reason ) {
+				continue;
+			}
+
+			$mismatches[] = array(
+				'kind'                => 'mapping',
+				'reason'              => $reason,
+				'upstream_step_id'    => $source_step_id,
+				'upstream_step_index' => (int) ( $index_by_id[ $source_step_id ] ?? -1 ),
+				'path'                => $path,
+				'field'               => $is_scalar_input ? '' : trim( (string) ( $mapping['target'] ?? '' ) ),
+			);
+		}
+
+		$tokens = self::collect_template_tokens( $static_input );
+		foreach ( $tokens as $entry ) {
+			$root     = $entry['root'];
+			$raw_path = $entry['raw_path'];
+			if ( 'initial' === $root ) {
+				continue;
+			}
+
+			if ( 'previous' === $root ) {
+				$source_step_id = $last_parent;
+				$dot_path       = $raw_path;
+			} elseif ( 'steps' === $root ) {
+				$dot_pos = strpos( $raw_path, '.' );
+				if ( false === $dot_pos ) {
+					continue;
+				}
+				$source_step_id = substr( $raw_path, 0, $dot_pos );
+				$dot_path       = substr( $raw_path, $dot_pos + 1 );
+			} else {
+				continue;
+			}
+
+			if ( '' === $source_step_id || '' === $dot_path || ! array_key_exists( $source_step_id, $outputs_by_step ) ) {
+				continue;
+			}
+
+			$reason = self::classify_runtime_loop_mismatch(
+				$outputs_by_step[ $source_step_id ],
+				$dot_path,
+				! empty( $looped_step_ids[ $source_step_id ] )
+			);
+			if ( null === $reason ) {
+				continue;
+			}
+
+			$mismatches[] = array(
+				'kind'                => 'template',
+				'reason'              => $reason,
+				'upstream_step_id'    => $source_step_id,
+				'upstream_step_index' => (int) ( $index_by_id[ $source_step_id ] ?? -1 ),
+				'path'                => $dot_path,
+				'field'               => $entry['field'],
+			);
+		}
+
+		return $mismatches;
+	}
+
+	/**
+	 * Classify whether an unresolved dot path missed due to an upstream step's
+	 * loop state at runtime.
+	 *
+	 * @param mixed  $source_data    Runtime output of the upstream step.
+	 * @param string $dot_path       Dot path that was queried.
+	 * @param bool   $upstream_loops Whether the upstream step ran in loop mode.
+	 * @return string|null 'missing_loop_prefix', 'stale_loop_prefix', or null.
+	 */
+	private static function classify_runtime_loop_mismatch( $source_data, string $dot_path, bool $upstream_loops ): ?string {
+		$segments = array_values(
+			array_filter(
+				explode( '.', $dot_path ),
+				static function ( string $seg ): bool {
+					return '' !== $seg;
+				}
+			)
+		);
+		if ( empty( $segments ) ) {
+			return null;
+		}
+
+		$first           = $segments[0];
+		$is_array_prefix = ( '*' === $first || 1 === preg_match( '/^\d+$/', $first ) );
+
+		if ( $upstream_loops ) {
+			if ( $is_array_prefix ) {
+				return null;
+			}
+			return null === Baton_Input_Mapper::get_value_at_path( $source_data, $dot_path )
+				? 'missing_loop_prefix'
+				: null;
+		}
+
+		if ( ! $is_array_prefix ) {
+			return null;
+		}
+
+		$resolved_value = Baton_Input_Mapper::get_value_at_path( $source_data, $dot_path );
+
+		// When an unlooped step returns an associative object (not a sequential
+		// list), a leading `*` collects nothing (`array()`) instead of `null`;
+		// treat an empty wildcard result on a non-list object as stale too.
+		if ( '*' === $first && is_array( $source_data ) && ! self::is_sequential_list( $source_data ) ) {
+			if ( null === $resolved_value || array() === $resolved_value ) {
+				return 'stale_loop_prefix';
+			}
+		}
+
+		if ( null !== $resolved_value ) {
+			return null;
+		}
+
+		$remainder = implode( '.', array_slice( $segments, 1 ) );
+		if ( '' !== $remainder && null !== Baton_Input_Mapper::get_value_at_path( $source_data, $remainder ) ) {
+			return 'stale_loop_prefix';
+		}
+
+		if ( ! is_array( $source_data ) || ! self::is_sequential_list( $source_data ) ) {
+			return 'stale_loop_prefix';
+		}
+
+		return null;
+	}
+
+	/**
+	 * PHP 7.4-compatible sequential list check (0..n-1 keys).
+	 *
+	 * @param array<mixed> $value Array to check.
+	 * @return bool
+	 */
+	private static function is_sequential_list( array $value ): bool {
+		if ( array() === $value ) {
+			return true;
+		}
+		return array_keys( $value ) === range( 0, count( $value ) - 1 );
+	}
+
+	/**
+	 * Recursively collect unescaped Baton template tokens from a step's static
+	 * input for loop-mismatch diagnosis.
+	 *
+	 * @param mixed  $input  Static input value.
+	 * @param string $prefix Current field dot path.
+	 * @param int    $depth  Current recursion depth.
+	 * @return array<int, array{field: string, root: string, raw_path: string}>
+	 */
+	private static function collect_template_tokens( $input, string $prefix = '', int $depth = 0 ): array {
+		if ( $depth >= 10 || null === $input ) {
+			return array();
+		}
+
+		if ( is_string( $input ) ) {
+			if ( false === strpos( $input, '{{' ) ) {
+				return array();
+			}
+			$found = array();
+			if ( preg_match_all( Baton_Input_Mapper::TEMPLATE_TOKEN_PATTERN, $input, $matches, PREG_SET_ORDER ) ) {
+				foreach ( $matches as $match ) {
+					if ( '' !== $match[1] ) {
+						continue;
+					}
+					$found[] = array(
+						'field'    => $prefix,
+						'root'     => $match[2],
+						'raw_path' => $match[3],
+					);
+				}
+			}
+			return $found;
+		}
+
+		if ( is_array( $input ) ) {
+			$found = array();
+			foreach ( $input as $key => $item ) {
+				$child_prefix = '' !== $prefix ? $prefix . '.' . (string) $key : (string) $key;
+				$found        = array_merge( $found, self::collect_template_tokens( $item, $child_prefix, $depth + 1 ) );
+			}
+			return $found;
+		}
+
+		return array();
 	}
 }

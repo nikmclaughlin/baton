@@ -1497,6 +1497,9 @@ export default function EditorShell( {
 					postId={ postId }
 					isDirty={ isDirty }
 					initialInput={ initialInput }
+					steps={ steps }
+					edges={ edges }
+					abilities={ abilities }
 					viewerUrl={ viewerUrl }
 					restNonce={ restNonce }
 					running={ running }
@@ -1509,6 +1512,7 @@ export default function EditorShell( {
 						setRunError( '' );
 					} }
 					onSelectStepIndex={ handleSelectStepFromConsole }
+					onNavigateLoopMismatch={ handleNavigateLoopMismatch }
 					statusLeft={ consoleStatusLeft }
 					statusRight={ consoleStatusRight }
 				/>

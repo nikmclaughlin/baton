@@ -1298,4 +1298,151 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		wp_delete_post( $post_id, true );
 	}
 
+	public function test_loop_mismatch_mapping_records_structured_hint_and_warning(): void {
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 's-loop',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'user_id' => array( 1, 2 ),
+						'title'   => 'Hello',
+					),
+					'loop'    => array( 'field' => 'user_id' ),
+				),
+				array(
+					'id'             => 's-log',
+					'ability'        => 'baton/log',
+					'input'          => array( 'message' => '' ),
+					'input_mappings' => array(
+						array(
+							'source' => 's-loop',
+							'path'   => 'title',
+							'target' => 'message',
+						),
+					),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 's-loop' ),
+				array( 'source' => 's-loop', 'target' => 's-log' ),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertFalse( $report['success'] );
+		$log_step = $report['steps'][1];
+		$this->assertFalse( $log_step['success'] );
+		$this->assertArrayHasKey( 'loop_mismatches', $log_step );
+		$this->assertCount( 1, $log_step['loop_mismatches'] );
+		$this->assertSame( 'mapping', $log_step['loop_mismatches'][0]['kind'] );
+		$this->assertSame( 'missing_loop_prefix', $log_step['loop_mismatches'][0]['reason'] );
+		$this->assertSame( 's-loop', $log_step['loop_mismatches'][0]['upstream_step_id'] );
+		$this->assertSame( 0, $log_step['loop_mismatches'][0]['upstream_step_index'] );
+		$this->assertSame( 'title', $log_step['loop_mismatches'][0]['path'] );
+		$this->assertSame( 'message', $log_step['loop_mismatches'][0]['field'] );
+		$this->assertStringContainsString( 'Step 1 loops', implode( ' ', $log_step['warnings'] ) );
+	}
+
+	public function test_loop_mismatch_template_and_stale_prefix_are_diagnosed(): void {
+		$looped_template_def = array(
+			'steps' => array(
+				array(
+					'id'      => 's-loop',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'item' => array( 'a', 'b' ),
+					),
+					'loop'    => array( 'field' => 'item' ),
+				),
+				array(
+					'id'      => 's-log',
+					'ability' => 'baton/log',
+					'input'   => array( 'message' => '{{previous.item}}' ),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 's-loop' ),
+				array( 'source' => 's-loop', 'target' => 's-log' ),
+			),
+		);
+
+		$looped_report = Baton_Workflow_Runner::run( $looped_template_def );
+		$this->assertFalse( $looped_report['success'] );
+		$this->assertSame( 'template', $looped_report['steps'][1]['loop_mismatches'][0]['kind'] );
+		$this->assertSame( 'missing_loop_prefix', $looped_report['steps'][1]['loop_mismatches'][0]['reason'] );
+
+		// Now disable the loop while keeping a stale `0.item` mapping (fails log).
+		$stale_def = array(
+			'steps' => array(
+				array(
+					'id'      => 's-plain',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'item' => 'only-one' ),
+				),
+				array(
+					'id'             => 's-log',
+					'ability'        => 'baton/log',
+					'input'          => array( 'message' => '' ),
+					'input_mappings' => array(
+						array(
+							'source' => 's-plain',
+							'path'   => '0.item',
+							'target' => 'message',
+						),
+					),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 's-plain' ),
+				array( 'source' => 's-plain', 'target' => 's-log' ),
+			),
+		);
+
+		$stale_report = Baton_Workflow_Runner::run( $stale_def );
+		$this->assertFalse( $stale_report['success'] );
+		$this->assertSame( 'stale_loop_prefix', $stale_report['steps'][1]['loop_mismatches'][0]['reason'] );
+		$this->assertStringContainsString( 'Step 1 no longer loops', implode( ' ', $stale_report['steps'][1]['warnings'] ) );
+
+		// Also verify stale `*.item` on an unlooped associative object is diagnosed.
+		$stale_wildcard_def                                       = $stale_def;
+		$stale_wildcard_def['steps'][1]['input_mappings'][0]['path'] = '*.item';
+		$stale_wildcard_report                                    = Baton_Workflow_Runner::run( $stale_wildcard_def );
+		$this->assertArrayHasKey( 'loop_mismatches', $stale_wildcard_report['steps'][1] );
+		$this->assertSame( 'stale_loop_prefix', $stale_wildcard_report['steps'][1]['loop_mismatches'][0]['reason'] );
+
+		// Valid looped mapping (`*.item`) should NOT attach `loop_mismatches`.
+		$valid_def = array(
+			'steps' => array(
+				array(
+					'id'      => 's-loop',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'item' => array( 'a', 'b' ) ),
+					'loop'    => array( 'field' => 'item' ),
+				),
+				array(
+					'id'             => 's-log',
+					'ability'        => 'baton/log',
+					'input'          => array( 'message' => '' ),
+					'input_mappings' => array(
+						array(
+							'source' => 's-loop',
+							'path'   => '*.item',
+							'target' => 'message',
+						),
+					),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 's-loop' ),
+				array( 'source' => 's-loop', 'target' => 's-log' ),
+			),
+		);
+
+		$valid_report = Baton_Workflow_Runner::run( $valid_def );
+		$this->assertTrue( $valid_report['success'], (string) ( $valid_report['error'] ?? '' ) );
+		$this->assertArrayNotHasKey( 'loop_mismatches', $valid_report['steps'][1] );
+	}
+
 }

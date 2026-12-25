@@ -9,6 +9,7 @@ import {
 	canUseFormMode,
 	classifyField,
 	extractObjectPaths,
+	extractRunLoopFailureDiagnostics,
 	filterTokenTree,
 	findLoopMismatchedDownstreamRefs,
 	findLoopMismatchesForStep,
@@ -1460,5 +1461,129 @@ test( 'rewriteDownstreamLoopReferences handles steps.<id> tokens, fan-in isolati
 			path: '*',
 		} ),
 		true
+	);
+} );
+
+test( 'extractRunLoopFailureDiagnostics diagnoses failed runs and tracks when resolved in editor state', () => {
+	const postsAbility = {
+		slug: 'core/content-query',
+		label: 'Content query',
+		output_schema: {
+			type: 'object',
+			properties: { items: { type: 'array' } },
+		},
+	};
+	const logAbility = {
+		slug: 'baton/log',
+		label: 'Log entry',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			required: [ 'message' ],
+			properties: { message: { type: 'string' } },
+		},
+	};
+	const abilities = [ postsAbility, logAbility ];
+	const edges = [
+		{ source: 'input', target: 's-posts' },
+		{ source: 's-posts', target: 's-log' },
+	];
+	const brokenSteps = [
+		{
+			id: 's-posts',
+			ability: 'core/content-query',
+			input: { where: { type: 'post' } },
+			loop: { field: 'where.author.id' },
+		},
+		{
+			id: 's-log',
+			ability: 'baton/log',
+			input: { message: '' },
+			input_mappings: [
+				{
+					source: 's-posts',
+					path: 'items.*.title.rendered',
+					target: 'message',
+				},
+			],
+		},
+	];
+	const failedReport = {
+		success: false,
+		error: 'Logging requires a non-empty message.',
+		steps: [
+			{
+				index: 0,
+				step_id: 's-posts',
+				ability: 'core/content-query',
+				success: true,
+				loop: { field: 'where.author.id', iterations: 1 },
+			},
+			{
+				index: 1,
+				step_id: 's-log',
+				ability: 'baton/log',
+				success: false,
+				error: 'Logging requires a non-empty message.',
+				loop_mismatches: [
+					{
+						kind: 'mapping',
+						reason: 'missing_loop_prefix',
+						upstream_step_id: 's-posts',
+						upstream_step_index: 0,
+						path: 'items.*.title.rendered',
+						field: 'message',
+					},
+				],
+			},
+		],
+	};
+
+	const diagsBeforeFix = extractRunLoopFailureDiagnostics( {
+		runReport: failedReport,
+		steps: brokenSteps,
+		edges,
+		abilities,
+	} );
+	assert.equal( diagsBeforeFix.length, 1 );
+	assert.equal( diagsBeforeFix[ 0 ].kind, 'mapping' );
+	assert.equal( diagsBeforeFix[ 0 ].reason, 'missing_loop_prefix' );
+	assert.equal( diagsBeforeFix[ 0 ].upstreamStepNumber, 1 );
+	assert.equal( diagsBeforeFix[ 0 ].targetStepNumber, 2 );
+	assert.equal( diagsBeforeFix[ 0 ].isResolved, false );
+
+	// Once the user updates the mapping to `*.items.*.title.rendered`,
+	// diagnostics stay visible for the run trace but mark isResolved: true.
+	const fixedSteps = [
+		brokenSteps[ 0 ],
+		{
+			...brokenSteps[ 1 ],
+			input_mappings: [
+				{
+					source: 's-posts',
+					path: '*.items.*.title.rendered',
+					target: 'message',
+				},
+			],
+		},
+	];
+	const diagsAfterFix = extractRunLoopFailureDiagnostics( {
+		runReport: failedReport,
+		steps: fixedSteps,
+		edges,
+		abilities,
+	} );
+	assert.equal( diagsAfterFix.length, 1 );
+	assert.equal( diagsAfterFix[ 0 ].isResolved, true );
+
+	// Passing runs return no failure diagnostics.
+	assert.deepEqual(
+		extractRunLoopFailureDiagnostics( {
+			runReport: { success: true, steps: [] },
+			steps: brokenSteps,
+			edges,
+			abilities,
+		} ),
+		[]
 	);
 } );
