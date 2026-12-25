@@ -33,6 +33,8 @@ import {
 	StepLoopWarning,
 } from './components';
 
+const EMPTY_ARRAY = [];
+
 function FlowLine() {
 	return <div className="baton-flow-line" aria-hidden="true" />;
 }
@@ -811,7 +813,6 @@ function WorkflowEditor( {
 		: graphInfo.orderedIndices;
 
 	const deferAbilityOptions = steps.length > 10;
-	const emptySources = [];
 
 	return (
 		<div className="baton-editor">
@@ -907,7 +908,7 @@ function WorkflowEditor( {
 							incomingEdges={
 								workflowIndex.incomingByTarget.get(
 									stepNodeIds[ 0 ]
-								) || emptySources
+								) || EMPTY_ARRAY
 							}
 							abilities={ abilities }
 							onOpenFilterModal={ onOpenFilterModal }
@@ -919,8 +920,8 @@ function WorkflowEditor( {
 					const step = steps[ index ];
 					const nodeId = stepNodeIds[ index ];
 					const upstreamSources = isLinear
-						? emptySources
-						: upstreamSourcesByIndex[ index ] || emptySources;
+						? EMPTY_ARRAY
+						: upstreamSourcesByIndex[ index ] || EMPTY_ARRAY;
 					const nextNodeId = stepNodeIds[ index + 1 ];
 
 					return (
@@ -967,7 +968,7 @@ function WorkflowEditor( {
 									incomingEdges={
 										workflowIndex.incomingByTarget.get(
 											nextNodeId
-										) || emptySources
+										) || EMPTY_ARRAY
 									}
 									abilities={ abilities }
 									onOpenFilterModal={ onOpenFilterModal }

@@ -99,16 +99,20 @@ const ConsoleStepIoBlock = memo( function ConsoleStepIoBlockInner( {
 	);
 } );
 
+const EMPTY_DIAGNOSTICS = [];
+
 const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 	step,
 	idx,
+	stepKey,
+	isOpen,
+	onToggleOpen,
 	copiedKey,
 	stepLoopDiagnostics,
 	onCopyJson,
 	onSelectStepIndex,
 	onNavigateLoopMismatch,
 } ) {
-	const [ isOpen, setIsOpen ] = useState( () => ! step?.success );
 	const stepIdx = Number( step?.index ?? idx );
 	const stepCopyKey = `step-${ idx }`;
 	const stepInputCopyKey = `step-${ idx }-input`;
@@ -124,7 +128,9 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 				step?.success ? 'is-ok' : 'is-fail'
 			}` }
 			open={ isOpen }
-			onToggle={ ( event ) => setIsOpen( event.currentTarget.open ) }
+			onToggle={ ( event ) =>
+				onToggleOpen( stepKey, event.currentTarget.open )
+			}
 		>
 			<summary className="baton-console__step-summary">
 				<span className="baton-console__step-dot">
@@ -345,10 +351,27 @@ const RunOutputPane = memo( function RunOutputPaneInner( {
 	onNavigateLoopMismatch,
 } ) {
 	const { copiedKey, copyWithFeedback, resetCopied } = useCopyFeedback();
+	// Persist user-toggled open/closed state per step across re-runs so an
+	// expanded step stays open when the user re-runs with new input, while
+	// untouched passing steps stay collapsed and lazily unmounted.
+	const [ openStepsMap, setOpenStepsMap ] = useState( () => ( {} ) );
 
 	useEffect( () => {
 		resetCopied();
 	}, [ runReport, runError, resetCopied ] );
+
+	const handleToggleStepOpen = useCallback( ( stepKey, nextOpen ) => {
+		setOpenStepsMap( ( prev ) =>
+			prev[ stepKey ] === nextOpen
+				? prev
+				: { ...prev, [ stepKey ]: nextOpen }
+		);
+	}, [] );
+
+	const handleClear = useCallback( () => {
+		setOpenStepsMap( {} );
+		onClearRun?.();
+	}, [ onClearRun ] );
 
 	const handleCopyTrace = useCallback( () => {
 		const payload = runReport
@@ -383,8 +406,6 @@ const RunOutputPane = memo( function RunOutputPaneInner( {
 		[ runReport, steps, edges, abilities ]
 	);
 
-	const emptyDiagnostics = useMemo( () => [], [] );
-
 	return (
 		<div className="baton-console__run-output">
 			<div className="baton-console__pane-head">
@@ -405,7 +426,7 @@ const RunOutputPane = memo( function RunOutputPaneInner( {
 						<button
 							type="button"
 							className="baton-console__pane-btn is-destructive"
-							onClick={ onClearRun }
+							onClick={ handleClear }
 						>
 							{ __( 'Clear', 'baton' ) }
 						</button>
@@ -465,6 +486,13 @@ const RunOutputPane = memo( function RunOutputPaneInner( {
 
 						{ reportSteps.map( ( step, idx ) => {
 							const stepIdx = Number( step?.index ?? idx );
+							const stepKey = step?.step_id || `idx-${ idx }`;
+							const isOpen = Object.prototype.hasOwnProperty.call(
+								openStepsMap,
+								stepKey
+							)
+								? Boolean( openStepsMap[ stepKey ] )
+								: ! step?.success;
 							const stepLoopDiagnostics =
 								! step?.success && loopDiagnostics.length > 0
 									? loopDiagnostics.filter(
@@ -474,12 +502,15 @@ const RunOutputPane = memo( function RunOutputPaneInner( {
 													d.targetNodeId ===
 														step.step_id )
 										)
-									: emptyDiagnostics;
+									: EMPTY_DIAGNOSTICS;
 							return (
 								<ConsoleStepTraceItem
-									key={ `${ runReport.run_id || 'run' }-trace-${ idx }` }
+									key={ `trace-${ stepKey }` }
 									step={ step }
 									idx={ idx }
+									stepKey={ stepKey }
+									isOpen={ isOpen }
+									onToggleOpen={ handleToggleStepOpen }
 									copiedKey={ copiedKey }
 									stepLoopDiagnostics={ stepLoopDiagnostics }
 									onCopyJson={ handleCopyJson }

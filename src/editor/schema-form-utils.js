@@ -1373,7 +1373,8 @@ export function getIncomingWires(
 		: [];
 	const wires = [];
 
-	const pre = graphContext?.precomputed || null;
+	const rawPre = graphContext?.precomputed || null;
+	const pre = rawPre && rawPre.steps?.[ stepIndex ] === step ? rawPre : null;
 	const hasGraph =
 		Boolean( pre ) ||
 		( Boolean( graphContext ) &&
@@ -1703,7 +1704,8 @@ export function validateStepInputs(
 		return result;
 	}
 
-	const pre = graphContext?.precomputed || null;
+	const rawPre = graphContext?.precomputed || null;
+	const pre = rawPre && rawPre.steps?.[ stepIndex ] === step ? rawPre : null;
 	const schema = ability.input_schema;
 	const wires =
 		precomputedWires ||
@@ -2654,7 +2656,10 @@ export function findLoopMismatchedDownstreamRefs( {
  * @return {Array<Object>}
  */
 export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
-	if ( graphContext?.precomputed?.incomingLoopMismatchesByStep ) {
+	if (
+		graphContext?.precomputed?.incomingLoopMismatchesByStep &&
+		graphContext.precomputed.steps?.[ stepIndex ] === step
+	) {
 		return (
 			graphContext.precomputed.incomingLoopMismatchesByStep[
 				stepIndex
