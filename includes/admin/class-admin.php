@@ -509,22 +509,24 @@ final class Baton_Admin {
 	}
 
 	/**
-	 * Nonced delete URL for a workflow.
+	 * Nonced delete URL for a workflow (raw URL for JSON/React consumers).
+	 *
+	 * Uses add_query_arg() + wp_create_nonce() instead of wp_nonce_url() so
+	 * query separators stay `&` rather than `&amp;` when serialized into JSON
+	 * for the Studio editor's Danger Zone link.
 	 *
 	 * @param int $post_id Workflow post ID.
 	 * @return string
 	 */
 	public static function get_delete_url( int $post_id ): string {
-		return wp_nonce_url(
-			add_query_arg(
-				array(
-					'page'        => self::PAGE_SLUG,
-					'action'      => 'delete',
-					'workflow_id' => $post_id,
-				),
-				admin_url( 'tools.php' )
+		return add_query_arg(
+			array(
+				'page'        => self::PAGE_SLUG,
+				'action'      => 'delete',
+				'workflow_id' => $post_id,
+				'_wpnonce'    => wp_create_nonce( 'delete_workflow_' . $post_id ),
 			),
-			'delete_workflow_' . $post_id
+			admin_url( 'tools.php' )
 		);
 	}
 

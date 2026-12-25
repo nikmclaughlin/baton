@@ -48,9 +48,14 @@ Commit updated `build/index.js` and `build/index.asset.php` (and any other gener
 | PHPCS | `composer phpcs` |
 | PHPStan | `composer phpstan` |
 | PHPUnit | `composer test` or `npm run test:php` |
+| Playwright E2E (headless) | `npm run test:e2e` |
+| Playwright E2E (interactive UI) | `npm run test:e2e:ui` |
+| Playwright E2E (headed browser) | `npm run test:e2e:headed` |
 | ESLint | `npm run lint:js` |
 | Editor build | `npm run build` |
 | Editor watch | `npm start` |
+
+See [`tests/e2e/README.md`](tests/e2e/README.md) for E2E setup (`npx playwright install chromium` + `npx wp-env start`) and running individual flows.
 
 ## Pull request checklist
 

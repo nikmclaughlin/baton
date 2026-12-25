@@ -552,6 +552,43 @@ class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Delete URL returned to JSON/React must use raw `&` separators (not HTML `&amp;`)
+	 * and carry a valid `delete_workflow_{id}` nonce.
+	 */
+	public function test_delete_url_uses_raw_ampersands_and_valid_nonce(): void {
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$data = $this->post_save_request(
+			array(
+				'workflow_title'      => 'Delete URL Check',
+				'workflow_definition' => wp_json_encode(
+					array(
+						'initial_input' => new stdClass(),
+						'steps'         => array(),
+					)
+				),
+			)
+		);
+
+		$post_id    = (int) $data['post_id'];
+		$delete_url = (string) $data['delete_url'];
+
+		$this->assertStringNotContainsString( '&amp;', $delete_url );
+
+		$query = (string) wp_parse_url( $delete_url, PHP_URL_QUERY );
+		$args  = array();
+		parse_str( $query, $args );
+
+		$this->assertSame( Baton_Admin::PAGE_SLUG, $args['page'] ?? '' );
+		$this->assertSame( 'delete', $args['action'] ?? '' );
+		$this->assertSame( (string) $post_id, $args['workflow_id'] ?? '' );
+		$this->assertNotFalse(
+			wp_verify_nonce( (string) ( $args['_wpnonce'] ?? '' ), 'delete_workflow_' . $post_id )
+		);
+	}
+
+	/**
 	 * Fill params and dispatch a save request to the REST endpoint.
 	 *
 	 * @param array<string, string> $fields Request params (values mirror the editor's string payloads).

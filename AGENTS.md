@@ -239,6 +239,12 @@ tests/
   js/
     dag-graph.test.mjs              # Node unit tests for DAG graph, mappings, and wire validation
     schema-form-utils.test.mjs      # Node unit tests for schema-form-utils.js
+  e2e/
+    global-setup.js                 # Activates Baton, configures permalinks, caches admin auth storageState
+    helpers/wp.js                   # wp-env WP-CLI, REST seed, cleanup, and Studio UI helpers
+    mu-plugins/baton-e2e-fixtures.php # Mounted in env.tests only (hermetic telemetry + deterministic test abilities)
+    specs/                          # 10 Playwright E2E user-flow specs (01..10)
+    README.md                       # E2E tooling rationale and interactive/headed run commands
 ```
 
 ## Development commands
@@ -254,6 +260,8 @@ composer install
 npm run check                  # static only (matches php-lint + js CI jobs)
 npx wp-env start               # Docker required
 npm run test:php               # wp-env phpunit
+npx playwright install chromium # one-time browser install for E2E
+npm run test:e2e               # Playwright E2E suite against wp-env :8889 (or :headed / :ui)
 ```
 
 ### Node/npm environment (local/CI parity)

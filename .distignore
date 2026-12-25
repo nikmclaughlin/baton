@@ -27,6 +27,7 @@
 /phpstan-bootstrap.php
 /phpstan-stubs
 /phpunit.xml.dist
+/playwright.config.js
 /eslint.config.cjs
 /solo.yml
 /.nvmrc
