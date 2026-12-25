@@ -53,6 +53,7 @@ import {
 } from './extensions';
 import { registerBuiltInChannels } from './channels';
 import { registerSavedValuesTab } from './modules/saved-values-tab';
+import { rewriteDownstreamLoopReferences } from './schema-form-utils';
 import {
 	defaultStep,
 	defaultStepId,
@@ -778,6 +779,63 @@ export default function EditorShell( {
 		);
 	}, [] );
 
+	const handleFixStepTemplateLoop = useCallback(
+		( targetStepIndex, upstreamStepIndex, prefix = '*' ) => {
+			setSteps(
+				( prev ) =>
+					rewriteDownstreamLoopReferences( {
+						stepIndex: upstreamStepIndex,
+						targetStepIndex,
+						onlyKind: 'template',
+						steps: prev,
+						edges: latestRef.current.edges,
+						abilities,
+						prefix,
+					} ).steps
+			);
+		},
+		[ abilities ]
+	);
+
+	const handleNavigateLoopMismatch = useCallback(
+		( target ) => {
+			if ( ! target ) {
+				return;
+			}
+			if ( target.kind === 'mapping' ) {
+				if ( 'node' === view ) {
+					const selected = canvasActionsRef.current?.selectEdge?.(
+						target.upstreamNodeId,
+						target.targetNodeId
+					);
+					if ( selected ) {
+						setInspectorOpen( true );
+						setInspectorTab( 'selection' );
+						return;
+					}
+				}
+				setExpandFilter( {
+					stepIndex: target.targetStepIndex,
+					sourceNodeId: target.upstreamNodeId,
+				} );
+				return;
+			}
+			if ( 'node' === view ) {
+				canvasActionsRef.current?.selectStepIndex?.(
+					target.targetStepIndex
+				);
+				setInspectorOpen( true );
+				setInspectorTab( 'selection' );
+			} else {
+				setExpandIoPanel( {
+					stepIndex: target.targetStepIndex,
+					kind: 'input',
+				} );
+			}
+		},
+		[ view ]
+	);
+
 	const handleChangeMappings = useCallback(
 		( stepIndex, edgeMappings, edgeSource = null ) => {
 			if ( edgeSource ) {
@@ -1407,6 +1465,10 @@ export default function EditorShell( {
 							runReport={ runReport }
 							onInitialInputChange={ setInitialInput }
 							onUpdateStep={ handleUpdateStep }
+							onNavigateLoopMismatch={
+								handleNavigateLoopMismatch
+							}
+							onFixStepTemplateLoop={ handleFixStepTemplateLoop }
 							onDuplicateStep={ handleDuplicateStep }
 							onRemoveStep={ handleRemoveStep }
 							onDisconnectEdge={ handleDisconnectEdge }
@@ -1435,6 +1497,9 @@ export default function EditorShell( {
 					postId={ postId }
 					isDirty={ isDirty }
 					initialInput={ initialInput }
+					steps={ steps }
+					edges={ edges }
+					abilities={ abilities }
 					viewerUrl={ viewerUrl }
 					restNonce={ restNonce }
 					running={ running }
@@ -1447,6 +1512,7 @@ export default function EditorShell( {
 						setRunError( '' );
 					} }
 					onSelectStepIndex={ handleSelectStepFromConsole }
+					onNavigateLoopMismatch={ handleNavigateLoopMismatch }
 					statusLeft={ consoleStatusLeft }
 					statusRight={ consoleStatusRight }
 				/>
@@ -1480,6 +1546,7 @@ export default function EditorShell( {
 					onInputChange={ ( stepIndex, input ) =>
 						handleUpdateStep( stepIndex, { input } )
 					}
+					onFixTemplateLoopChoice={ handleFixStepTemplateLoop }
 					onSave={ handleModalSave }
 					saving={ saving }
 				/>

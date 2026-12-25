@@ -46,7 +46,11 @@ import {
 	runStepForNode,
 	wouldCreateCycle,
 } from './graph';
-import { validateStepInputs } from './schema-form-utils';
+import {
+	extractRunLoopFailureDiagnostics,
+	getLoopPathMismatch,
+	validateStepInputs,
+} from './schema-form-utils';
 import {
 	DEFAULT_NODE_HEIGHT,
 	DEFAULT_NODE_WIDTH,
@@ -1164,6 +1168,22 @@ export default function NodeView( {
 		[ onRequestInspector ]
 	);
 
+	const selectEdge = useCallback(
+		( sourceId, targetId ) => {
+			const edge = ( latestRef.current.edges || [] ).find(
+				( e ) => e.source === sourceId && e.target === targetId
+			);
+			if ( ! edge ) {
+				return false;
+			}
+			setSelectedIds( [] );
+			setSelectedEdgeId( edge.id );
+			onRequestInspector?.();
+			return true;
+		},
+		[ onRequestInspector ]
+	);
+
 	// Expose imperative canvas actions to the Studio Shell, Inspector, and Console.
 	useEffect( () => {
 		if ( ! canvasActionsRef ) {
@@ -1174,6 +1194,7 @@ export default function NodeView( {
 			removeStepIndex: handleRemoveStepIndex,
 			disconnectEdge: handleDeleteEdge,
 			selectStepIndex,
+			selectEdge,
 			undo: handleUndo,
 			redo: handleRedo,
 			autoArrange: handleAutoArrange,
@@ -1189,6 +1210,7 @@ export default function NodeView( {
 		handleRemoveStepIndex,
 		handleDeleteEdge,
 		selectStepIndex,
+		selectEdge,
 		handleUndo,
 		handleRedo,
 		handleAutoArrange,
@@ -1583,6 +1605,25 @@ export default function NodeView( {
 		const stepIndexByNodeId = new Map();
 		stepNodeIds.forEach( ( id, idx ) => stepIndexByNodeId.set( id, idx ) );
 
+		const failedLoopEdgePairs = new Set();
+		extractRunLoopFailureDiagnostics( {
+			runReport,
+			steps,
+			edges,
+			abilities,
+		} ).forEach( ( diag ) => {
+			if (
+				diag.kind === 'mapping' &&
+				! diag.isResolved &&
+				diag.upstreamNodeId &&
+				diag.targetNodeId
+			) {
+				failedLoopEdgePairs.add(
+					`${ diag.upstreamNodeId }->${ diag.targetNodeId }`
+				);
+			}
+		} );
+
 		return edges.map( ( edge ) => {
 			const start = getPortAnchor( edge.source, 'out' );
 			const end = getPortAnchor( edge.target, 'in' );
@@ -1615,6 +1656,31 @@ export default function NodeView( {
 				? connectorSummary( scopedMappings, targetAbility )
 				: '';
 
+			const sourceStepIndex =
+				'input' !== edge.source && stepIndexByNodeId.has( edge.source )
+					? stepIndexByNodeId.get( edge.source )
+					: -1;
+			const sourceStep =
+				sourceStepIndex >= 0 ? steps[ sourceStepIndex ] : null;
+			const sourceAbility = sourceStep
+				? getAbility( abilities, sourceStep.ability )
+				: null;
+			const sourceLoops = Boolean( sourceStep?.loop?.field );
+			const hasLoopMismatch =
+				sourceStepIndex >= 0 &&
+				scopedMappings.some( ( row ) =>
+					Boolean(
+						getLoopPathMismatch(
+							row.path,
+							sourceLoops,
+							sourceAbility
+						)
+					)
+				);
+			const causedRunFailure = failedLoopEdgePairs.has(
+				`${ edge.source }->${ edge.target }`
+			);
+
 			return {
 				...edge,
 				path,
@@ -1622,9 +1688,11 @@ export default function NodeView( {
 				labelY,
 				targetStepIndex,
 				summary,
+				hasLoopMismatch,
+				causedRunFailure,
 			};
 		} );
-	}, [ edges, stepNodeIds, steps, abilities, getPortAnchor ] );
+	}, [ edges, stepNodeIds, steps, abilities, runReport, getPortAnchor ] );
 
 	const draftWire = useMemo( () => {
 		if ( ! connectDraft ) {
@@ -1759,12 +1827,18 @@ export default function NodeView( {
 
 							{ renderedEdges.map( ( edge ) => {
 								const isSelected = selectedEdgeId === edge.id;
+								let edgeStateClass = '';
+								if ( edge.causedRunFailure ) {
+									edgeStateClass = ' is-loop-fail';
+								} else if ( edge.hasLoopMismatch ) {
+									edgeStateClass = ' is-loop-mismatch';
+								}
 								return (
 									<g
 										key={ edge.id }
 										className={ `baton-freeform__edge${
 											isSelected ? ' is-selected' : ''
-										}` }
+										}${ edgeStateClass }` }
 									>
 										<path
 											d={ edge.path }
@@ -1816,6 +1890,12 @@ export default function NodeView( {
 						<div className="baton-freeform__edge-labels">
 							{ renderedEdges.map( ( edge ) => {
 								const isSelected = selectedEdgeId === edge.id;
+								let chipStateClass = '';
+								if ( edge.causedRunFailure ) {
+									chipStateClass = ' baton-edge-chip--fail';
+								} else if ( edge.hasLoopMismatch ) {
+									chipStateClass = ' baton-edge-chip--warn';
+								}
 								return (
 									<div
 										key={ `label-${ edge.id }` }
@@ -1832,7 +1912,16 @@ export default function NodeView( {
 												edge.summary
 													? ''
 													: ' baton-edge-chip--empty'
-											}` }
+											}${ chipStateClass }` }
+											title={
+												edge.causedRunFailure ||
+												edge.hasLoopMismatch
+													? __(
+															'Open filter to update for upstream loop',
+															'baton'
+													  )
+													: undefined
+											}
 											onClick={ ( event ) => {
 												event.stopPropagation();
 												setSelectedEdgeId( edge.id );
@@ -1840,8 +1929,20 @@ export default function NodeView( {
 												onRequestInspector?.();
 											} }
 										>
-											{ edge.summary ||
-												__( '+ Data filter', 'baton' ) }
+											{ edge.causedRunFailure ||
+											edge.hasLoopMismatch
+												? `! ${
+														edge.summary ||
+														__(
+															'Update for loop',
+															'baton'
+														)
+												  }`
+												: edge.summary ||
+												  __(
+														'+ Data filter',
+														'baton'
+												  ) }
 										</button>
 										<button
 											type="button"
@@ -2000,6 +2101,9 @@ export default function NodeView( {
 							);
 							const missingFields = validation.missing;
 							const hasMissing = missingFields.length > 0;
+							const loopMismatches =
+								validation.loopMismatches || [];
+							const hasLoopMismatch = loopMismatches.length > 0;
 							const missingTooltip = hasMissing
 								? sprintf(
 										/* translators: %s: comma-separated list of missing required input paths */
@@ -2012,6 +2116,31 @@ export default function NodeView( {
 											.join( ', ' )
 								  )
 								: '';
+							let loopMismatchTooltip = '';
+							if ( hasLoopMismatch ) {
+								const hasMissingChoice = loopMismatches.some(
+									( m ) => m.reason === 'missing_loop_prefix'
+								);
+								const hasStaleLoop = loopMismatches.some(
+									( m ) => m.reason === 'stale_loop_prefix'
+								);
+								if ( hasMissingChoice && hasStaleLoop ) {
+									loopMismatchTooltip = __(
+										'An upstream step’s loop changed — open the data filter or step to update it.',
+										'baton'
+									);
+								} else if ( hasMissingChoice ) {
+									loopMismatchTooltip = __(
+										'An upstream step loops — open the data filter or step to choose the first item or each iteration.',
+										'baton'
+									);
+								} else {
+									loopMismatchTooltip = __(
+										'An upstream step no longer loops — open the data filter or step to use its single result.',
+										'baton'
+									);
+								}
+							}
 
 							return (
 								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
@@ -2110,7 +2239,8 @@ export default function NodeView( {
 									{ ( hasLoop ||
 										hasInput ||
 										filterCount > 0 ||
-										hasMissing ) && (
+										hasMissing ||
+										hasLoopMismatch ) && (
 										<div className="baton-compact-node__meta">
 											{ hasMissing && (
 												<span
@@ -2137,6 +2267,19 @@ export default function NodeView( {
 																),
 																missingFields.length
 														  ) }
+												</span>
+											) }
+											{ hasLoopMismatch && (
+												<span
+													className="baton-compact-node__chip baton-compact-node__chip--warn"
+													title={
+														loopMismatchTooltip
+													}
+												>
+													{ __(
+														'Update for loop',
+														'baton'
+													) }
 												</span>
 											) }
 											{ hasLoop && (

@@ -13,7 +13,13 @@ import {
 import { __, sprintf } from '@wordpress/i18n';
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import { buildAbilityTargetTree } from './schema-form-utils';
+import {
+	buildAbilityTargetTree,
+	canAutoFixLoopMismatch,
+	findLoopMismatchesForStep,
+	getLoopPathMismatch,
+	rewritePathForLoopMismatch,
+} from './schema-form-utils';
 import { applyMappingRowUpdate, useEdgeFilterContext } from './hooks';
 import {
 	getAbility,
@@ -80,6 +86,203 @@ export function IoChip( { label, sublabel, summary, isSingleValue, onClick } ) {
 			) }
 			<span className="baton-io-chip__value">{ summary }</span>
 		</button>
+	);
+}
+
+export function MappingLoopWarning( { mismatch, upstreamLabel, onApplyPath } ) {
+	if ( ! mismatch ) {
+		return null;
+	}
+
+	const isMissing = mismatch.reason === 'missing_loop_prefix';
+	const firstItemPath = isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '0' )
+		: null;
+	const eachItemPath = isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '*' )
+		: null;
+	const singleResultPath = ! isMissing
+		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason )
+		: null;
+
+	return (
+		<div className="baton-mapping-warning" role="status">
+			<p className="baton-mapping-warning__text">
+				{ isMissing
+					? sprintf(
+							/* translators: %s: upstream step label */
+							__(
+								'%s has a loop that flows into this filter. Choose to act on the first item or each iteration of that loop.',
+								'baton'
+							),
+							upstreamLabel
+					  )
+					: sprintf(
+							/* translators: %s: upstream step label */
+							__(
+								'%s no longer loops, so this filter should use its single result instead.',
+								'baton'
+							),
+							upstreamLabel
+					  ) }
+			</p>
+			{ typeof onApplyPath === 'function' && (
+				<div className="baton-mapping-warning__actions">
+					{ isMissing ? (
+						<>
+							<Button
+								variant="secondary"
+								size="small"
+								onClick={ () => onApplyPath( firstItemPath ) }
+							>
+								{ __( 'First item', 'baton' ) }
+							</Button>
+							<Button
+								variant="secondary"
+								size="small"
+								onClick={ () => onApplyPath( eachItemPath ) }
+							>
+								{ __( 'Each item', 'baton' ) }
+							</Button>
+						</>
+					) : (
+						<Button
+							variant="secondary"
+							size="small"
+							onClick={ () => onApplyPath( singleResultPath ) }
+						>
+							{ __( 'Use single result', 'baton' ) }
+						</Button>
+					) }
+				</div>
+			) }
+		</div>
+	);
+}
+
+export function StepLoopWarning( { mismatches = [], onApplyChoice = null } ) {
+	const groups = useMemo( () => {
+		const map = new Map();
+		mismatches.forEach( ( item ) => {
+			if ( item.kind !== 'template' ) {
+				return;
+			}
+			const key = `${ item.upstreamStepIndex }:${ item.reason }`;
+			if ( ! map.has( key ) ) {
+				map.set( key, {
+					key,
+					upstreamStepIndex: item.upstreamStepIndex,
+					upstreamStepNumber: item.upstreamStepNumber,
+					upstreamAbilityLabel: item.upstreamAbilityLabel,
+					reason: item.reason,
+					canFix: false,
+				} );
+			}
+			if ( canAutoFixLoopMismatch( item ) ) {
+				map.get( key ).canFix = true;
+			}
+		} );
+		return Array.from( map.values() );
+	}, [ mismatches ] );
+
+	if ( groups.length === 0 ) {
+		return null;
+	}
+
+	return (
+		<>
+			{ groups.map( ( group ) => {
+				const isMissing = group.reason === 'missing_loop_prefix';
+				const upstreamLabel = group.upstreamAbilityLabel
+					? sprintf(
+							/* translators: 1: 1-based step number, 2: ability label */
+							__( 'Step %1$d (%2$s)', 'baton' ),
+							group.upstreamStepNumber,
+							group.upstreamAbilityLabel
+					  )
+					: sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d', 'baton' ),
+							group.upstreamStepNumber
+					  );
+
+				return (
+					<div
+						key={ group.key }
+						className="baton-mapping-warning baton-step-loop-warning"
+						role="status"
+					>
+						<p className="baton-mapping-warning__text">
+							{ isMissing
+								? sprintf(
+										/* translators: %s: upstream step label */
+										__(
+											'%s has a loop that flows into this step. Choose to act on the first item or each iteration of that loop.',
+											'baton'
+										),
+										upstreamLabel
+								  )
+								: sprintf(
+										/* translators: %s: upstream step label */
+										__(
+											'%s no longer loops, so this step should use its single result instead.',
+											'baton'
+										),
+										upstreamLabel
+								  ) }
+						</p>
+						{ group.canFix &&
+							typeof onApplyChoice === 'function' && (
+								<div className="baton-mapping-warning__actions">
+									{ isMissing ? (
+										<>
+											<Button
+												variant="secondary"
+												size="small"
+												onClick={ () =>
+													onApplyChoice(
+														group.upstreamStepIndex,
+														'0'
+													)
+												}
+											>
+												{ __( 'First item', 'baton' ) }
+											</Button>
+											<Button
+												variant="secondary"
+												size="small"
+												onClick={ () =>
+													onApplyChoice(
+														group.upstreamStepIndex,
+														'*'
+													)
+												}
+											>
+												{ __( 'Each item', 'baton' ) }
+											</Button>
+										</>
+									) : (
+										<Button
+											variant="secondary"
+											size="small"
+											onClick={ () =>
+												onApplyChoice(
+													group.upstreamStepIndex
+												)
+											}
+										>
+											{ __(
+												'Use single result',
+												'baton'
+											) }
+										</Button>
+									) }
+								</div>
+							) }
+					</div>
+				);
+			} ) }
+		</>
 	);
 }
 
@@ -373,8 +576,21 @@ export function DataFilterPanel( {
 					/>
 				);
 
+				const loopMismatch = ! isInitialSource
+					? getLoopPathMismatch(
+							mapping.path,
+							upstreamLoops,
+							upstreamAbility
+					  )
+					: null;
+
 				return (
-					<div key={ rowIndex } className="baton-mapping-row">
+					<div
+						key={ rowIndex }
+						className={ `baton-mapping-row${
+							loopMismatch ? ' is-loop-mismatch' : ''
+						}` }
+					>
 						<div className="baton-mapping-row__fields">
 							{ sourceControl }
 							<span className="baton-mapping-arrow">→</span>
@@ -412,6 +628,13 @@ export function DataFilterPanel( {
 								/>
 							) }
 						</div>
+						<MappingLoopWarning
+							mismatch={ loopMismatch }
+							upstreamLabel={ sourceTitleLabel }
+							onApplyPath={ ( nextPath ) =>
+								updateMapping( rowIndex, 'path', nextPath )
+							}
+						/>
 						{ draftMappings.length > 1 && (
 							<Button
 								variant="link"
@@ -491,7 +714,14 @@ export function DataFilterPanel( {
 	);
 }
 
-export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
+export function LoopPanel( {
+	step,
+	ability,
+	mismatches = [],
+	onToggle,
+	onFieldChange,
+	onNavigateMismatch = null,
+} ) {
 	const fieldTree = useMemo(
 		() => buildAbilityTargetTree( ability ),
 		[ ability ]
@@ -499,6 +729,26 @@ export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
 
 	const hasLoop = !! step.loop;
 	const loopField = step.loop?.field || '';
+	const hasActiveLoop = Boolean( loopField );
+
+	const destinations = useMemo( () => {
+		const seen = new Map();
+		mismatches.forEach( ( item ) => {
+			const key = `${ item.kind }:${ item.targetNodeId }`;
+			if ( ! seen.has( key ) ) {
+				seen.set( key, {
+					key,
+					kind: item.kind,
+					upstreamNodeId: item.upstreamNodeId,
+					targetStepIndex: item.targetStepIndex,
+					targetNodeId: item.targetNodeId,
+					targetStepNumber: item.targetStepNumber,
+					targetAbilityLabel: item.targetAbilityLabel,
+				} );
+			}
+		} );
+		return Array.from( seen.values() );
+	}, [ mismatches ] );
 
 	return (
 		<div className="baton-loop-panel">
@@ -562,6 +812,75 @@ export function LoopPanel( { step, ability, onToggle, onFieldChange } ) {
 					) }
 				</div>
 			) }
+			{ destinations.length > 0 && (
+				<Notice
+					status="warning"
+					isDismissible={ false }
+					className="baton-loop-panel__warning"
+				>
+					<p className="baton-loop-panel__warning-title">
+						{ hasActiveLoop
+							? __(
+									'For looped output, later steps and filters must choose between acting on the first item or each iteration.',
+									'baton'
+							  )
+							: __(
+									'This step no longer loops, so later steps and filters set up for a loop need to be updated.',
+									'baton'
+							  ) }
+					</p>
+					<ul className="baton-loop-panel__warning-list">
+						{ destinations.map( ( dest ) => {
+							const stepLabel = dest.targetAbilityLabel
+								? sprintf(
+										/* translators: 1: 1-based step number, 2: ability label */
+										__( 'Step %1$d (%2$s)', 'baton' ),
+										dest.targetStepNumber,
+										dest.targetAbilityLabel
+								  )
+								: sprintf(
+										/* translators: %d: 1-based step number */
+										__( 'Step %d', 'baton' ),
+										dest.targetStepNumber
+								  );
+							const linkText =
+								dest.kind === 'mapping'
+									? sprintf(
+											/* translators: %s: downstream step label */
+											__(
+												'Update data filter for %s →',
+												'baton'
+											),
+											stepLabel
+									  )
+									: sprintf(
+											/* translators: %s: downstream step label */
+											__( 'Update %s →', 'baton' ),
+											stepLabel
+									  );
+
+							return (
+								<li key={ dest.key }>
+									{ typeof onNavigateMismatch ===
+									'function' ? (
+										<Button
+											variant="link"
+											className="baton-loop-panel__warning-link"
+											onClick={ () =>
+												onNavigateMismatch( dest )
+											}
+										>
+											{ linkText }
+										</Button>
+									) : (
+										<span>{ linkText }</span>
+									) }
+								</li>
+							);
+						} ) }
+					</ul>
+				</Notice>
+			) }
 		</div>
 	);
 }
@@ -574,12 +893,24 @@ export function IoDetailPanel( {
 	initialInput,
 	onClose,
 	onInputChange,
+	onFixTemplateLoopChoice = null,
 	onSave,
 	saving,
 } ) {
 	const step = panel ? steps[ panel.stepIndex ] : null;
 	const ability = step ? getAbility( abilities, step.ability ) : null;
 	const isInput = panel?.kind === 'input';
+
+	const stepLoopMismatches = useMemo( () => {
+		if ( ! panel || ! isInput || ! step ) {
+			return [];
+		}
+		return findLoopMismatchesForStep( step, panel.stepIndex, {
+			steps,
+			edges,
+			abilities,
+		} );
+	}, [ panel, isInput, step, steps, edges, abilities ] );
 
 	const [ initialSnapshot, setInitialSnapshot ] = useState( () =>
 		JSON.stringify( step?.input ?? null )
@@ -648,6 +979,19 @@ export function IoDetailPanel( {
 							'baton'
 						) }
 					</p>
+					<StepLoopWarning
+						mismatches={ stepLoopMismatches }
+						onApplyChoice={
+							onFixTemplateLoopChoice
+								? ( upstreamStepIndex, prefix ) =>
+										onFixTemplateLoopChoice(
+											panel.stepIndex,
+											upstreamStepIndex,
+											prefix
+										)
+								: null
+						}
+					/>
 					<SchemaInputForm
 						ability={ ability }
 						value={ step?.input }

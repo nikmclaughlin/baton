@@ -9,6 +9,7 @@
 import { getAbility } from './utils.js';
 import {
 	findMappingTargetCollisions,
+	normalizeEdges,
 	resolveMappingSourceNodeId,
 	resolveStepNodeIds,
 	topologicalSortSteps,
@@ -1652,6 +1653,7 @@ export function validateStepInputs(
 		templated: {},
 		constraintIssues: {},
 		collisions: [],
+		loopMismatches: [],
 		isValid: true,
 	};
 
@@ -1682,6 +1684,14 @@ export function validateStepInputs(
 			stepNodeIds,
 			incomingEdges,
 			Boolean( ability.input_is_scalar )
+		);
+	}
+
+	if ( graphContext && Array.isArray( graphContext.steps ) ) {
+		result.loopMismatches = findLoopMismatchesForStep(
+			step,
+			stepIndex,
+			graphContext
 		);
 	}
 
@@ -1892,4 +1902,1044 @@ export function validateStepInputs(
 	walkObject( schema, rootInput, '', 0, true );
 	result.isValid = result.missing.length === 0;
 	return result;
+}
+
+const MAX_TEMPLATE_WALK_DEPTH = 10;
+
+/**
+ * Whether a single dot-path segment represents an array index (`0`, `1`, …)
+ * or wildcard (`*`).
+ *
+ * @param {string} segment Dot-path segment.
+ * @return {boolean}
+ */
+function isArrayIndexSegment( segment ) {
+	return segment === '*' || /^\d+$/.test( segment );
+}
+
+/**
+ * Determine whether an upstream ability's unlooped output is known to be a
+ * non-array (object or scalar), meaning leading array segments (`*` / `0`)
+ * cannot match unless the step is looped.
+ *
+ * @param {Object|null} ability Upstream ability catalog entry.
+ * @return {boolean}
+ */
+function isUpstreamOutputNonArray( ability ) {
+	if ( ! ability ) {
+		return false;
+	}
+
+	if ( isPlainObject( ability.output_schema ) ) {
+		const { types } = normalizeSchemaTypes( ability.output_schema );
+		if ( types.includes( 'array' ) ) {
+			return false;
+		}
+		if ( types.length > 0 ) {
+			return true;
+		}
+	}
+
+	const summaryKind = ability.output_summary?.kind;
+	if ( summaryKind === 'object' || summaryKind === 'single_value' ) {
+		return true;
+	}
+	if ( summaryKind === 'array' ) {
+		return false;
+	}
+
+	if (
+		Array.isArray( ability.output_paths ) &&
+		ability.output_paths.length > 0
+	) {
+		return ! ability.output_paths.some( ( p ) => {
+			const first = String( p?.value || '' ).split( '.' )[ 0 ];
+			return isArrayIndexSegment( first );
+		} );
+	}
+
+	return false;
+}
+
+/**
+ * Inspect whether an ability's unlooped output is a 1D array of non-arrays
+ * (e.g. `array<object>`), so a double leading array segment like `*.0.id` or
+ * `*.*.id` is recognizable as a stale loop prefix when unlooped.
+ *
+ * @param {Object|null} ability Upstream ability catalog entry.
+ * @return {{ is1D: boolean, itemProperties: Object|null }}
+ */
+function inspect1DArrayOutput( ability ) {
+	if ( ! isPlainObject( ability?.output_schema ) ) {
+		return { is1D: false, itemProperties: null };
+	}
+	const { types } = normalizeSchemaTypes( ability.output_schema );
+	if (
+		types.length !== 1 ||
+		types[ 0 ] !== 'array' ||
+		! isPlainObject( ability.output_schema.items )
+	) {
+		return { is1D: false, itemProperties: null };
+	}
+	const itemTypes = normalizeSchemaTypes( ability.output_schema.items ).types;
+	if ( itemTypes.length === 0 || itemTypes.includes( 'array' ) ) {
+		return { is1D: false, itemProperties: null };
+	}
+	return {
+		is1D: true,
+		itemProperties: isPlainObject( ability.output_schema.items.properties )
+			? ability.output_schema.items.properties
+			: null,
+	};
+}
+
+/**
+ * Check whether a dot path targeting an upstream step's output mismatches that
+ * step's current loop state.
+ *
+ * - When `upstreamLoops` is true, runtime output is wrapped in an outer array
+ *   so any non-`$` path not starting with `*` or a numeric index will miss.
+ * - When `upstreamLoops` is false, a leading `*` or numeric index will miss
+ *   whenever the ability's unlooped output is known to be a non-array (or a
+ *   1D array followed by a second array segment).
+ *
+ * @param {string}      path              Dot path to check.
+ * @param {boolean}     upstreamLoops     Whether the upstream step has an active loop.
+ * @param {Object|null} [upstreamAbility] Optional upstream ability catalog entry.
+ * @return {{ reason: 'missing_loop_prefix'|'stale_loop_prefix', path: string }|null}
+ */
+export function getLoopPathMismatch(
+	path,
+	upstreamLoops,
+	upstreamAbility = null
+) {
+	const trimmed = typeof path === 'string' ? path.trim() : '';
+	if ( ! trimmed || trimmed === '$' ) {
+		return null;
+	}
+
+	const segments = trimmed.split( '.' ).filter( Boolean );
+	if ( ! segments.length ) {
+		return null;
+	}
+
+	const first = segments[ 0 ];
+	const startsWithArray = isArrayIndexSegment( first );
+
+	if ( Boolean( upstreamLoops ) ) {
+		if ( ! startsWithArray ) {
+			return {
+				reason: 'missing_loop_prefix',
+				path: trimmed,
+			};
+		}
+		return null;
+	}
+
+	if ( ! startsWithArray ) {
+		return null;
+	}
+
+	if ( isUpstreamOutputNonArray( upstreamAbility ) ) {
+		const props = upstreamAbility?.output_schema?.properties;
+		if (
+			isPlainObject( props ) &&
+			Object.prototype.hasOwnProperty.call( props, first )
+		) {
+			return null;
+		}
+		return {
+			reason: 'stale_loop_prefix',
+			path: trimmed,
+		};
+	}
+
+	const arrInfo = inspect1DArrayOutput( upstreamAbility );
+	if (
+		arrInfo.is1D &&
+		segments.length >= 2 &&
+		isArrayIndexSegment( segments[ 1 ] )
+	) {
+		if (
+			arrInfo.itemProperties &&
+			Object.prototype.hasOwnProperty.call(
+				arrInfo.itemProperties,
+				segments[ 1 ]
+			)
+		) {
+			return null;
+		}
+		return {
+			reason: 'stale_loop_prefix',
+			path: trimmed,
+		};
+	}
+
+	return null;
+}
+
+/**
+ * Produce an updated dot path for a loop-mismatched mapping path.
+ *
+ * @param {string} path         Original dot path.
+ * @param {string} reason       'missing_loop_prefix' | 'stale_loop_prefix'.
+ * @param {string} [prefix='*'] Loop prefix to add ('*' or '0') when enabling.
+ * @return {string}
+ */
+export function rewritePathForLoopMismatch( path, reason, prefix = '*' ) {
+	const trimmed = typeof path === 'string' ? path.trim() : '';
+	if ( ! trimmed ) {
+		return '';
+	}
+	if ( reason === 'missing_loop_prefix' ) {
+		const cleanPrefix = prefix === '0' ? '0' : '*';
+		return `${ cleanPrefix }.${ trimmed }`;
+	}
+	if ( reason === 'stale_loop_prefix' ) {
+		const segments = trimmed.split( '.' ).filter( Boolean );
+		const rest = segments.slice( 1 ).join( '.' );
+		return rest || '$';
+	}
+	return trimmed;
+}
+
+/**
+ * Whether a single loop mismatch issue can be safely auto-rewritten.
+ *
+ * All Data Filter mappings are auto-fixable. Template tokens are auto-fixable
+ * except a bare `{{previous.*}}` / `{{previous.0}}` when stripping the loop
+ * prefix (since `{{previous}}` without a dot is not a valid Baton token).
+ *
+ * @param {Object|null} issue Mismatch descriptor.
+ * @return {boolean}
+ */
+export function canAutoFixLoopMismatch( issue ) {
+	if ( ! issue ) {
+		return false;
+	}
+	if ( issue.kind === 'mapping' ) {
+		return true;
+	}
+	if ( issue.kind === 'template' ) {
+		if ( issue.reason === 'missing_loop_prefix' ) {
+			return true;
+		}
+		if ( issue.reason === 'stale_loop_prefix' ) {
+			const segments = String( issue.path || '' )
+				.split( '.' )
+				.filter( Boolean );
+			if ( segments.length > 1 ) {
+				return true;
+			}
+			return issue.root === 'steps';
+		}
+	}
+	return false;
+}
+
+/**
+ * Recursively collect unescaped Baton template tokens from a step's static input.
+ *
+ * @param {*}      input  Step static input value.
+ * @param {string} prefix Current field dot path.
+ * @param {number} depth  Current recursion depth.
+ * @return {Array<{ field: string, token: string, root: string, rawPath: string }>}
+ */
+function collectTemplateTokensFromInput( input, prefix = '', depth = 0 ) {
+	if (
+		depth >= MAX_TEMPLATE_WALK_DEPTH ||
+		input === null ||
+		input === undefined
+	) {
+		return [];
+	}
+
+	if ( typeof input === 'string' ) {
+		if ( ! input.includes( '{{' ) ) {
+			return [];
+		}
+		const found = [];
+		TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+		let match = TEMPLATE_TOKEN_PATTERN.exec( input );
+		while ( match ) {
+			if ( ! match[ 1 ] ) {
+				found.push( {
+					field: prefix,
+					token: match[ 0 ],
+					root: match[ 2 ],
+					rawPath: match[ 3 ],
+				} );
+			}
+			match = TEMPLATE_TOKEN_PATTERN.exec( input );
+		}
+		TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+		return found;
+	}
+
+	if ( Array.isArray( input ) ) {
+		const found = [];
+		input.forEach( ( item, idx ) => {
+			const childPrefix = prefix ? `${ prefix }.${ idx }` : `${ idx }`;
+			found.push(
+				...collectTemplateTokensFromInput(
+					item,
+					childPrefix,
+					depth + 1
+				)
+			);
+		} );
+		return found;
+	}
+
+	if ( isPlainObject( input ) ) {
+		const found = [];
+		Object.keys( input ).forEach( ( key ) => {
+			const childPrefix = prefix ? `${ prefix }.${ key }` : key;
+			found.push(
+				...collectTemplateTokensFromInput(
+					input[ key ],
+					childPrefix,
+					depth + 1
+				)
+			);
+		} );
+		return found;
+	}
+
+	return [];
+}
+
+/**
+ * Resolve which upstream step node ID and relative dot path a template token
+ * references, or null for `initial` / whole-step `{{steps.<id>}}` tokens.
+ *
+ * @param {string}      root             Token root ('previous' | 'initial' | 'steps').
+ * @param {string}      rawPath          Token path portion after root dot.
+ * @param {string|null} lastDirectParent Last topological direct parent step ID.
+ * @return {{ sourceNodeId: string, dotPath: string }|null}
+ */
+function resolveTemplateTokenSource( root, rawPath, lastDirectParent ) {
+	if ( root === 'previous' ) {
+		if ( ! lastDirectParent ) {
+			return null;
+		}
+		return {
+			sourceNodeId: lastDirectParent,
+			dotPath: rawPath,
+		};
+	}
+	if ( root === 'steps' ) {
+		const dotIdx = rawPath.indexOf( '.' );
+		if ( dotIdx < 0 ) {
+			return null;
+		}
+		return {
+			sourceNodeId: rawPath.slice( 0, dotIdx ),
+			dotPath: rawPath.slice( dotIdx + 1 ),
+		};
+	}
+	return null;
+}
+
+/**
+ * Find all downstream Data Filter mappings and template tokens whose paths
+ * mismatch a specific upstream step's current loop state (`step.loop?.field`).
+ *
+ * @param {Object}   params
+ * @param {number}   params.stepIndex   0-based index of the upstream step.
+ * @param {Object[]} params.steps       Workflow steps array.
+ * @param {Array}    [params.edges]     Workflow DAG edges array (or null/undefined for linear).
+ * @param {Object[]} [params.abilities] Abilities catalog.
+ * @return {Array<Object>} List of mismatch descriptors.
+ */
+export function findLoopMismatchedDownstreamRefs( {
+	stepIndex,
+	steps = [],
+	edges = null,
+	abilities = [],
+} ) {
+	if (
+		! Array.isArray( steps ) ||
+		stepIndex < 0 ||
+		stepIndex >= steps.length
+	) {
+		return [];
+	}
+
+	const stepNodeIds = resolveStepNodeIds( steps );
+	const upstreamNodeId = stepNodeIds[ stepIndex ];
+	const upstreamStep = steps[ stepIndex ];
+	if ( ! upstreamNodeId || ! upstreamStep ) {
+		return [];
+	}
+
+	const upstreamLoops = Boolean( upstreamStep?.loop?.field );
+	const upstreamAbility = getAbility( abilities, upstreamStep.ability );
+	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
+	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
+	const issues = [];
+
+	steps.forEach( ( targetStep, targetIndex ) => {
+		if ( targetIndex === stepIndex || ! targetStep ) {
+			return;
+		}
+
+		const targetNodeId = stepNodeIds[ targetIndex ];
+		const targetAbility = getAbility( abilities, targetStep.ability );
+		const incomingEdges = normalizedEdges.filter(
+			( e ) => e.target === targetNodeId
+		);
+		const incomingSourceSet = new Set(
+			incomingEdges.map( ( e ) => e.source )
+		);
+		const directParents = graphInfo.parentsByStep[ targetNodeId ] || [];
+		const lastDirectParent =
+			directParents.length > 0
+				? directParents[ directParents.length - 1 ]
+				: null;
+
+		// 1. Check Data Filter input_mappings referencing upstreamNodeId.
+		if (
+			incomingSourceSet.has( upstreamNodeId ) &&
+			Array.isArray( targetStep.input_mappings )
+		) {
+			targetStep.input_mappings.forEach( ( row, mappingIndex ) => {
+				if ( ! row || typeof row.path !== 'string' ) {
+					return;
+				}
+				const resolvedSource = resolveMappingSourceNodeId(
+					row,
+					targetIndex,
+					stepNodeIds,
+					incomingEdges
+				);
+				if ( resolvedSource !== upstreamNodeId ) {
+					return;
+				}
+				const mismatch = getLoopPathMismatch(
+					row.path,
+					upstreamLoops,
+					upstreamAbility
+				);
+				if ( ! mismatch ) {
+					return;
+				}
+				issues.push( {
+					kind: 'mapping',
+					reason: mismatch.reason,
+					upstreamStepIndex: stepIndex,
+					upstreamNodeId,
+					upstreamStepNumber: stepIndex + 1,
+					upstreamAbilityLabel: upstreamAbility?.label || '',
+					targetStepIndex: targetIndex,
+					targetNodeId,
+					targetStepNumber: targetIndex + 1,
+					targetAbilityLabel: targetAbility?.label || '',
+					mappingIndex,
+					path: mismatch.path,
+					field: targetAbility?.input_is_scalar
+						? ''
+						: ( row.target || '' ).trim(),
+				} );
+			} );
+		}
+
+		// 2. Check template tokens in targetStep.input referencing upstreamNodeId.
+		const tokens = collectTemplateTokensFromInput( targetStep.input );
+		tokens.forEach( ( entry ) => {
+			const resolved = resolveTemplateTokenSource(
+				entry.root,
+				entry.rawPath,
+				lastDirectParent
+			);
+			if ( ! resolved || resolved.sourceNodeId !== upstreamNodeId ) {
+				return;
+			}
+			const mismatch = getLoopPathMismatch(
+				resolved.dotPath,
+				upstreamLoops,
+				upstreamAbility
+			);
+			if ( ! mismatch ) {
+				return;
+			}
+			issues.push( {
+				kind: 'template',
+				reason: mismatch.reason,
+				upstreamStepIndex: stepIndex,
+				upstreamNodeId,
+				upstreamStepNumber: stepIndex + 1,
+				upstreamAbilityLabel: upstreamAbility?.label || '',
+				targetStepIndex: targetIndex,
+				targetNodeId,
+				targetStepNumber: targetIndex + 1,
+				targetAbilityLabel: targetAbility?.label || '',
+				token: entry.token,
+				root: entry.root,
+				path: mismatch.path,
+				field: entry.field,
+			} );
+		} );
+	} );
+
+	return issues;
+}
+
+/**
+ * Find all loop path mismatches on a single downstream step (checking its
+ * incoming Data Filter mappings and static input template tokens against every
+ * referenced upstream step's loop state).
+ *
+ * @param {Object|null} step         Target step definition.
+ * @param {number}      stepIndex    0-based target step index.
+ * @param {Object|null} graphContext `{ steps, stepNodeIds?, edges?, abilities? }`.
+ * @return {Array<Object>}
+ */
+export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
+	if (
+		! step ||
+		! graphContext ||
+		! Array.isArray( graphContext.steps ) ||
+		stepIndex < 0
+	) {
+		return [];
+	}
+
+	const { steps, abilities = [] } = graphContext;
+	const stepNodeIds = graphContext.stepNodeIds || resolveStepNodeIds( steps );
+	const targetNodeId = stepNodeIds[ stepIndex ];
+	if ( ! targetNodeId ) {
+		return [];
+	}
+
+	const normalizedEdges = normalizeEdges( graphContext.edges, stepNodeIds );
+	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
+	const incomingEdges = normalizedEdges.filter(
+		( e ) => e.target === targetNodeId
+	);
+	const incomingSourceSet = new Set( incomingEdges.map( ( e ) => e.source ) );
+	const directParents = graphInfo.parentsByStep[ targetNodeId ] || [];
+	const lastDirectParent =
+		directParents.length > 0
+			? directParents[ directParents.length - 1 ]
+			: null;
+	const targetAbility = getAbility( abilities, step.ability );
+	const issues = [];
+
+	const resolveUpstreamMeta = ( nodeId ) => {
+		if ( ! nodeId || nodeId === 'input' ) {
+			return null;
+		}
+		const idx = stepNodeIds.indexOf( nodeId );
+		if ( idx < 0 || idx === stepIndex ) {
+			return null;
+		}
+		const upstreamStep = steps[ idx ];
+		const upstreamAbility = getAbility( abilities, upstreamStep?.ability );
+		return {
+			idx,
+			nodeId,
+			loops: Boolean( upstreamStep?.loop?.field ),
+			ability: upstreamAbility,
+		};
+	};
+
+	if ( Array.isArray( step.input_mappings ) ) {
+		step.input_mappings.forEach( ( row, mappingIndex ) => {
+			if ( ! row || typeof row.path !== 'string' ) {
+				return;
+			}
+			const sourceNodeId = resolveMappingSourceNodeId(
+				row,
+				stepIndex,
+				stepNodeIds,
+				incomingEdges
+			);
+			if ( ! sourceNodeId || ! incomingSourceSet.has( sourceNodeId ) ) {
+				return;
+			}
+			const upstream = resolveUpstreamMeta( sourceNodeId );
+			if ( ! upstream ) {
+				return;
+			}
+			const mismatch = getLoopPathMismatch(
+				row.path,
+				upstream.loops,
+				upstream.ability
+			);
+			if ( ! mismatch ) {
+				return;
+			}
+			issues.push( {
+				kind: 'mapping',
+				reason: mismatch.reason,
+				upstreamStepIndex: upstream.idx,
+				upstreamNodeId: upstream.nodeId,
+				upstreamStepNumber: upstream.idx + 1,
+				upstreamAbilityLabel: upstream.ability?.label || '',
+				targetStepIndex: stepIndex,
+				targetNodeId,
+				targetStepNumber: stepIndex + 1,
+				targetAbilityLabel: targetAbility?.label || '',
+				mappingIndex,
+				path: mismatch.path,
+				field: targetAbility?.input_is_scalar
+					? ''
+					: ( row.target || '' ).trim(),
+			} );
+		} );
+	}
+
+	const tokens = collectTemplateTokensFromInput( step.input );
+	tokens.forEach( ( entry ) => {
+		const resolved = resolveTemplateTokenSource(
+			entry.root,
+			entry.rawPath,
+			lastDirectParent
+		);
+		if ( ! resolved ) {
+			return;
+		}
+		const upstream = resolveUpstreamMeta( resolved.sourceNodeId );
+		if ( ! upstream ) {
+			return;
+		}
+		const mismatch = getLoopPathMismatch(
+			resolved.dotPath,
+			upstream.loops,
+			upstream.ability
+		);
+		if ( ! mismatch ) {
+			return;
+		}
+		issues.push( {
+			kind: 'template',
+			reason: mismatch.reason,
+			upstreamStepIndex: upstream.idx,
+			upstreamNodeId: upstream.nodeId,
+			upstreamStepNumber: upstream.idx + 1,
+			upstreamAbilityLabel: upstream.ability?.label || '',
+			targetStepIndex: stepIndex,
+			targetNodeId,
+			targetStepNumber: stepIndex + 1,
+			targetAbilityLabel: targetAbility?.label || '',
+			token: entry.token,
+			root: entry.root,
+			path: mismatch.path,
+			field: entry.field,
+		} );
+	} );
+
+	return issues;
+}
+
+/**
+ * Recursively rewrite mismatched Baton template tokens in a step's static
+ * input that reference a specific upstream step.
+ *
+ * @param {*}      input     Static input value.
+ * @param {Object} ctx       Rewrite context.
+ * @param {number} [depth=0] Current recursion depth.
+ * @return {{ value: *, updatedCount: number }}
+ */
+function rewriteTemplateTokensInInput( input, ctx, depth = 0 ) {
+	if (
+		depth >= MAX_TEMPLATE_WALK_DEPTH ||
+		input === null ||
+		input === undefined
+	) {
+		return { value: input, updatedCount: 0 };
+	}
+
+	if ( typeof input === 'string' ) {
+		if ( ! input.includes( '{{' ) ) {
+			return { value: input, updatedCount: 0 };
+		}
+		let updatedCount = 0;
+		const cleanPrefix = ctx.prefix === '0' ? '0' : '*';
+		TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+		const next = input.replace(
+			TEMPLATE_TOKEN_PATTERN,
+			( full, escaped, root, rawPath ) => {
+				if ( escaped ) {
+					return full;
+				}
+				const resolved = resolveTemplateTokenSource(
+					root,
+					rawPath,
+					ctx.lastDirectParent
+				);
+				if (
+					! resolved ||
+					resolved.sourceNodeId !== ctx.upstreamNodeId
+				) {
+					return full;
+				}
+				const mismatch = getLoopPathMismatch(
+					resolved.dotPath,
+					ctx.upstreamLoops,
+					ctx.upstreamAbility
+				);
+				if ( ! mismatch ) {
+					return full;
+				}
+				if ( mismatch.reason === 'missing_loop_prefix' ) {
+					updatedCount += 1;
+					if ( root === 'previous' ) {
+						return `{{previous.${ cleanPrefix }.${ mismatch.path }}}`;
+					}
+					return `{{steps.${ ctx.upstreamNodeId }.${ cleanPrefix }.${ mismatch.path }}}`;
+				}
+				if ( mismatch.reason === 'stale_loop_prefix' ) {
+					const rest = mismatch.path
+						.split( '.' )
+						.filter( Boolean )
+						.slice( 1 )
+						.join( '.' );
+					if ( rest ) {
+						updatedCount += 1;
+						if ( root === 'previous' ) {
+							return `{{previous.${ rest }}}`;
+						}
+						return `{{steps.${ ctx.upstreamNodeId }.${ rest }}}`;
+					}
+					if ( root === 'steps' ) {
+						updatedCount += 1;
+						return `{{steps.${ ctx.upstreamNodeId }}}`;
+					}
+				}
+				return full;
+			}
+		);
+		TEMPLATE_TOKEN_PATTERN.lastIndex = 0;
+		return { value: next, updatedCount };
+	}
+
+	if ( Array.isArray( input ) ) {
+		let total = 0;
+		const nextArr = input.map( ( item ) => {
+			const res = rewriteTemplateTokensInInput( item, ctx, depth + 1 );
+			total += res.updatedCount;
+			return res.value;
+		} );
+		return { value: total > 0 ? nextArr : input, updatedCount: total };
+	}
+
+	if ( isPlainObject( input ) ) {
+		let total = 0;
+		const nextObj = { ...input };
+		Object.keys( input ).forEach( ( key ) => {
+			const res = rewriteTemplateTokensInInput(
+				input[ key ],
+				ctx,
+				depth + 1
+			);
+			if ( res.updatedCount > 0 ) {
+				nextObj[ key ] = res.value;
+				total += res.updatedCount;
+			}
+		} );
+		return { value: total > 0 ? nextObj : input, updatedCount: total };
+	}
+
+	return { value: input, updatedCount: 0 };
+}
+
+/**
+ * Return an updated `steps` array with all auto-fixable downstream mappings
+ * and template tokens referencing `stepIndex` adjusted to match its current
+ * loop state (`step.loop?.field`).
+ *
+ * @param {Object}      params
+ * @param {number}      params.stepIndex         0-based upstream step index.
+ * @param {Object[]}    params.steps             Current workflow steps array.
+ * @param {Array}       [params.edges]           Workflow DAG edges array.
+ * @param {Object[]}    [params.abilities]       Abilities catalog.
+ * @param {string}      [params.prefix='*']      Prefix to prepend when loop is active ('*' | '0').
+ * @param {number|null} [params.targetStepIndex] Optional 0-based target step index to scope edits to.
+ * @param {string|null} [params.onlyKind]        Optional kind filter ('mapping' | 'template') to scope edits to.
+ * @return {{ steps: Object[], updatedCount: number }}
+ */
+export function rewriteDownstreamLoopReferences( {
+	stepIndex,
+	steps = [],
+	edges = null,
+	abilities = [],
+	prefix = '*',
+	targetStepIndex = null,
+	onlyKind = null,
+} ) {
+	if (
+		! Array.isArray( steps ) ||
+		stepIndex < 0 ||
+		stepIndex >= steps.length
+	) {
+		return { steps, updatedCount: 0 };
+	}
+
+	const stepNodeIds = resolveStepNodeIds( steps );
+	const upstreamNodeId = stepNodeIds[ stepIndex ];
+	const upstreamStep = steps[ stepIndex ];
+	if ( ! upstreamNodeId || ! upstreamStep ) {
+		return { steps, updatedCount: 0 };
+	}
+
+	const upstreamLoops = Boolean( upstreamStep?.loop?.field );
+	const upstreamAbility = getAbility( abilities, upstreamStep.ability );
+	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
+	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
+	let totalUpdated = 0;
+
+	const nextSteps = steps.map( ( targetStep, targetIndex ) => {
+		if ( targetIndex === stepIndex || ! targetStep ) {
+			return targetStep;
+		}
+		if (
+			typeof targetStepIndex === 'number' &&
+			targetIndex !== targetStepIndex
+		) {
+			return targetStep;
+		}
+
+		const targetNodeId = stepNodeIds[ targetIndex ];
+		const incomingEdges = normalizedEdges.filter(
+			( e ) => e.target === targetNodeId
+		);
+		const incomingSourceSet = new Set(
+			incomingEdges.map( ( e ) => e.source )
+		);
+		const directParents = graphInfo.parentsByStep[ targetNodeId ] || [];
+		const lastDirectParent =
+			directParents.length > 0
+				? directParents[ directParents.length - 1 ]
+				: null;
+
+		let stepChanged = false;
+		let nextMappings = targetStep.input_mappings;
+
+		if (
+			onlyKind !== 'template' &&
+			incomingSourceSet.has( upstreamNodeId ) &&
+			Array.isArray( targetStep.input_mappings )
+		) {
+			let mappingChanged = false;
+			const updatedMappings = targetStep.input_mappings.map( ( row ) => {
+				if ( ! row || typeof row.path !== 'string' ) {
+					return row;
+				}
+				const resolvedSource = resolveMappingSourceNodeId(
+					row,
+					targetIndex,
+					stepNodeIds,
+					incomingEdges
+				);
+				if ( resolvedSource !== upstreamNodeId ) {
+					return row;
+				}
+				const mismatch = getLoopPathMismatch(
+					row.path,
+					upstreamLoops,
+					upstreamAbility
+				);
+				if ( ! mismatch ) {
+					return row;
+				}
+				const nextPath = rewritePathForLoopMismatch(
+					mismatch.path,
+					mismatch.reason,
+					prefix
+				);
+				if ( nextPath === row.path ) {
+					return row;
+				}
+				mappingChanged = true;
+				totalUpdated += 1;
+				return { ...row, path: nextPath };
+			} );
+
+			if ( mappingChanged ) {
+				nextMappings = updatedMappings;
+				stepChanged = true;
+			}
+		}
+
+		const tokenRes =
+			onlyKind === 'mapping'
+				? { value: targetStep.input, updatedCount: 0 }
+				: rewriteTemplateTokensInInput( targetStep.input, {
+						upstreamNodeId,
+						upstreamLoops,
+						upstreamAbility,
+						lastDirectParent,
+						prefix,
+				  } );
+
+		if ( tokenRes.updatedCount > 0 ) {
+			totalUpdated += tokenRes.updatedCount;
+			stepChanged = true;
+		}
+
+		if ( ! stepChanged ) {
+			return targetStep;
+		}
+
+		return {
+			...targetStep,
+			input_mappings: nextMappings,
+			input: tokenRes.value,
+		};
+	} );
+
+	return {
+		steps: totalUpdated > 0 ? nextSteps : steps,
+		updatedCount: totalUpdated,
+	};
+}
+
+/**
+ * Extract plain-language loop failure diagnostics from a failed workflow run
+ * report, combining runtime-reported `loop_mismatches` with current editor
+ * state so the UI can highlight the cause and track once the user fixes it.
+ *
+ * @param {Object}      params
+ * @param {Object|null} params.runReport   Runner report (`{ success, steps }`).
+ * @param {Object[]}    [params.steps]     Current editor steps array.
+ * @param {Array}       [params.edges]     Current editor edges array.
+ * @param {Object[]}    [params.abilities] Abilities catalog.
+ * @return {Array<Object>} Deduplicated failure diagnostics per `(target, upstream, kind, reason)`.
+ */
+export function extractRunLoopFailureDiagnostics( {
+	runReport,
+	steps = [],
+	edges = null,
+	abilities = [],
+} ) {
+	if ( ! runReport || runReport.success ) {
+		return [];
+	}
+
+	const reportSteps = Array.isArray( runReport.steps ) ? runReport.steps : [];
+	if ( ! reportSteps.length ) {
+		return [];
+	}
+
+	const stepNodeIds = resolveStepNodeIds( steps );
+	const diagnostics = [];
+	const seen = new Set();
+
+	reportSteps.forEach( ( runStep, reportPos ) => {
+		if ( ! runStep || runStep.success ) {
+			return;
+		}
+
+		let targetStepIndex = -1;
+		if ( typeof runStep.step_id === 'string' && runStep.step_id ) {
+			targetStepIndex = stepNodeIds.indexOf( runStep.step_id );
+		}
+		if ( targetStepIndex < 0 && runStep.index !== undefined ) {
+			const idx = Number( runStep.index );
+			if ( Number.isInteger( idx ) && idx >= 0 && idx < steps.length ) {
+				targetStepIndex = idx;
+			}
+		}
+		const fallbackStepIdx =
+			targetStepIndex >= 0
+				? targetStepIndex
+				: Number( runStep.index ?? reportPos );
+		const targetStep =
+			targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
+		const targetNodeId =
+			( targetStepIndex >= 0 ? stepNodeIds[ targetStepIndex ] : '' ) ||
+			runStep.step_id ||
+			'';
+		const targetAbility = targetStep
+			? getAbility( abilities, targetStep.ability )
+			: getAbility( abilities, runStep.ability );
+
+		const liveMismatches = targetStep
+			? findLoopMismatchesForStep( targetStep, targetStepIndex, {
+					steps,
+					stepNodeIds,
+					edges,
+					abilities,
+			  } )
+			: [];
+
+		const runtimeList = Array.isArray( runStep.loop_mismatches )
+			? runStep.loop_mismatches
+			: [];
+
+		const rawEntries =
+			runtimeList.length > 0
+				? runtimeList.map( ( m ) => {
+						let upIdx =
+							typeof m.upstream_step_index === 'number'
+								? m.upstream_step_index
+								: -1;
+						const upId = m.upstream_step_id || '';
+						if ( upId && stepNodeIds.includes( upId ) ) {
+							upIdx = stepNodeIds.indexOf( upId );
+						}
+						const upStep = upIdx >= 0 ? steps[ upIdx ] : null;
+						const upAbility = upStep
+							? getAbility( abilities, upStep.ability )
+							: null;
+						return {
+							kind:
+								m.kind === 'template' ? 'template' : 'mapping',
+							reason:
+								m.reason === 'stale_loop_prefix'
+									? 'stale_loop_prefix'
+									: 'missing_loop_prefix',
+							upstreamStepIndex: upIdx,
+							upstreamNodeId:
+								upId ||
+								( upIdx >= 0 ? stepNodeIds[ upIdx ] : '' ),
+							upstreamStepNumber: upIdx >= 0 ? upIdx + 1 : 0,
+							upstreamAbilityLabel: upAbility?.label || '',
+							targetStepIndex: fallbackStepIdx,
+							targetNodeId,
+							targetStepNumber: fallbackStepIdx + 1,
+							targetAbilityLabel: targetAbility?.label || '',
+						};
+				  } )
+				: liveMismatches.map( ( m ) => ( {
+						kind: m.kind,
+						reason: m.reason,
+						upstreamStepIndex: m.upstreamStepIndex,
+						upstreamNodeId: m.upstreamNodeId,
+						upstreamStepNumber: m.upstreamStepNumber,
+						upstreamAbilityLabel: m.upstreamAbilityLabel,
+						targetStepIndex: m.targetStepIndex,
+						targetNodeId: m.targetNodeId,
+						targetStepNumber: m.targetStepNumber,
+						targetAbilityLabel: m.targetAbilityLabel,
+				  } ) );
+
+		rawEntries.forEach( ( entry ) => {
+			const key = `${ entry.targetNodeId || entry.targetStepIndex }:${
+				entry.upstreamNodeId || entry.upstreamStepIndex
+			}:${ entry.kind }:${ entry.reason }`;
+			if ( seen.has( key ) ) {
+				return;
+			}
+			seen.add( key );
+
+			const stillActive = liveMismatches.some(
+				( live ) =>
+					live.kind === entry.kind &&
+					live.reason === entry.reason &&
+					( live.upstreamNodeId === entry.upstreamNodeId ||
+						live.upstreamStepIndex === entry.upstreamStepIndex )
+			);
+
+			diagnostics.push( {
+				key,
+				...entry,
+				isResolved: Boolean( targetStep ) && ! stillActive,
+			} );
+		} );
+	} );
+
+	return diagnostics;
 }

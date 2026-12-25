@@ -19,8 +19,18 @@ import {
 	pruneOrphanedMappings,
 	resolveStepNodeIds,
 } from './graph';
-import { validateStepInputs } from './schema-form-utils';
-import { AbilitySelect, IoChip, LoopPanel } from './components';
+import {
+	findLoopMismatchedDownstreamRefs,
+	getLoopPathMismatch,
+	rewriteDownstreamLoopReferences,
+	validateStepInputs,
+} from './schema-form-utils';
+import {
+	AbilitySelect,
+	IoChip,
+	LoopPanel,
+	StepLoopWarning,
+} from './components';
 
 function FlowLine() {
 	return <div className="baton-flow-line" aria-hidden="true" />;
@@ -124,6 +134,25 @@ function DataFilterNode( {
 } ) {
 	const downstream = steps[ downstreamIndex ];
 	const downstreamAbility = getAbility( abilities, downstream?.ability );
+	const upstreamIdx =
+		'input' === sourceNodeId ? -1 : stepNodeIds.indexOf( sourceNodeId );
+	const upstream = upstreamIdx >= 0 ? steps[ upstreamIdx ] : null;
+	const upstreamAbility = upstream
+		? getAbility( abilities, upstream.ability )
+		: null;
+	const upstreamLoops = Boolean( upstream?.loop?.field );
+	const loopMismatchCount =
+		'input' === sourceNodeId
+			? 0
+			: mappings.filter( ( m ) =>
+					Boolean(
+						getLoopPathMismatch(
+							m.path,
+							upstreamLoops,
+							upstreamAbility
+						)
+					)
+			  ).length;
 
 	const fromLabel =
 		'input' === sourceNodeId
@@ -201,6 +230,19 @@ function DataFilterNode( {
 						</li>
 					) ) }
 				</ul>
+				{ loopMismatchCount > 0 && (
+					<div className="baton-filter-node__warning" role="status">
+						{ upstreamLoops
+							? __(
+									'The previous step loops — edit this filter to choose the first item or each iteration.',
+									'baton'
+							  )
+							: __(
+									'The previous step no longer loops — edit this filter to use its single result.',
+									'baton'
+							  ) }
+					</div>
+				) }
 			</CardBody>
 		</Card>
 	);
@@ -224,6 +266,8 @@ function StepCard( {
 	onRemove,
 	onLoopToggle,
 	onLoopFieldChange,
+	onNavigateLoopMismatch,
+	onFixTemplateLoopChoice,
 } ) {
 	const ability = getAbility( abilities, step.ability );
 	const inputSummary =
@@ -238,6 +282,33 @@ function StepCard( {
 		abilities,
 	} );
 	const missingFields = validation.missing;
+	const incomingLoopMismatches = validation.loopMismatches;
+	const incomingMappingEdgeWarnings = useMemo( () => {
+		if ( isLinear ) {
+			return [];
+		}
+		const seen = new Map();
+		( incomingLoopMismatches || [] ).forEach( ( item ) => {
+			if ( item.kind !== 'mapping' ) {
+				return;
+			}
+			const key = `${ item.upstreamNodeId }:${ item.reason }`;
+			if ( ! seen.has( key ) ) {
+				seen.set( key, item );
+			}
+		} );
+		return Array.from( seen.values() );
+	}, [ isLinear, incomingLoopMismatches ] );
+	const downstreamLoopMismatches = useMemo(
+		() =>
+			findLoopMismatchedDownstreamRefs( {
+				stepIndex: index,
+				steps,
+				edges,
+				abilities,
+			} ),
+		[ index, steps, edges, abilities ]
+	);
 
 	return (
 		<Card
@@ -364,6 +435,73 @@ function StepCard( {
 						</span>
 					</button>
 				) }
+				<StepLoopWarning
+					mismatches={ incomingLoopMismatches }
+					onApplyChoice={ ( upstreamStepIndex, prefix ) =>
+						onFixTemplateLoopChoice(
+							index,
+							upstreamStepIndex,
+							prefix
+						)
+					}
+				/>
+				{ incomingMappingEdgeWarnings.map( ( item ) => {
+					const upstreamLabel = item.upstreamAbilityLabel
+						? sprintf(
+								/* translators: 1: 1-based step number, 2: ability label */
+								__( 'Step %1$d (%2$s)', 'baton' ),
+								item.upstreamStepNumber,
+								item.upstreamAbilityLabel
+						  )
+						: sprintf(
+								/* translators: %d: 1-based step number */
+								__( 'Step %d', 'baton' ),
+								item.upstreamStepNumber
+						  );
+					const isMissing = item.reason === 'missing_loop_prefix';
+
+					return (
+						<div
+							key={ `${ item.upstreamNodeId }:${ item.reason }` }
+							className="baton-mapping-warning baton-step-loop-warning"
+							role="status"
+						>
+							<p className="baton-mapping-warning__text">
+								{ isMissing
+									? sprintf(
+											/* translators: %s: upstream step label */
+											__(
+												'%s has a loop that flows into this step’s filter. Open the filter to choose the first item or each iteration.',
+												'baton'
+											),
+											upstreamLabel
+									  )
+									: sprintf(
+											/* translators: %s: upstream step label */
+											__(
+												'%s no longer loops, so this step’s filter should use its single result instead.',
+												'baton'
+											),
+											upstreamLabel
+									  ) }
+							</p>
+							<div className="baton-mapping-warning__actions">
+								<Button
+									variant="secondary"
+									size="small"
+									onClick={ () =>
+										onConfigureEdgeFilter(
+											index,
+											item.upstreamNodeId
+										)
+									}
+								>
+									{ __( 'Open data filter', 'baton' ) }
+								</Button>
+							</div>
+						</div>
+					);
+				} ) }
 				<div className="baton-schema-section">
 					<p className="baton-schema-section__heading">
 						{ __( 'Ability contract (schema)', 'baton' ) }
@@ -397,12 +535,14 @@ function StepCard( {
 					<LoopPanel
 						step={ step }
 						ability={ ability }
+						mismatches={ downstreamLoopMismatches }
 						onToggle={ ( checked ) =>
 							onLoopToggle( index, checked )
 						}
 						onFieldChange={ ( field ) =>
 							onLoopFieldChange( index, field )
 						}
+						onNavigateMismatch={ onNavigateLoopMismatch }
 					/>
 				) }
 			</CardBody>
@@ -490,6 +630,36 @@ export default function WorkflowEditor( {
 		updateStep( stepIndex, {
 			loop: { field },
 		} );
+	};
+
+	const fixTemplateLoopChoice = (
+		targetStepIndex,
+		upstreamStepIndex,
+		prefix = '*'
+	) => {
+		setSteps(
+			( prev ) =>
+				rewriteDownstreamLoopReferences( {
+					stepIndex: upstreamStepIndex,
+					targetStepIndex,
+					onlyKind: 'template',
+					steps: prev,
+					edges,
+					abilities,
+					prefix,
+				} ).steps
+		);
+	};
+
+	const navigateLoopMismatch = ( target ) => {
+		if ( ! target ) {
+			return;
+		}
+		if ( target.kind === 'mapping' ) {
+			onOpenFilterModal( target.targetStepIndex, target.upstreamNodeId );
+			return;
+		}
+		onOpenIoModal( target.targetStepIndex, 'input' );
 	};
 
 	if ( ! abilities.length ) {
@@ -718,6 +888,10 @@ export default function WorkflowEditor( {
 								}
 								onLoopFieldChange={ ( stepIndex, field ) =>
 									changeLoopField( stepIndex, field )
+								}
+								onNavigateLoopMismatch={ navigateLoopMismatch }
+								onFixTemplateLoopChoice={
+									fixTemplateLoopChoice
 								}
 							/>
 							{ isLinear && orderPos < steps.length - 1 && (

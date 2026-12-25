@@ -5,12 +5,17 @@ import {
 	buildAbilityTargetTree,
 	buildDataFilterSourceTree,
 	buildTokenTree,
+	canAutoFixLoopMismatch,
 	canUseFormMode,
 	classifyField,
 	extractObjectPaths,
+	extractRunLoopFailureDiagnostics,
 	filterTokenTree,
+	findLoopMismatchedDownstreamRefs,
+	findLoopMismatchesForStep,
 	getAncestorNodeIdsForPath,
 	getFieldDefault,
+	getLoopPathMismatch,
 	getRequiredObjectPaths,
 	getTemplateTokenCatalog,
 	getVisibleProperties,
@@ -21,6 +26,8 @@ import {
 	isFormCompatibleObjectValue,
 	isTemplatableStringField,
 	removePathKey,
+	rewriteDownstreamLoopReferences,
+	rewritePathForLoopMismatch,
 	sanitizeCustomFieldPath,
 	setPathValue,
 	validateStepInputs,
@@ -1060,9 +1067,7 @@ test( 'validateStepInputs records wired status recursively for grandchildren und
 		id: 's-2',
 		ability: 'test/query',
 		input: { where: { meta: { key: 'static-val' } } },
-		input_mappings: [
-			{ source: 's-1', path: 'filter', target: 'where' },
-		],
+		input_mappings: [ { source: 's-1', path: 'filter', target: 'where' } ],
 	};
 	const steps = [ { id: 's-1', ability: 'test/src', input: {} }, step ];
 	const edges = [
@@ -1079,4 +1084,506 @@ test( 'validateStepInputs records wired status recursively for grandchildren und
 	assert.ok( validation.wired.where );
 	assert.ok( validation.wired[ 'where.meta' ] );
 	assert.ok( validation.wired[ 'where.meta.key' ] );
+} );
+
+test( 'getLoopPathMismatch detects missing and stale loop prefixes without false positives', () => {
+	const objectAbility = {
+		slug: 'core/content-query',
+		output_schema: {
+			type: 'object',
+			properties: {
+				items: { type: 'array' },
+				24: { type: 'string' },
+			},
+		},
+	};
+	const arrayAbility = {
+		slug: 'shop/orders',
+		output_schema: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: { id: { type: 'integer' } },
+			},
+		},
+	};
+	const scalarAbility = {
+		slug: 'core/site-name',
+		output_schema: { type: 'string' },
+		output_summary: { kind: 'single_value' },
+	};
+
+	// When upstream loops: unprefixed paths fail; *, 0, $, and empty pass.
+	assert.deepEqual(
+		getLoopPathMismatch( 'items.*.title.rendered', true, objectAbility ),
+		{ reason: 'missing_loop_prefix', path: 'items.*.title.rendered' }
+	);
+	assert.equal(
+		getLoopPathMismatch( '*.items.*.title.rendered', true, objectAbility ),
+		null
+	);
+	assert.equal(
+		getLoopPathMismatch( '0.items.*.title.rendered', true, objectAbility ),
+		null
+	);
+	assert.equal( getLoopPathMismatch( '*', true, objectAbility ), null );
+	assert.equal( getLoopPathMismatch( '0', true, objectAbility ), null );
+	assert.equal( getLoopPathMismatch( '$', true, objectAbility ), null );
+	assert.equal( getLoopPathMismatch( '', true, objectAbility ), null );
+
+	// When upstream stops looping on an object ability: leading * / 0 fail,
+	// normal keys and explicit numeric schema properties pass.
+	assert.deepEqual(
+		getLoopPathMismatch( '*.items.*.title.rendered', false, objectAbility ),
+		{ reason: 'stale_loop_prefix', path: '*.items.*.title.rendered' }
+	);
+	assert.deepEqual( getLoopPathMismatch( '0.items', false, objectAbility ), {
+		reason: 'stale_loop_prefix',
+		path: '0.items',
+	} );
+	assert.equal(
+		getLoopPathMismatch( 'items.*.title.rendered', false, objectAbility ),
+		null
+	);
+	assert.equal( getLoopPathMismatch( '24', false, objectAbility ), null );
+	assert.equal( getLoopPathMismatch( '$', false, objectAbility ), null );
+
+	// Scalar ability unlooped: bare * / 0 are stale loop prefixes.
+	assert.deepEqual( getLoopPathMismatch( '*', false, scalarAbility ), {
+		reason: 'stale_loop_prefix',
+		path: '*',
+	} );
+
+	// 1D array ability unlooped: 0.id / *.id are valid; *.0.id / *.*.id are stale.
+	assert.equal( getLoopPathMismatch( '0.id', false, arrayAbility ), null );
+	assert.equal( getLoopPathMismatch( '*.id', false, arrayAbility ), null );
+	assert.deepEqual( getLoopPathMismatch( '*.0.id', false, arrayAbility ), {
+		reason: 'stale_loop_prefix',
+		path: '*.0.id',
+	} );
+	assert.deepEqual( getLoopPathMismatch( '*.*.id', false, arrayAbility ), {
+		reason: 'stale_loop_prefix',
+		path: '*.*.id',
+	} );
+
+	// Unknown output schema unlooped: avoid false positives.
+	assert.equal( getLoopPathMismatch( '0.id', false, null ), null );
+	assert.equal( getLoopPathMismatch( '*.id', false, { slug: 'x/y' } ), null );
+} );
+
+test( 'findLoopMismatchedDownstreamRefs and validateStepInputs flag stale mappings and templates on loop toggle', () => {
+	const usersAbility = {
+		slug: 'core/users-query',
+		label: 'Users query',
+		output_schema: {
+			type: 'object',
+			properties: { items: { type: 'array' } },
+		},
+	};
+	const postsAbility = {
+		slug: 'core/content-query',
+		label: 'Content query',
+		output_schema: {
+			type: 'object',
+			properties: { items: { type: 'array' } },
+		},
+	};
+	const logAbility = {
+		slug: 'baton/log',
+		label: 'Log entry',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			required: [ 'message' ],
+			properties: {
+				message: { type: 'string' },
+				context: { type: 'string' },
+			},
+		},
+	};
+	const abilities = [ usersAbility, postsAbility, logAbility ];
+
+	const stepsLooped = [
+		{
+			id: 's-users',
+			ability: 'core/users-query',
+			input: {},
+			input_mappings: [],
+		},
+		{
+			id: 's-posts',
+			ability: 'core/content-query',
+			input: { where: { type: 'post' } },
+			input_mappings: [
+				{
+					source: 's-users',
+					path: 'items.*.id',
+					target: 'where.author.id',
+				},
+			],
+			loop: { field: 'where.author.id' },
+		},
+		{
+			id: 's-log',
+			ability: 'baton/log',
+			input: {
+				message: '',
+				context:
+					'Titles: {{previous.items.*.title.rendered}} \\{{previous.items.*.id}} {{initial.tag}}',
+			},
+			input_mappings: [
+				{
+					source: 's-posts',
+					path: 'items.*.title.rendered',
+					target: 'message',
+				},
+			],
+		},
+	];
+	const edges = [
+		{ source: 'input', target: 's-users' },
+		{ source: 's-users', target: 's-posts' },
+		{ source: 's-posts', target: 's-log' },
+	];
+
+	const downstream = findLoopMismatchedDownstreamRefs( {
+		stepIndex: 1,
+		steps: stepsLooped,
+		edges,
+		abilities,
+	} );
+	assert.equal( downstream.length, 2 );
+	assert.equal( downstream[ 0 ].kind, 'mapping' );
+	assert.equal( downstream[ 0 ].reason, 'missing_loop_prefix' );
+	assert.equal( downstream[ 0 ].path, 'items.*.title.rendered' );
+	assert.equal( downstream[ 0 ].field, 'message' );
+	assert.equal( downstream[ 0 ].targetStepNumber, 3 );
+
+	assert.equal( downstream[ 1 ].kind, 'template' );
+	assert.equal( downstream[ 1 ].reason, 'missing_loop_prefix' );
+	assert.equal(
+		downstream[ 1 ].token,
+		'{{previous.items.*.title.rendered}}'
+	);
+	assert.equal( downstream[ 1 ].field, 'context' );
+
+	// Target-side helper and validateStepInputs agree.
+	const targetMismatches = findLoopMismatchesForStep( stepsLooped[ 2 ], 2, {
+		steps: stepsLooped,
+		edges,
+		abilities,
+	} );
+	assert.equal( targetMismatches.length, 2 );
+
+	const validation = validateStepInputs( stepsLooped[ 2 ], logAbility, 2, {
+		steps: stepsLooped,
+		edges,
+		abilities,
+	} );
+	assert.equal( validation.loopMismatches.length, 2 );
+
+	// One-click fix with `*` prefix updates both mapping and template token,
+	// preserves escaped token and {{initial.tag}}, and clears all warnings.
+	const fixed = rewriteDownstreamLoopReferences( {
+		stepIndex: 1,
+		steps: stepsLooped,
+		edges,
+		abilities,
+		prefix: '*',
+	} );
+	assert.equal( fixed.updatedCount, 2 );
+	assert.equal(
+		fixed.steps[ 2 ].input_mappings[ 0 ].path,
+		'*.items.*.title.rendered'
+	);
+	assert.equal(
+		fixed.steps[ 2 ].input.context,
+		'Titles: {{previous.*.items.*.title.rendered}} \\{{previous.items.*.id}} {{initial.tag}}'
+	);
+	assert.equal(
+		findLoopMismatchedDownstreamRefs( {
+			stepIndex: 1,
+			steps: fixed.steps,
+			edges,
+			abilities,
+		} ).length,
+		0
+	);
+
+	// Now disable the loop on Step 2 (index 1): the prefixed paths become stale.
+	const stepsUnlooped = fixed.steps.map( ( s, i ) =>
+		i === 1 ? { ...s, loop: null } : s
+	);
+	const stale = findLoopMismatchedDownstreamRefs( {
+		stepIndex: 1,
+		steps: stepsUnlooped,
+		edges,
+		abilities,
+	} );
+	assert.equal( stale.length, 2 );
+	assert.equal( stale[ 0 ].reason, 'stale_loop_prefix' );
+	assert.equal( stale[ 1 ].reason, 'stale_loop_prefix' );
+
+	// Removing loop prefixes restores original paths and clears warnings.
+	const restored = rewriteDownstreamLoopReferences( {
+		stepIndex: 1,
+		steps: stepsUnlooped,
+		edges,
+		abilities,
+	} );
+	assert.equal( restored.updatedCount, 2 );
+	assert.equal(
+		restored.steps[ 2 ].input_mappings[ 0 ].path,
+		'items.*.title.rendered'
+	);
+	assert.equal(
+		restored.steps[ 2 ].input.context,
+		'Titles: {{previous.items.*.title.rendered}} \\{{previous.items.*.id}} {{initial.tag}}'
+	);
+	assert.equal(
+		findLoopMismatchedDownstreamRefs( {
+			stepIndex: 1,
+			steps: restored.steps,
+			edges,
+			abilities,
+		} ).length,
+		0
+	);
+} );
+
+test( 'rewriteDownstreamLoopReferences handles steps.<id> tokens, fan-in isolation, and bare previous.* guard', () => {
+	const objAbility = {
+		slug: 'test/obj',
+		label: 'Obj',
+		output_schema: {
+			type: 'object',
+			properties: { id: { type: 'integer' } },
+		},
+	};
+	const steps = [
+		{
+			id: 's-looped',
+			ability: 'test/obj',
+			input: {},
+			loop: { field: 'ids' },
+		},
+		{
+			id: 's-plain',
+			ability: 'test/obj',
+			input: {},
+			loop: null,
+		},
+		{
+			id: 's-merge',
+			ability: 'test/obj',
+			input: {
+				summary:
+					'Looped={{steps.s-looped.id}}, Whole={{steps.s-looped}}, Plain={{steps.s-plain.id}}',
+			},
+			input_mappings: [
+				{ source: 's-looped', path: 'id', target: 'a' },
+				{ source: 's-plain', path: 'id', target: 'b' },
+			],
+		},
+	];
+	const edges = [
+		{ source: 'input', target: 's-looped' },
+		{ source: 'input', target: 's-plain' },
+		{ source: 's-looped', target: 's-merge' },
+		{ source: 's-plain', target: 's-merge' },
+	];
+
+	const mismatches = findLoopMismatchedDownstreamRefs( {
+		stepIndex: 0,
+		steps,
+		edges,
+		abilities: [ objAbility ],
+	} );
+	assert.equal( mismatches.length, 2 );
+	assert.deepEqual(
+		mismatches.map( ( m ) => m.kind ),
+		[ 'mapping', 'template' ]
+	);
+
+	// Prefix with '0' only rewrites references to s-looped, leaving s-plain intact.
+	const fixedZero = rewriteDownstreamLoopReferences( {
+		stepIndex: 0,
+		steps,
+		edges,
+		abilities: [ objAbility ],
+		prefix: '0',
+	} );
+	assert.equal( fixedZero.steps[ 2 ].input_mappings[ 0 ].path, '0.id' );
+	assert.equal( fixedZero.steps[ 2 ].input_mappings[ 1 ].path, 'id' );
+	assert.equal(
+		fixedZero.steps[ 2 ].input.summary,
+		'Looped={{steps.s-looped.0.id}}, Whole={{steps.s-looped}}, Plain={{steps.s-plain.id}}'
+	);
+
+	// Scoping with targetStepIndex + onlyKind: 'template' leaves data filter
+	// mappings untouched while updating only the targeted step's templates.
+	const scopedTemplateFix = rewriteDownstreamLoopReferences( {
+		stepIndex: 0,
+		targetStepIndex: 2,
+		onlyKind: 'template',
+		steps,
+		edges,
+		abilities: [ objAbility ],
+		prefix: '0',
+	} );
+	assert.equal( scopedTemplateFix.updatedCount, 1 );
+	assert.equal( scopedTemplateFix.steps[ 2 ].input_mappings[ 0 ].path, 'id' );
+	assert.equal(
+		scopedTemplateFix.steps[ 2 ].input.summary,
+		'Looped={{steps.s-looped.0.id}}, Whole={{steps.s-looped}}, Plain={{steps.s-plain.id}}'
+	);
+
+	// Helper unit assertions for bare path rewrites & canAutoFixLoopMismatch.
+	assert.equal( rewritePathForLoopMismatch( '*', 'stale_loop_prefix' ), '$' );
+	assert.equal(
+		rewritePathForLoopMismatch( 'items.0.id', 'missing_loop_prefix', '0' ),
+		'0.items.0.id'
+	);
+	assert.equal(
+		canAutoFixLoopMismatch( {
+			kind: 'template',
+			reason: 'stale_loop_prefix',
+			root: 'previous',
+			path: '*',
+		} ),
+		false
+	);
+	assert.equal(
+		canAutoFixLoopMismatch( {
+			kind: 'template',
+			reason: 'stale_loop_prefix',
+			root: 'steps',
+			path: '*',
+		} ),
+		true
+	);
+} );
+
+test( 'extractRunLoopFailureDiagnostics diagnoses failed runs and tracks when resolved in editor state', () => {
+	const postsAbility = {
+		slug: 'core/content-query',
+		label: 'Content query',
+		output_schema: {
+			type: 'object',
+			properties: { items: { type: 'array' } },
+		},
+	};
+	const logAbility = {
+		slug: 'baton/log',
+		label: 'Log entry',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			required: [ 'message' ],
+			properties: { message: { type: 'string' } },
+		},
+	};
+	const abilities = [ postsAbility, logAbility ];
+	const edges = [
+		{ source: 'input', target: 's-posts' },
+		{ source: 's-posts', target: 's-log' },
+	];
+	const brokenSteps = [
+		{
+			id: 's-posts',
+			ability: 'core/content-query',
+			input: { where: { type: 'post' } },
+			loop: { field: 'where.author.id' },
+		},
+		{
+			id: 's-log',
+			ability: 'baton/log',
+			input: { message: '' },
+			input_mappings: [
+				{
+					source: 's-posts',
+					path: 'items.*.title.rendered',
+					target: 'message',
+				},
+			],
+		},
+	];
+	const failedReport = {
+		success: false,
+		error: 'Logging requires a non-empty message.',
+		steps: [
+			{
+				index: 0,
+				step_id: 's-posts',
+				ability: 'core/content-query',
+				success: true,
+				loop: { field: 'where.author.id', iterations: 1 },
+			},
+			{
+				index: 1,
+				step_id: 's-log',
+				ability: 'baton/log',
+				success: false,
+				error: 'Logging requires a non-empty message.',
+				loop_mismatches: [
+					{
+						kind: 'mapping',
+						reason: 'missing_loop_prefix',
+						upstream_step_id: 's-posts',
+						upstream_step_index: 0,
+						path: 'items.*.title.rendered',
+						field: 'message',
+					},
+				],
+			},
+		],
+	};
+
+	const diagsBeforeFix = extractRunLoopFailureDiagnostics( {
+		runReport: failedReport,
+		steps: brokenSteps,
+		edges,
+		abilities,
+	} );
+	assert.equal( diagsBeforeFix.length, 1 );
+	assert.equal( diagsBeforeFix[ 0 ].kind, 'mapping' );
+	assert.equal( diagsBeforeFix[ 0 ].reason, 'missing_loop_prefix' );
+	assert.equal( diagsBeforeFix[ 0 ].upstreamStepNumber, 1 );
+	assert.equal( diagsBeforeFix[ 0 ].targetStepNumber, 2 );
+	assert.equal( diagsBeforeFix[ 0 ].isResolved, false );
+
+	// Once the user updates the mapping to `*.items.*.title.rendered`,
+	// diagnostics stay visible for the run trace but mark isResolved: true.
+	const fixedSteps = [
+		brokenSteps[ 0 ],
+		{
+			...brokenSteps[ 1 ],
+			input_mappings: [
+				{
+					source: 's-posts',
+					path: '*.items.*.title.rendered',
+					target: 'message',
+				},
+			],
+		},
+	];
+	const diagsAfterFix = extractRunLoopFailureDiagnostics( {
+		runReport: failedReport,
+		steps: fixedSteps,
+		edges,
+		abilities,
+	} );
+	assert.equal( diagsAfterFix.length, 1 );
+	assert.equal( diagsAfterFix[ 0 ].isResolved, true );
+
+	// Passing runs return no failure diagnostics.
+	assert.deepEqual(
+		extractRunLoopFailureDiagnostics( {
+			runReport: { success: true, steps: [] },
+			steps: brokenSteps,
+			edges,
+			abilities,
+		} ),
+		[]
+	);
 } );

@@ -9,12 +9,19 @@
  *   tab), keeping persistence/o11y decoupled for future Free/Pro splits.
  */
 
-import { useCallback, useEffect, useRef, useState } from '@wordpress/element';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from '@wordpress/element';
 import { Button, Notice, Spinner } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { bindDrag } from '@ui-sdk/core';
 import { useConsoleTabs } from './extensions';
 import { useCopyFeedback } from './hooks';
+import { extractRunLoopFailureDiagnostics } from './schema-form-utils';
 import { handleScopedSelectAllKeyDown, stringifyJson } from './utils';
 
 const MIN_DRAWER_HEIGHT = 180;
@@ -61,16 +68,79 @@ function ConsoleStepIoBlock( {
 	);
 }
 
+function StepLoopActionRow( { diagnostics, onNavigateLoopMismatch } ) {
+	if ( ! Array.isArray( diagnostics ) || diagnostics.length === 0 ) {
+		return null;
+	}
+
+	const unresolved = diagnostics.filter( ( d ) => ! d.isResolved );
+	if ( unresolved.length === 0 ) {
+		return (
+			<p className="baton-console__inline-resolved" role="status">
+				{ __(
+					'Loop setting updated — run the workflow again to verify.',
+					'baton'
+				) }
+			</p>
+		);
+	}
+
+	if ( typeof onNavigateLoopMismatch !== 'function' ) {
+		return null;
+	}
+
+	const multipleFilters =
+		unresolved.filter( ( d ) => d.kind === 'mapping' ).length > 1;
+
+	return (
+		<div className="baton-console__step-loop-actions">
+			{ unresolved.map( ( diag ) => {
+				let label;
+				if ( diag.kind === 'mapping' ) {
+					label =
+						multipleFilters && diag.upstreamStepNumber > 0
+							? sprintf(
+									/* translators: %d: 1-based upstream step number */
+									__(
+										'Update data filter from Step %d →',
+										'baton'
+									),
+									diag.upstreamStepNumber
+							  )
+							: __( 'Update data filter →', 'baton' );
+				} else {
+					label = __( 'Update step input →', 'baton' );
+				}
+
+				return (
+					<Button
+						key={ diag.key }
+						variant="secondary"
+						size="small"
+						onClick={ () => onNavigateLoopMismatch( diag ) }
+					>
+						{ label }
+					</Button>
+				);
+			} ) }
+		</div>
+	);
+}
+
 function RunConsoleTab( {
 	postId,
 	isDirty,
 	initialInput,
+	steps,
+	edges,
+	abilities,
 	running,
 	runReport,
 	runError,
 	onRun,
 	onClearRun,
 	onSelectStepIndex,
+	onNavigateLoopMismatch,
 } ) {
 	const [ overrideText, setOverrideText ] = useState( () =>
 		stringifyJson( initialInput || {} )
@@ -145,6 +215,17 @@ function RunConsoleTab( {
 	const reportSteps = Array.isArray( runReport?.steps )
 		? runReport.steps
 		: [];
+
+	const loopDiagnostics = useMemo(
+		() =>
+			extractRunLoopFailureDiagnostics( {
+				runReport,
+				steps,
+				edges,
+				abilities,
+			} ),
+		[ runReport, steps, edges, abilities ]
+	);
 
 	return (
 		<div className="baton-console__run-split">
@@ -292,6 +373,15 @@ function RunConsoleTab( {
 								const warnings = Array.isArray( step?.warnings )
 									? step.warnings
 									: [];
+								const stepLoopDiagnostics = ! step?.success
+									? loopDiagnostics.filter(
+											( d ) =>
+												d.targetStepIndex === stepIdx ||
+												( step?.step_id &&
+													d.targetNodeId ===
+														step.step_id )
+									  )
+									: [];
 								return (
 									<details
 										key={ `trace-${ idx }` }
@@ -325,6 +415,16 @@ function RunConsoleTab( {
 																.iterations ?? 0
 														),
 														step.loop.field
+													) }
+												</span>
+											) }
+											{ stepLoopDiagnostics.some(
+												( d ) => ! d.isResolved
+											) && (
+												<span className="baton-console__warn-pill">
+													{ __(
+														'Update for loop',
+														'baton'
 													) }
 												</span>
 											) }
@@ -418,6 +518,14 @@ function RunConsoleTab( {
 													{ msg }
 												</p>
 											) ) }
+											<StepLoopActionRow
+												diagnostics={
+													stepLoopDiagnostics
+												}
+												onNavigateLoopMismatch={
+													onNavigateLoopMismatch
+												}
+											/>
 											<ConsoleStepIoBlock
 												label={ __(
 													'Resolved input',
@@ -514,6 +622,9 @@ export default function ConsoleDrawer( {
 	postId,
 	isDirty,
 	initialInput,
+	steps = [],
+	edges = null,
+	abilities = [],
 	viewerUrl,
 	restNonce,
 	running,
@@ -523,6 +634,7 @@ export default function ConsoleDrawer( {
 	onRun,
 	onClearRun,
 	onSelectStepIndex,
+	onNavigateLoopMismatch,
 	statusLeft,
 	statusRight,
 } ) {
@@ -708,12 +820,16 @@ export default function ConsoleDrawer( {
 							postId={ postId }
 							isDirty={ isDirty }
 							initialInput={ initialInput }
+							steps={ steps }
+							edges={ edges }
+							abilities={ abilities }
 							running={ running }
 							runReport={ runReport }
 							runError={ runError }
 							onRun={ onRun }
 							onClearRun={ onClearRun }
 							onSelectStepIndex={ onSelectStepIndex }
+							onNavigateLoopMismatch={ onNavigateLoopMismatch }
 						/>
 					) }
 

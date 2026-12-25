@@ -26,10 +26,21 @@ import {
 	ToggleControl,
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
-import { AbilitySelect, LoopPanel, defaultMappingRow } from './components';
+import {
+	AbilitySelect,
+	LoopPanel,
+	MappingLoopWarning,
+	StepLoopWarning,
+	defaultMappingRow,
+} from './components';
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import { validateStepInputs } from './schema-form-utils';
+import {
+	extractRunLoopFailureDiagnostics,
+	findLoopMismatchedDownstreamRefs,
+	getLoopPathMismatch,
+	validateStepInputs,
+} from './schema-form-utils';
 import {
 	StepInspectorSlot,
 	WorkflowInspectorSlot,
@@ -408,6 +419,8 @@ function StepTab( {
 	initialInput,
 	runReport,
 	onUpdateStep,
+	onNavigateLoopMismatch,
+	onFixStepTemplateLoop,
 	onDuplicateStep,
 	onRemoveStep,
 	onExpandIoModal,
@@ -443,8 +456,52 @@ function StepTab( {
 		[ step, ability, stepIndex, graphContext ]
 	);
 
+	const downstreamLoopMismatches = useMemo(
+		() =>
+			findLoopMismatchedDownstreamRefs( {
+				stepIndex,
+				steps,
+				edges,
+				abilities,
+			} ),
+		[ stepIndex, steps, edges, abilities ]
+	);
+
+	const templateLoopMismatches = useMemo(
+		() =>
+			( stepValidation.loopMismatches || [] ).filter(
+				( item ) => item.kind === 'template'
+			),
+		[ stepValidation.loopMismatches ]
+	);
+
+	const runStepLoopDiagnostics = useMemo( () => {
+		if ( ! runStep || runStep.success ) {
+			return [];
+		}
+		return extractRunLoopFailureDiagnostics( {
+			runReport,
+			steps,
+			edges,
+			abilities,
+		} ).filter(
+			( d ) =>
+				d.targetStepIndex === stepIndex ||
+				( stepId && d.targetNodeId === stepId )
+		);
+	}, [ runStep, runReport, steps, edges, abilities, stepIndex, stepId ] );
+
 	if ( ! step ) {
 		return null;
+	}
+
+	let loopPanelTitle = __( 'Loop', 'baton' );
+	if ( step.loop?.field && downstreamLoopMismatches.length > 0 ) {
+		loopPanelTitle = __( 'Loop (Active) · Update later steps', 'baton' );
+	} else if ( step.loop?.field ) {
+		loopPanelTitle = __( 'Loop (Active)', 'baton' );
+	} else if ( downstreamLoopMismatches.length > 0 ) {
+		loopPanelTitle = __( 'Loop · Update later steps', 'baton' );
 	}
 
 	const inputSummary =
@@ -511,6 +568,19 @@ function StepTab( {
 						'baton'
 					) }
 				</p>
+				<StepLoopWarning
+					mismatches={ templateLoopMismatches }
+					onApplyChoice={
+						onFixStepTemplateLoop
+							? ( upstreamStepIndex, prefix ) =>
+									onFixStepTemplateLoop(
+										stepIndex,
+										upstreamStepIndex,
+										prefix
+									)
+							: null
+					}
+				/>
 				<SchemaInputForm
 					ability={ ability }
 					value={ step.input }
@@ -576,16 +646,16 @@ function StepTab( {
 
 			{ ability && (
 				<PanelBody
-					title={
-						step.loop?.field
-							? __( 'Loop (Active)', 'baton' )
-							: __( 'Loop', 'baton' )
+					title={ loopPanelTitle }
+					initialOpen={
+						Boolean( step.loop ) ||
+						downstreamLoopMismatches.length > 0
 					}
-					initialOpen={ Boolean( step.loop ) }
 				>
 					<LoopPanel
 						step={ step }
 						ability={ ability }
+						mismatches={ downstreamLoopMismatches }
 						onToggle={ ( enabled ) =>
 							onUpdateStep( stepIndex, {
 								loop: enabled ? { field: '' } : null,
@@ -594,6 +664,7 @@ function StepTab( {
 						onFieldChange={ ( field ) =>
 							onUpdateStep( stepIndex, { loop: { field } } )
 						}
+						onNavigateMismatch={ onNavigateLoopMismatch }
 					/>
 				</PanelBody>
 			) }
@@ -620,6 +691,55 @@ function StepTab( {
 								{ runStep.warnings.join( ' ' ) }
 							</Notice>
 						) }
+					{ runStepLoopDiagnostics.length > 0 && (
+						<>
+							{ runStepLoopDiagnostics.every(
+								( d ) => d.isResolved
+							) ? (
+								<p
+									className="baton-console__inline-resolved"
+									role="status"
+								>
+									{ __(
+										'Loop setting updated — run the workflow again to verify.',
+										'baton'
+									) }
+								</p>
+							) : (
+								typeof onNavigateLoopMismatch === 'function' &&
+								runStepLoopDiagnostics.some(
+									( d ) =>
+										! d.isResolved && d.kind === 'mapping'
+								) && (
+									<div className="baton-console__step-loop-actions">
+										{ runStepLoopDiagnostics
+											.filter(
+												( d ) =>
+													! d.isResolved &&
+													d.kind === 'mapping'
+											)
+											.map( ( diag ) => (
+												<Button
+													key={ diag.key }
+													variant="secondary"
+													size="small"
+													onClick={ () =>
+														onNavigateLoopMismatch(
+															diag
+														)
+													}
+												>
+													{ __(
+														'Update data filter →',
+														'baton'
+													) }
+												</Button>
+											) ) }
+									</div>
+								)
+							) }
+						</>
+					) }
 					{ runStep.output !== undefined && (
 						/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */
 						<pre
@@ -663,6 +783,7 @@ function DataFilterTab( {
 		downstreamAbility,
 		upstreamIndex,
 		upstreamAbility,
+		upstreamLoops,
 		isReadonlyScalarSource,
 		scopedSavedMappings,
 		sourceTree,
@@ -871,118 +992,158 @@ function DataFilterTab( {
 						) }
 
 						<div className="baton-inspector__mappings">
-							{ rows.map( ( row, rowIndex ) => (
-								<div
-									key={ `map-${ rowIndex }` }
-									className="baton-inspector__mapping-card"
-								>
-									{ isReadonlyScalarSource ? (
-										<div className="baton-mapping-readonly">
-											<span className="baton-field-picker__label">
-												{ __( 'Source path', 'baton' ) }
-											</span>
-											<div className="baton-mapping-readonly__value">
-												{ upstreamAbility
-													?.source_display?.label ||
-													__(
-														'Upstream step output',
+							{ rows.map( ( row, rowIndex ) => {
+								const loopMismatch = ! isInitialSource
+									? getLoopPathMismatch(
+											row.path,
+											upstreamLoops,
+											upstreamAbility
+									  )
+									: null;
+
+								return (
+									<div
+										key={ `map-${ rowIndex }` }
+										className={ `baton-inspector__mapping-card${
+											loopMismatch
+												? ' is-loop-mismatch'
+												: ''
+										}` }
+									>
+										{ isReadonlyScalarSource ? (
+											<div className="baton-mapping-readonly">
+												<span className="baton-field-picker__label">
+													{ __(
+														'Source path',
 														'baton'
 													) }
-											</div>
-										</div>
-									) : (
-										<FieldPathPicker
-											mode="select"
-											label={ __(
-												'Source path',
-												'baton'
-											) }
-											value={ row.path }
-											tree={ sourceTree.tree }
-											totalItems={ sourceTree.totalItems }
-											leafCount={ sourceTree.leafCount }
-											sourceLabel={ upstreamLabel }
-											placeholder={ __(
-												'Select field…',
-												'baton'
-											) }
-											customPlaceholder="e.g. id or 0.email"
-											emptyMessage={
-												isInitialSource
-													? __(
-															'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
+												</span>
+												<div className="baton-mapping-readonly__value">
+													{ upstreamAbility
+														?.source_display
+														?.label ||
+														__(
+															'Upstream step output',
 															'baton'
-													  )
-													: undefined
-											}
-											popoverPlacement="bottom-end"
-											onChange={ ( val ) =>
+														) }
+												</div>
+											</div>
+										) : (
+											<FieldPathPicker
+												mode="select"
+												label={ __(
+													'Source path',
+													'baton'
+												) }
+												value={ row.path }
+												tree={ sourceTree.tree }
+												totalItems={
+													sourceTree.totalItems
+												}
+												leafCount={
+													sourceTree.leafCount
+												}
+												sourceLabel={ upstreamLabel }
+												placeholder={ __(
+													'Select field…',
+													'baton'
+												) }
+												customPlaceholder="e.g. id or 0.email"
+												emptyMessage={
+													isInitialSource
+														? __(
+																'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
+																'baton'
+														  )
+														: undefined
+												}
+												popoverPlacement="bottom-end"
+												onChange={ ( val ) =>
+													updateRow(
+														rowIndex,
+														'path',
+														val
+													)
+												}
+											/>
+										) }
+
+										<MappingLoopWarning
+											mismatch={ loopMismatch }
+											upstreamLabel={ upstreamLabel }
+											onApplyPath={ ( nextPath ) =>
 												updateRow(
 													rowIndex,
 													'path',
-													val
+													nextPath
 												)
 											}
 										/>
-									) }
 
-									{ downstreamAbility?.target_selectable ? (
-										<FieldPathPicker
-											mode="select"
-											label={ __(
-												'Target input',
-												'baton'
-											) }
-											value={ row.target }
-											tree={ targetTree.tree }
-											totalItems={ targetTree.totalItems }
-											leafCount={ targetTree.leafCount }
-											sourceLabel={ downstreamLabel }
-											placeholder={ __(
-												'Select field…',
-												'baton'
-											) }
-											customPlaceholder="e.g. where.type"
-											popoverPlacement="bottom-end"
-											onChange={ ( val ) =>
-												updateRow(
-													rowIndex,
-													'target',
-													val
-												)
-											}
-										/>
-									) : (
-										<TextControl
-											label={ __(
-												'Target input',
-												'baton'
-											) }
-											value={ row.target }
-											placeholder={ __(
-												'Entire input (leave blank)',
-												'baton'
-											) }
-											onChange={ ( val ) =>
-												updateRow(
-													rowIndex,
-													'target',
-													val
-												)
-											}
-										/>
-									) }
+										{ downstreamAbility?.target_selectable ? (
+											<FieldPathPicker
+												mode="select"
+												label={ __(
+													'Target input',
+													'baton'
+												) }
+												value={ row.target }
+												tree={ targetTree.tree }
+												totalItems={
+													targetTree.totalItems
+												}
+												leafCount={
+													targetTree.leafCount
+												}
+												sourceLabel={ downstreamLabel }
+												placeholder={ __(
+													'Select field…',
+													'baton'
+												) }
+												customPlaceholder="e.g. where.type"
+												popoverPlacement="bottom-end"
+												onChange={ ( val ) =>
+													updateRow(
+														rowIndex,
+														'target',
+														val
+													)
+												}
+											/>
+										) : (
+											<TextControl
+												label={ __(
+													'Target input',
+													'baton'
+												) }
+												value={ row.target }
+												placeholder={ __(
+													'Entire input (leave blank)',
+													'baton'
+												) }
+												onChange={ ( val ) =>
+													updateRow(
+														rowIndex,
+														'target',
+														val
+													)
+												}
+											/>
+										) }
 
-									<Button
-										variant="link"
-										isDestructive
-										size="small"
-										onClick={ () => removeRow( rowIndex ) }
-									>
-										{ __( 'Remove mapping', 'baton' ) }
-									</Button>
-								</div>
-							) ) }
+										<Button
+											variant="link"
+											isDestructive
+											size="small"
+											onClick={ () =>
+												removeRow( rowIndex )
+											}
+										>
+											{ __( 'Remove mapping', 'baton' ) }
+										</Button>
+									</div>
+								);
+							} ) }
 						</div>
 
 						<div className="baton-inspector__row-actions">
@@ -1057,6 +1218,8 @@ export default function Inspector( {
 	runReport,
 	onInitialInputChange,
 	onUpdateStep,
+	onNavigateLoopMismatch,
+	onFixStepTemplateLoop,
 	onDuplicateStep,
 	onRemoveStep,
 	onDisconnectEdge,
@@ -1194,6 +1357,8 @@ export default function Inspector( {
 						initialInput={ initialInput }
 						runReport={ runReport }
 						onUpdateStep={ onUpdateStep }
+						onNavigateLoopMismatch={ onNavigateLoopMismatch }
+						onFixStepTemplateLoop={ onFixStepTemplateLoop }
 						onDuplicateStep={ onDuplicateStep }
 						onRemoveStep={ onRemoveStep }
 						onExpandIoModal={ onExpandIoModal }
