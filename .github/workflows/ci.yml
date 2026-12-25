@@ -33,7 +33,7 @@ jobs:
         run: bash scripts/check-security-guards.sh
 
       - name: Audit Composer dependencies
-        run: composer audit
+        run: composer audit --locked
 
       - name: Audit production npm dependencies
         run: npm audit --omit=dev --audit-level=high
