@@ -156,8 +156,11 @@ final class Baton_Admin {
 		}
 
 		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$error = sanitize_text_field( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
+			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$error      = self::error_message_for_code( $error_code );
+			if ( '' !== $error ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
+			}
 		}
 
 		if ( isset( $_GET['value_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
@@ -177,16 +180,16 @@ final class Baton_Admin {
 		echo '<h1 class="screen-reader-text">' . esc_html( $page_title ) . '</h1>';
 
 		echo '<script type="application/json" id="baton-abilities-data">';
-		echo wp_json_encode( Baton_Ability_Catalog::get_all() );
+		echo self::encode_inline_json( Baton_Ability_Catalog::get_all(), '[]' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
 		echo '<script type="application/json" id="baton-definition-data">';
-		echo wp_json_encode( $definition );
+		echo self::encode_inline_json( $definition ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
 		echo '<script type="application/json" id="baton-layout-data">';
-		echo wp_json_encode( Baton_Workflow_CPT::get_layout( (int) $post_id ) );
+		echo self::encode_inline_json( Baton_Workflow_CPT::get_layout( (int) $post_id ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
 		echo '<script type="application/json" id="baton-surfaces-data">';
-		echo wp_json_encode( Baton_Workflow_CPT::get_surfaces( (int) $post_id ) );
+		echo self::encode_inline_json( Baton_Workflow_CPT::get_surfaces( (int) $post_id ), '[]' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
 		$editor_config = array(
 			'editorMode'             => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
@@ -217,7 +220,7 @@ final class Baton_Admin {
 				'runFailed'     => __( 'Workflow failed.', 'baton' ),
 			),
 		);
-		echo '<script>window.BatonEditor = ' . wp_json_encode( $editor_config ) . ';</script>';
+		echo '<script>window.BatonEditor = ' . self::encode_inline_json( $editor_config ) . ';</script>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 
 		echo '<div id="baton-editor-root"></div>';
 		echo '<noscript><div class="notice notice-warning"><p>' . esc_html__( 'JavaScript is required to use the Baton workflow editor.', 'baton' ) . '</p></div></noscript>';
@@ -246,7 +249,7 @@ final class Baton_Admin {
 		$decoded = json_decode( $def_raw, true );
 
 		if ( ! is_array( $decoded ) ) {
-			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, __( 'Invalid workflow definition JSON.', 'baton' ) );
+			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, 'invalid_json' );
 		}
 
 		$layout_raw = isset( $_POST['baton_editor_layout'] ) ? wp_unslash( $_POST['baton_editor_layout'] ) : '{}'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
@@ -268,7 +271,7 @@ final class Baton_Admin {
 		$result = self::save_workflow_post( $save_args );
 
 		if ( is_wp_error( $result ) ) {
-			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, $result->get_error_message() );
+			self::redirect_save_error( $is_new ? 'new' : 'edit', $post_id, $result->get_error_code() );
 		}
 
 		wp_safe_redirect(
@@ -286,24 +289,56 @@ final class Baton_Admin {
 	}
 
 	/**
-	 * Redirect back to the editor with a save error banner.
+	 * JSON-encode data safely for embedding inside an inline <script> tag.
+	 *
+	 * @param mixed  $data     Payload to encode.
+	 * @param string $fallback Fallback JSON literal when encoding fails.
+	 * @return string
+	 */
+	private static function encode_inline_json( $data, string $fallback = '{}' ): string {
+		$encoded = wp_json_encode( $data, JSON_HEX_TAG | JSON_HEX_AMP );
+
+		return is_string( $encoded ) ? $encoded : $fallback;
+	}
+
+	/**
+	 * Map an allowlisted edit-screen error code to a localized message.
+	 *
+	 * @param string $code Sanitized error code from $_GET['error'].
+	 * @return string Localized message, or empty string for unknown codes.
+	 */
+	private static function error_message_for_code( string $code ): string {
+		$messages = array(
+			'invalid_json'        => __( 'Invalid workflow definition JSON.', 'baton' ),
+			'baton_title_missing' => __( 'Workflow title is required.', 'baton' ),
+			'baton_not_found'     => __( 'Workflow not found.', 'baton' ),
+			'baton_save_failed'   => __( 'Could not save workflow.', 'baton' ),
+		);
+
+		return $messages[ $code ] ?? '';
+	}
+
+	/**
+	 * Redirect back to the editor with an allowlisted save error code.
 	 *
 	 * Exits the request (wp_safe_redirect + exit), mirroring wp_die() for
 	 * hard failures on the classic form path.
 	 *
 	 * @param string $action   Editor action ('new' or 'edit') the error came from.
 	 * @param int    $post_id  Workflow post ID when known.
-	 * @param string $message  Error message to display.
+	 * @param string $code     Allowlisted error code to display.
 	 * @return never
 	 */
-	private static function redirect_save_error( string $action, int $post_id, string $message ) {
+	private static function redirect_save_error( string $action, int $post_id, string $code ) {
+		$safe_code = '' !== self::error_message_for_code( $code ) ? $code : 'baton_save_failed';
+
 		wp_safe_redirect(
 			add_query_arg(
 				array(
 					'page'        => self::PAGE_SLUG,
 					'action'      => $action,
 					'workflow_id' => $post_id > 0 ? $post_id : null,
-					'error'       => rawurlencode( $message ),
+					'error'       => $safe_code,
 				),
 				admin_url( 'tools.php' )
 			)
@@ -315,15 +350,25 @@ final class Baton_Admin {
 	 * Handle delete via GET (registered separately).
 	 */
 	public static function maybe_handle_delete(): void {
+		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( self::PAGE_SLUG !== $page ) {
+			return;
+		}
+
 		if ( ! isset( $_GET['action'], $_GET['workflow_id'] ) || 'delete' !== $_GET['action'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			return;
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ) );
 		}
 
 		$post_id = absint( $_GET['workflow_id'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		check_admin_referer( 'delete_workflow_' . $post_id );
 
-		if ( ! current_user_can( 'manage_options' ) ) {
-			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ) );
+		$post = $post_id > 0 ? get_post( $post_id ) : null;
+		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
+			wp_die( esc_html__( 'Workflow not found.', 'baton' ) );
 		}
 
 		Baton_Workflow_Abilities::unregister_workflow_ability( $post_id );

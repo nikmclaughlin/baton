@@ -329,4 +329,38 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 
 		wp_delete_post( $post_id, true );
 	}
+
+	public function test_get_output_schema_wraps_looped_sink_step_in_array(): void {
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_title'  => 'Looped Sink Workflow',
+				'post_status' => 'publish',
+			)
+		);
+		Baton_Workflow_CPT::save_definition(
+			$post_id,
+			array(
+				'steps' => array(
+					array(
+						'id'      => 's-loop',
+						'ability' => 'baton-test/process-order',
+						'input'   => array( 'order_id' => array( 1, 2 ) ),
+						'loop'    => array( 'field' => 'order_id' ),
+					),
+				),
+			)
+		);
+
+		$schema = Baton_Workflow_Abilities::get_output_schema( $post_id );
+
+		$this->assertSame( 'array', $schema['type'] ?? null );
+		$this->assertSame( 'object', $schema['items']['type'] ?? null );
+		$this->assertArrayHasKey( 'processed_id', $schema['items']['properties'] ?? array() );
+
+		wp_delete_post( $post_id, true );
+	}
 }

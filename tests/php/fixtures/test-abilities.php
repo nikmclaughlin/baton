@@ -445,9 +445,18 @@ function baton_tests_get_context_receiver_args(): array {
 			'type'       => 'object',
 			'properties' => array(
 				'marker'      => array( 'type' => 'string' ),
-				'run_id'      => array( 'type' => 'string' ),
-				'workflow_id' => array( 'type' => 'integer' ),
-				'step_id'     => array( 'type' => 'string' ),
+				'run_id'      => array(
+					'type'    => 'string',
+					'x-baton' => 'context',
+				),
+				'workflow_id' => array(
+					'type'    => 'integer',
+					'x-baton' => 'context',
+				),
+				'step_id'     => array(
+					'type'    => 'string',
+					'x-baton' => 'context',
+				),
 			),
 		),
 		'output_schema'       => array(

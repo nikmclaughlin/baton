@@ -599,15 +599,24 @@ final class Baton_Input_Mapper {
 			return;
 		}
 
-		$segments = explode( '.', $path );
-		$current  = &$input;
+		$segments = array_values(
+			array_filter(
+				explode( '.', $path ),
+				static function ( string $segment ): bool {
+					return '' !== $segment;
+				}
+			)
+		);
+
+		if ( empty( $segments ) ) {
+			return;
+		}
+
+		$current = &$input;
+		$last    = count( $segments ) - 1;
 
 		foreach ( $segments as $i => $segment ) {
-			if ( '' === $segment ) {
-				continue;
-			}
-
-			if ( count( $segments ) - 1 === $i ) {
+			if ( $last === $i ) {
 				$current[ $segment ] = $value;
 				break;
 			}
@@ -731,8 +740,16 @@ final class Baton_Input_Mapper {
 	 * @return mixed
 	 */
 	public static function coerce_value( $value ) {
-		if ( is_string( $value ) && is_numeric( $value ) ) {
-			return false !== strpos( $value, '.' ) ? (float) $value : (int) $value;
+		if ( ! is_string( $value ) ) {
+			return $value;
+		}
+
+		if ( 1 === preg_match( '/^-?(?:0|[1-9]\d*)$/', $value ) ) {
+			return (int) $value;
+		}
+
+		if ( 1 === preg_match( '/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/', $value ) ) {
+			return (float) $value;
 		}
 
 		return $value;

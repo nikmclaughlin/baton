@@ -257,6 +257,40 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 		$this->assertSame( 'caller-pinned', $report['steps'][0]['input']['run_id'] );
 	}
 
+	/**
+	 * Third-party abilities declaring run_id/workflow_id/step_id WITHOUT
+	 * x-baton: context must not have Baton context injected.
+	 */
+	public function test_context_injection_skips_properties_without_x_baton_marker(): void {
+		$ability = new WP_Ability(
+			'baton-test/plain-run-id',
+			array(
+				'label'               => 'Plain run_id',
+				'description'         => 'Declares run_id without x-baton context marker.',
+				'category'            => 'baton-test',
+				'input_schema'        => array(
+					'type'       => 'object',
+					'properties' => array(
+						'run_id' => array( 'type' => 'integer' ),
+					),
+				),
+				'output_schema'       => array( 'type' => 'object' ),
+				'execute_callback'    => static function ( $input = null ) {
+					return is_array( $input ) ? $input : array();
+				},
+				'permission_callback' => static function (): bool {
+					return true;
+				},
+			)
+		);
+
+		$method = new ReflectionMethod( Baton_Workflow_Runner::class, 'inject_step_context' );
+		$method->setAccessible( true );
+		$result = $method->invoke( null, $ability, array(), 'uuid-1', 42, 'step-0' );
+
+		$this->assertSame( array(), $result );
+	}
+
 	// ──────────────────────────────────────────────────────────────
 	// Save → Load round trip (same run) + row attribution
 	// ──────────────────────────────────────────────────────────────

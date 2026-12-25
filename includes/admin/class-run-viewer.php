@@ -355,12 +355,12 @@ final class Baton_Run_Viewer {
 			$pretty  = is_string( $encoded ) ? $encoded : '';
 		}
 
-		$truncated = strlen( $pretty ) > self::VALUE_DISPLAY_MAX;
+		$truncated = self::char_length( $pretty ) > self::VALUE_DISPLAY_MAX;
 		if ( $truncated ) {
-			$pretty .= "\n… " . __( '(value truncated for display)', 'baton' );
+			$pretty = self::truncate( $pretty, self::VALUE_DISPLAY_MAX ) . "\n… " . __( '(value truncated for display)', 'baton' );
 		}
 
-		if ( ! $truncated && strlen( $pretty ) <= self::VALUE_PREVIEW_CHARS ) {
+		if ( ! $truncated && self::char_length( $pretty ) <= self::VALUE_PREVIEW_CHARS ) {
 			echo '<code class="baton-run__value-inline">' . esc_html( $pretty ) . '</code>';
 			return;
 		}
@@ -539,6 +539,21 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
+	 * Multibyte-safe character length for display checks.
+	 *
+	 * @param string $text Input.
+	 * @return int
+	 */
+	private static function char_length( string $text ): int {
+		if ( function_exists( 'mb_strlen' ) ) {
+			return mb_strlen( $text, 'UTF-8' );
+		}
+
+		$count = preg_match_all( '/./su', $text );
+		return false !== $count ? $count : strlen( $text );
+	}
+
+	/**
 	 * Multibyte-safe cut for display strings.
 	 *
 	 * @param string $text   Input.
@@ -546,8 +561,12 @@ final class Baton_Run_Viewer {
 	 * @return string
 	 */
 	private static function truncate( string $text, int $chars ): string {
-		if ( strlen( $text ) <= $chars ) {
+		if ( self::char_length( $text ) <= $chars ) {
 			return $text;
+		}
+
+		if ( function_exists( 'mb_substr' ) ) {
+			return mb_substr( $text, 0, $chars, 'UTF-8' );
 		}
 
 		$cut = preg_replace( '/^(.{' . $chars . '}).+/su', '$1', $text );

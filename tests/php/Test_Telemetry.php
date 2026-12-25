@@ -991,4 +991,47 @@ class Test_Telemetry extends WP_UnitTestCase {
 
 		$this->assertSame( $original, home_url() );
 	}
+
+	/**
+	 * Direct record_milestone() and flush() honor opt-out and disable kill-switches,
+	 * and opting out clears any payload already queued in the same request.
+	 */
+	public function test_record_milestone_and_flush_honor_kill_switches(): void {
+		$this->enable_endpoint();
+		$this->capture_requests();
+
+		// Opted out: direct record_milestone() writes nothing and sends nothing.
+		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_OUT );
+		$this->assertFalse( Baton_Telemetry::record_milestone( 'first_workflow_saved' ) );
+		$this->assertFalse( get_option( Baton_Telemetry::OPTION_MILESTONES ) );
+		$this->assertFalse( get_option( Baton_Telemetry::OPTION_SITE_ID ) );
+		$this->assertSame( array(), $this->flush_events() );
+
+		// Queue a payload while opted in, then opt out before shutdown flush().
+		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_IN );
+		$this->assertSame( array( 'opted_in' ), $this->flush_events() );
+		$this->assertTrue( Baton_Telemetry::record_milestone( 'first_workflow_saved' ) );
+		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_OUT );
+		$this->assertSame( array(), $this->flush_events() );
+
+		// Queue while opted in, then kill-switch via filter before flush().
+		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_IN );
+		$this->assertTrue( Baton_Telemetry::record_milestone( 'first_run_completed' ) );
+		add_filter( 'baton_telemetry_disabled', '__return_true' );
+		$this->assertSame( array(), $this->flush_events() );
+		remove_filter( 'baton_telemetry_disabled', '__return_true' );
+	}
+
+	/**
+	 * get_site_id() persists a valid UUID even when the option exists as empty.
+	 */
+	public function test_get_site_id_repairs_empty_option(): void {
+		update_option( Baton_Telemetry::OPTION_SITE_ID, '', false );
+
+		$first  = Baton_Telemetry::get_site_id();
+		$second = Baton_Telemetry::get_site_id();
+
+		$this->assertNotSame( '', $first );
+		$this->assertSame( $first, $second );
+	}
 }

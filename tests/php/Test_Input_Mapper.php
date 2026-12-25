@@ -460,6 +460,20 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( 3.14, Baton_Input_Mapper::coerce_value( '3.14' ) );
 	}
 
+	public function test_coerce_value_preserves_leading_zeros_and_handles_scientific_notation(): void {
+		$this->assertSame( '02138', Baton_Input_Mapper::coerce_value( '02138' ) );
+		$this->assertSame( '0042', Baton_Input_Mapper::coerce_value( '0042' ) );
+		$this->assertSame( 0, Baton_Input_Mapper::coerce_value( '0' ) );
+		$this->assertSame( 0.01, Baton_Input_Mapper::coerce_value( '1e-2' ) );
+		$this->assertSame( 100000.0, Baton_Input_Mapper::coerce_value( '1e5' ) );
+	}
+
+	public function test_set_value_at_path_ignores_trailing_dots(): void {
+		$input = array();
+		Baton_Input_Mapper::set_value_at_path( $input, 'order.id.', 99 );
+		$this->assertSame( array( 'order' => array( 'id' => 99 ) ), $input );
+	}
+
 	public function test_coerce_value_non_numeric_string_unchanged(): void {
 		$this->assertSame( 'hello', Baton_Input_Mapper::coerce_value( 'hello' ) );
 	}

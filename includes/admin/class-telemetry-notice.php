@@ -85,7 +85,7 @@ final class Baton_Telemetry_Notice {
 		$result = self::handle_action( $action, $nonce );
 
 		if ( is_wp_error( $result ) ) {
-			self::redirect_back( array( 'baton_telemetry_error' => rawurlencode( $result->get_error_message() ) ) );
+			self::redirect_back( array( 'baton_telemetry_error' => sanitize_key( (string) $result->get_error_code() ) ) );
 		}
 
 		self::redirect_back( array() );
@@ -146,9 +146,12 @@ final class Baton_Telemetry_Notice {
 		}
 
 		if ( isset( $_GET['baton_telemetry_error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
-			$error = sanitize_text_field( wp_unslash( $_GET['baton_telemetry_error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
+			$error_code = sanitize_key( wp_unslash( $_GET['baton_telemetry_error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
+			$error      = self::error_message_for_code( $error_code );
 
-			echo '<div class="notice notice-error is-dismissible baton-telemetry-notice"><p>' . esc_html( $error ) . '</p></div>';
+			if ( '' !== $error ) {
+				echo '<div class="notice notice-error is-dismissible baton-telemetry-notice"><p>' . esc_html( $error ) . '</p></div>';
+			}
 		}
 
 		if ( Baton_Telemetry::CONSENT_UNSET !== Baton_Telemetry::get_consent() ) {
@@ -156,6 +159,22 @@ final class Baton_Telemetry_Notice {
 		}
 
 		self::render_consent_card();
+	}
+
+	/**
+	 * Map an allowlisted telemetry notice error code to a localized message.
+	 *
+	 * @param string $code Sanitized error code from $_GET['baton_telemetry_error'].
+	 * @return string Localized message, or empty string for unknown codes.
+	 */
+	private static function error_message_for_code( string $code ): string {
+		$messages = array(
+			'baton_telemetry_forbidden'      => __( 'Insufficient permissions.', 'baton' ),
+			'baton_telemetry_invalid_nonce'  => __( 'This link is no longer valid. Reload the page and try again.', 'baton' ),
+			'baton_telemetry_unknown_action' => __( 'Unknown telemetry action.', 'baton' ),
+		);
+
+		return $messages[ $code ] ?? '';
 	}
 
 	/**

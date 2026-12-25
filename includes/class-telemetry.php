@@ -294,6 +294,8 @@ final class Baton_Telemetry {
 		update_option( self::OPTION_CONSENT, $consent );
 
 		if ( self::CONSENT_OPTED_OUT === $consent ) {
+			self::$queued_payload      = null;
+			self::$queued_is_milestone = false;
 			wp_clear_scheduled_hook( self::CRON_HOOK );
 			return true;
 		}
@@ -323,7 +325,13 @@ final class Baton_Telemetry {
 		}
 
 		$site_id = wp_generate_uuid4();
-		add_option( self::OPTION_SITE_ID, $site_id, '', false );
+		if ( ! add_option( self::OPTION_SITE_ID, $site_id, '', false ) ) {
+			$reread = get_option( self::OPTION_SITE_ID, '' );
+			if ( is_string( $reread ) && '' !== $reread ) {
+				return $reread;
+			}
+			update_option( self::OPTION_SITE_ID, $site_id, false );
+		}
 
 		return $site_id;
 	}
@@ -334,7 +342,7 @@ final class Baton_Telemetry {
 	 * @return string 'playground', 'local', 'staging', or 'production'.
 	 */
 	public static function detect_environment(): string {
-		if ( defined( 'WP_PLAYGROUND' ) ) {
+		if ( defined( 'WP_PLAYGROUND' ) && WP_PLAYGROUND ) {
 			return 'playground';
 		}
 
@@ -454,6 +462,10 @@ final class Baton_Telemetry {
 	 * @return bool True when the milestone was newly recorded this call.
 	 */
 	public static function record_milestone( string $milestone, array $event_meta = array() ): bool {
+		if ( ! self::is_enabled() ) {
+			return false;
+		}
+
 		if ( ! in_array( $milestone, self::EVENTS, true ) ) {
 			return false;
 		}
@@ -653,6 +665,10 @@ final class Baton_Telemetry {
 		$payload                   = self::$queued_payload;
 		self::$queued_payload      = null;
 		self::$queued_is_milestone = false;
+
+		if ( ! self::is_enabled() ) {
+			return;
+		}
 
 		$endpoint = self::get_endpoint();
 		if ( '' === $endpoint ) {

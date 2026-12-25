@@ -240,22 +240,28 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A redirected error confirmation renders sanitized, independent of the
-	 * consent state.
+	 * Allowlisted error codes render localized messages independent of consent
+	 * state, while arbitrary query strings are ignored (no notice spoofing).
 	 */
-	public function test_error_confirmation_renders_sanitized(): void {
+	public function test_error_confirmation_renders_only_allowlisted_codes(): void {
 		add_filter( 'baton_telemetry_default_enabled', '__return_true' );
 
 		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_OUT );
 
-		$_GET['baton_telemetry_error'] = '<b>boom</b>';
+		$_GET['baton_telemetry_error'] = 'baton_telemetry_invalid_nonce';
 
 		$out = $this->capture_notices();
 
 		$this->assertStringContainsString( 'notice-error', $out );
-		$this->assertStringContainsString( 'boom', $out );
-		$this->assertStringNotContainsString( '<b>', $out );
+		$this->assertStringContainsString( 'This link is no longer valid.', $out );
 		$this->assertStringNotContainsString( 'Alpha telemetry is active.', $out );
+
+		$_GET['baton_telemetry_error'] = '<b>boom</b>';
+
+		$spoofed = $this->capture_notices();
+
+		$this->assertStringNotContainsString( 'notice-error', $spoofed );
+		$this->assertStringNotContainsString( 'boom', $spoofed );
 	}
 
 	/**
