@@ -818,12 +818,6 @@ final class Baton_Telemetry {
 			return;
 		}
 
-		// Under PHP-FPM, finish flushing the client response before any
-		// outbound DNS/socket work when not already in WP-Cron or CLI.
-		if ( function_exists( 'fastcgi_finish_request' ) && ! wp_doing_cron() && 'cli' !== PHP_SAPI ) {
-			fastcgi_finish_request();
-		}
-
 		wp_safe_remote_post(
 			$endpoint,
 			array(

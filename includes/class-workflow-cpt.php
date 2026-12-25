@@ -315,6 +315,7 @@ final class Baton_Workflow_CPT {
 				'posts_per_page'         => -1,
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
+				'no_found_rows'          => true,
 				'update_post_term_cache' => false,
 				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Narrow EXIST check avoids loading unexposed workflow definitions into memory.
 				'meta_query'             => array(
@@ -337,90 +338,6 @@ final class Baton_Workflow_CPT {
 		}
 
 		return $exposed;
-	}
-
-	/**
-	 * Lightweight published workflow headers (ascending by ID) exposed on a given surface.
-	 *
-	 * Queries only `ID`, `post_title`, `post_excerpt`, and the `_baton_external_surfaces`
-	 * meta value so heavy `_baton_workflow_definition` and `_baton_editor_layout` blobs
-	 * are never hydrated into memory or postmeta caches.
-	 *
-	 * @param string $surface Surface slug (self::SURFACE_*).
-	 * @return array<int, array{ID: int, post_title: string, post_excerpt: string}>
-	 */
-	public static function get_exposed_workflow_headers( string $surface ): array {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Lightweight single-join query avoids hydrating postmeta blobs.
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT p.ID, p.post_title, p.post_excerpt, pm.meta_value
-				 FROM {$wpdb->posts} AS p
-				 INNER JOIN {$wpdb->postmeta} AS pm
-				     ON pm.post_id = p.ID AND pm.meta_key = %s
-				 WHERE p.post_type = %s
-				     AND p.post_status = 'publish'
-				 ORDER BY p.ID ASC",
-				self::META_SURFACES,
-				self::POST_TYPE
-			)
-		);
-
-		if ( ! is_array( $rows ) || empty( $rows ) ) {
-			return array();
-		}
-
-		$exposed = array();
-		$seen    = array();
-		foreach ( $rows as $row ) {
-			$post_id = (int) $row->ID;
-			if ( isset( $seen[ $post_id ] ) ) {
-				continue;
-			}
-			$surfaces = self::parse_raw_surfaces_meta( (string) $row->meta_value );
-			if ( in_array( $surface, $surfaces, true ) ) {
-				$seen[ $post_id ] = true;
-				$exposed[]        = array(
-					'ID'           => $post_id,
-					'post_title'   => (string) $row->post_title,
-					'post_excerpt' => (string) $row->post_excerpt,
-				);
-			}
-		}
-
-		return $exposed;
-	}
-
-	/**
-	 * Safely parse a raw `_baton_external_surfaces` meta_value string without
-	 * invoking PHP `unserialize()` (avoiding object-injection sinks).
-	 *
-	 * Handles both WordPress-serialized string arrays (`a:N:{...;s:L:"slug";}`)
-	 * and JSON-encoded surface arrays.
-	 *
-	 * @param string $raw Raw `wp_postmeta.meta_value` string.
-	 * @return array<int, string> Sanitized surface slugs.
-	 */
-	private static function parse_raw_surfaces_meta( string $raw ): array {
-		$trimmed = trim( $raw );
-		if ( '' === $trimmed ) {
-			return array();
-		}
-
-		if ( is_serialized( $trimmed ) ) {
-			$values = array();
-			if ( preg_match_all( '/(?:i:\d+|s:\d+:"[^"]*");s:(\d+):"([a-z0-9_-]+)";/', $trimmed, $matches, PREG_SET_ORDER ) ) {
-				foreach ( $matches as $match ) {
-					if ( strlen( $match[2] ) === (int) $match[1] ) {
-						$values[] = $match[2];
-					}
-				}
-			}
-			return self::sanitize_surfaces( $values );
-		}
-
-		return self::sanitize_surfaces( $trimmed );
 	}
 
 	/**

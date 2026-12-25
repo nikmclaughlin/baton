@@ -1596,7 +1596,6 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 	}
 
 	public function test_workflow_abilities_run_workflow_uses_headless_mode(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
