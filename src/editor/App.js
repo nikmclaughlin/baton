@@ -1,4 +1,4 @@
-import { useMemo, useState } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import {
 	Button,
 	Card,
@@ -17,18 +17,10 @@ import {
 	defaultLinearEdges,
 	mappingsForEdge,
 	pruneOrphanedMappings,
-	replaceMappingsForEdge,
 	resolveStepNodeIds,
 } from './graph';
 import { validateStepInputs } from './schema-form-utils';
-import {
-	AbilitySelect,
-	InitialInputPanel,
-	IoChip,
-	LoopPanel,
-	DataFilterPanel,
-	IoDetailPanel,
-} from './components';
+import { AbilitySelect, IoChip, LoopPanel } from './components';
 
 function FlowLine() {
 	return <div className="baton-flow-line" aria-hidden="true" />;
@@ -426,18 +418,15 @@ export default function WorkflowEditor( {
 	setEdges,
 	graphInfo,
 	multiRootWarning = '',
-	initialInput,
-	onInitialInputChange,
 	onSelectionChange,
-	saving,
-	onSave,
+	onChangeMappings,
+	onRemoveStep,
+	onOpenFilterModal,
+	onOpenIoModal,
+	onOpenInputModal,
 } ) {
 	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
 	const isLinear = graphInfo.isLinear;
-
-	const [ activeFilter, setActiveFilter ] = useState( null );
-	const [ ioPanel, setIoPanel ] = useState( null );
-	const [ inputPanelOpen, setInputPanelOpen ] = useState( false );
 
 	const updateStep = ( index, patch ) => {
 		setSteps( ( prev ) =>
@@ -488,51 +477,7 @@ export default function WorkflowEditor( {
 		const nextEdges = defaultLinearEdges( nextIds );
 		setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
 		setEdges( nextEdges );
-		setActiveFilter( null );
 		onSelectionChange?.( null );
-	};
-
-	const removeStep = ( index ) => {
-		if ( steps.length <= 1 ) {
-			const fresh = defaultStep();
-			setSteps( [ fresh ] );
-			setEdges( defaultLinearEdges( [ fresh.id ] ) );
-			setActiveFilter( null );
-			onSelectionChange?.( null );
-			return;
-		}
-		const removedId = stepNodeIds[ index ];
-		const nextSteps = steps.filter( ( _, i ) => i !== index );
-		const nextIds = resolveStepNodeIds( nextSteps );
-		const nextEdges = isLinear
-			? defaultLinearEdges( nextIds )
-			: edges.filter(
-					( e ) => e.source !== removedId && e.target !== removedId
-			  );
-		setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
-		setEdges( nextEdges );
-		setActiveFilter( null );
-		onSelectionChange?.( null );
-	};
-
-	const changeMappings = ( stepIndex, edgeMappings, sourceNodeId = null ) => {
-		if ( sourceNodeId ) {
-			const targetId = stepNodeIds[ stepIndex ] || '';
-			const incomingEdges = edges.filter(
-				( e ) => e.target === targetId
-			);
-			const merged = replaceMappingsForEdge(
-				steps[ stepIndex ]?.input_mappings,
-				edgeMappings,
-				sourceNodeId,
-				stepIndex,
-				stepNodeIds,
-				incomingEdges
-			);
-			updateStep( stepIndex, { input_mappings: merged } );
-			return;
-		}
-		updateStep( stepIndex, { input_mappings: edgeMappings } );
 	};
 
 	const toggleLoop = ( stepIndex, enabled ) => {
@@ -708,7 +653,7 @@ export default function WorkflowEditor( {
 								</div>
 								<Button
 									variant="secondary"
-									onClick={ () => setInputPanelOpen( true ) }
+									onClick={ onOpenInputModal }
 									size="small"
 								>
 									{ __( 'Edit initial input', 'baton' ) }
@@ -725,12 +670,11 @@ export default function WorkflowEditor( {
 							edges={ edges }
 							abilities={ abilities }
 							onConfigure={ () =>
-								setActiveFilter( {
-									stepIndex: 0,
-									sourceNodeId: 'input',
-								} )
+								onOpenFilterModal( 0, 'input' )
 							}
-							onRemove={ () => changeMappings( 0, [], 'input' ) }
+							onRemove={ () =>
+								onChangeMappings( 0, [], 'input' )
+							}
 						/>
 					) }
 				</div>
@@ -758,20 +702,17 @@ export default function WorkflowEditor( {
 								isLinear={ isLinear }
 								upstreamSources={ upstreamSources }
 								onConfigureEdgeFilter={ ( stepIdx, sourceId ) =>
-									setActiveFilter( {
-										stepIndex: stepIdx,
-										sourceNodeId: sourceId,
-									} )
+									onOpenFilterModal( stepIdx, sourceId )
 								}
 								onAbilityChange={ ( slug ) =>
 									changeAbility( index, slug )
 								}
 								onIoClick={ ( stepIndex, kind ) =>
-									setIoPanel( { stepIndex, kind } )
+									onOpenIoModal( stepIndex, kind )
 								}
 								onMoveUp={ () => moveStep( index, -1 ) }
 								onMoveDown={ () => moveStep( index, 1 ) }
-								onRemove={ () => removeStep( index ) }
+								onRemove={ () => onRemoveStep( index ) }
 								onLoopToggle={ ( stepIndex, enabled ) =>
 									toggleLoop( stepIndex, enabled )
 								}
@@ -788,13 +729,14 @@ export default function WorkflowEditor( {
 									edges={ edges }
 									abilities={ abilities }
 									onConfigure={ () =>
-										setActiveFilter( {
-											stepIndex: index + 1,
-											sourceNodeId: nodeId,
-										} )
+										onOpenFilterModal( index + 1, nodeId )
 									}
 									onRemove={ () =>
-										changeMappings( index + 1, [], nodeId )
+										onChangeMappings(
+											index + 1,
+											[],
+											nodeId
+										)
 									}
 								/>
 							) }
@@ -802,45 +744,6 @@ export default function WorkflowEditor( {
 					);
 				} ) }
 			</div>
-
-			{ activeFilter !== null && (
-				<DataFilterPanel
-					key={ `filter-panel-${ activeFilter.stepIndex }-${ activeFilter.sourceNodeId }` }
-					stepIndex={ activeFilter.stepIndex }
-					sourceNodeId={ activeFilter.sourceNodeId }
-					steps={ steps }
-					edges={ edges }
-					abilities={ abilities }
-					initialInput={ initialInput }
-					onClose={ () => setActiveFilter( null ) }
-					onChangeMappings={ changeMappings }
-					onSave={ onSave }
-					saving={ saving }
-				/>
-			) }
-
-			<IoDetailPanel
-				panel={ ioPanel }
-				abilities={ abilities }
-				steps={ steps }
-				edges={ edges }
-				initialInput={ initialInput }
-				onClose={ () => setIoPanel( null ) }
-				onInputChange={ ( stepIndex, input ) =>
-					updateStep( stepIndex, { input } )
-				}
-				onSave={ onSave }
-				saving={ saving }
-			/>
-
-			<InitialInputPanel
-				open={ inputPanelOpen }
-				initialInput={ initialInput }
-				onClose={ () => setInputPanelOpen( false ) }
-				onChange={ onInitialInputChange }
-				onSave={ onSave }
-				saving={ saving }
-			/>
 		</div>
 	);
 }

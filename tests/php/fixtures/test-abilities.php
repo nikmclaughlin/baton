@@ -488,6 +488,27 @@ function baton_tests_register_ability_category(): void {
 }
 
 /**
+ * Map of test fixture ability slugs to their args builder functions.
+ *
+ * @return array<string, callable>
+ */
+function baton_tests_get_ability_definitions(): array {
+	return array(
+		'baton-test/echo'               => 'baton_tests_get_echo_ability_args',
+		'baton-test/multiply'           => 'baton_tests_get_multiply_ability_args',
+		'baton-test/uppercase'          => 'baton_tests_get_uppercase_ability_args',
+		'baton-test/append-tag'         => 'baton_tests_get_append_tag_ability_args',
+		'baton-test/fail'               => 'baton_tests_get_fail_ability_args',
+		'baton-test/context-receiver'   => 'baton_tests_get_context_receiver_args',
+		'baton-test/order-producer'     => 'baton_tests_get_order_producer_args',
+		'baton-test/orders-producer'    => 'baton_tests_get_orders_producer_args',
+		'baton-test/order-consumer'     => 'baton_tests_get_order_consumer_args',
+		'baton-test/order-ids-consumer' => 'baton_tests_get_order_ids_consumer_args',
+		'baton-test/process-order'      => 'baton_tests_get_process_order_args',
+	);
+}
+
+/**
  * Register test abilities on the required hook.
  */
 function baton_tests_register_abilities(): void {
@@ -495,17 +516,9 @@ function baton_tests_register_abilities(): void {
 		return;
 	}
 
-	wp_register_ability( 'baton-test/echo', baton_tests_get_echo_ability_args() );
-	wp_register_ability( 'baton-test/multiply', baton_tests_get_multiply_ability_args() );
-	wp_register_ability( 'baton-test/uppercase', baton_tests_get_uppercase_ability_args() );
-	wp_register_ability( 'baton-test/append-tag', baton_tests_get_append_tag_ability_args() );
-	wp_register_ability( 'baton-test/fail', baton_tests_get_fail_ability_args() );
-	wp_register_ability( 'baton-test/context-receiver', baton_tests_get_context_receiver_args() );
-	wp_register_ability( 'baton-test/order-producer', baton_tests_get_order_producer_args() );
-	wp_register_ability( 'baton-test/orders-producer', baton_tests_get_orders_producer_args() );
-	wp_register_ability( 'baton-test/order-consumer', baton_tests_get_order_consumer_args() );
-	wp_register_ability( 'baton-test/order-ids-consumer', baton_tests_get_order_ids_consumer_args() );
-	wp_register_ability( 'baton-test/process-order', baton_tests_get_process_order_args() );
+	foreach ( baton_tests_get_ability_definitions() as $slug => $args_fn ) {
+		wp_register_ability( $slug, $args_fn() );
+	}
 }
 
 /**
@@ -542,21 +555,7 @@ function baton_tests_ensure_abilities_registered(): string {
 		}
 	}
 
-	$abilities = array(
-		'baton-test/echo'      => 'baton_tests_get_echo_ability_args',
-		'baton-test/multiply'   => 'baton_tests_get_multiply_ability_args',
-		'baton-test/uppercase'  => 'baton_tests_get_uppercase_ability_args',
-		'baton-test/append-tag' => 'baton_tests_get_append_tag_ability_args',
-		'baton-test/fail'      => 'baton_tests_get_fail_ability_args',
-		'baton-test/context-receiver' => 'baton_tests_get_context_receiver_args',
-		'baton-test/order-producer' => 'baton_tests_get_order_producer_args',
-		'baton-test/orders-producer' => 'baton_tests_get_orders_producer_args',
-		'baton-test/order-consumer' => 'baton_tests_get_order_consumer_args',
-		'baton-test/order-ids-consumer' => 'baton_tests_get_order_ids_consumer_args',
-		'baton-test/process-order' => 'baton_tests_get_process_order_args',
-	);
-
-	foreach ( $abilities as $slug => $args_fn ) {
+	foreach ( baton_tests_get_ability_definitions() as $slug => $args_fn ) {
 		if ( ! $registry->is_registered( $slug ) ) {
 			$ability = $registry->register( $slug, $args_fn() );
 

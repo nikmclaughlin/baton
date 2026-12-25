@@ -24,36 +24,15 @@ final class Baton_Log_Ability {
 	 * @return array<string, mixed>
 	 */
 	public static function args(): array {
-		$args = array(
-			'label'               => __( 'Log entry', 'baton' ),
-			'description'         => __( 'Writes a message (with optional context) that is inspectable per run; no downstream output dependency.', 'baton' ),
-			'category'            => Baton_Utility_Abilities::CATEGORY,
-			'input_schema'        => self::input_schema(),
-			'output_schema'       => self::output_schema(),
-			'execute_callback'    => static function ( $input = null ) {
+		return Baton_Utility_Abilities::build_args(
+			__( 'Log entry', 'baton' ),
+			__( 'Writes a message (with optional context) that is inspectable per run; no downstream output dependency.', 'baton' ),
+			self::input_schema(),
+			self::output_schema(),
+			static function ( $input = null ) {
 				return self::execute( $input );
-			},
-			'permission_callback' => static function (): bool {
-				return Baton_Utility_Abilities::can_manage_options();
-			},
-			'meta'                => array(
-				'annotations'  => array(
-					'readonly'    => false,
-					'destructive' => false,
-					'idempotent'  => false,
-				),
-				'show_in_rest' => false,
-			),
+			}
 		);
-
-		// WP 7.2+: machine-readable capability declaration for permission-aware
-		// discovery. The permission_callback stays the enforced check on every
-		// supported version (WP 6.9 floor).
-		if ( Baton_Utility_Abilities::supports_required_capabilities() ) {
-			$args['required_capabilities'] = array( Baton_Utility_Abilities::PERMISSION );
-		}
-
-		return $args;
 	}
 
 	/**
@@ -64,24 +43,15 @@ final class Baton_Log_Ability {
 	public static function input_schema(): array {
 		return array(
 			'type'                 => 'object',
-			'properties'           => array(
-				'message'     => array(
-					'type'        => 'string',
-					'description' => __( 'Message to log (headline for the timeline); first ~190 characters.', 'baton' ),
+			'properties'           => array_merge(
+				array(
+					'message' => array(
+						'type'        => 'string',
+						'description' => __( 'Message to log (headline for the timeline); first ~190 characters.', 'baton' ),
+					),
+					'context' => Baton_Utility_Abilities::mixed_property( __( 'Optional extra data stored alongside the message.', 'baton' ) ),
 				),
-				'context'     => Baton_Utility_Abilities::mixed_property( __( 'Optional extra data stored alongside the message.', 'baton' ) ),
-				'run_id'      => Baton_Utility_Abilities::context_property(
-					'string',
-					__( 'Execution run ID; filled automatically by the runner.', 'baton' )
-				),
-				'workflow_id' => Baton_Utility_Abilities::context_property(
-					'integer',
-					__( 'Workflow post ID; filled automatically by the runner.', 'baton' )
-				),
-				'step_id'     => Baton_Utility_Abilities::context_property(
-					'string',
-					__( 'Editor node ID of the writing step; filled automatically by the runner.', 'baton' )
-				),
+				Baton_Utility_Abilities::write_context_properties()
 			),
 			'required'             => array( 'message' ),
 			'additionalProperties' => true,

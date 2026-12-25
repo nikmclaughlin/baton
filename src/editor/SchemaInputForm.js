@@ -401,6 +401,13 @@ function FieldHeader( {
 	);
 }
 
+function toStringValue( value ) {
+	if ( typeof value === 'string' ) {
+		return value;
+	}
+	return value !== undefined && value !== null ? String( value ) : '';
+}
+
 /**
  * Render a single leaf control (enum, boolean, integer/number, string,
  * array-tokens, array-numbers, or inline JSON fallback).
@@ -472,14 +479,8 @@ function LeafField( {
 		  );
 
 	const handleInsertToken = ( token, selectionStart, selectionEnd ) => {
-		let currentStr = '';
-		if ( typeof value === 'string' ) {
-			currentStr = value;
-		} else if ( value !== undefined && value !== null ) {
-			currentStr = String( value );
-		}
 		const { value: nextVal, cursor } = insertTemplateToken(
-			currentStr,
+			toStringValue( value ),
 			token,
 			selectionStart,
 			selectionEnd
@@ -583,12 +584,7 @@ function LeafField( {
 			}
 
 			case 'string': {
-				let strVal = '';
-				if ( typeof value === 'string' ) {
-					strVal = value;
-				} else if ( value !== undefined && value !== null ) {
-					strVal = String( value );
-				}
+				const strVal = toStringValue( value );
 				let formatPlaceholder;
 				if ( fieldSpec.format === 'email' ) {
 					formatPlaceholder = 'name@example.com';
@@ -631,38 +627,34 @@ function LeafField( {
 					inputType = 'url';
 				}
 
-				if ( stringExamples.length > 0 ) {
-					const listId = `${ fieldId }-suggestions`;
-					return (
-						<>
-							<TextControl
-								id={ fieldId }
-								type={ inputType }
-								list={ listId }
-								value={ strVal }
-								placeholder={
-									placeholder ||
-									__( 'Select or type value…', 'baton' )
-								}
-								onChange={ ( next ) => onValueChange( next ) }
-							/>
+				const listId =
+					stringExamples.length > 0
+						? `${ fieldId }-suggestions`
+						: undefined;
+
+				return (
+					<>
+						<TextControl
+							id={ fieldId }
+							type={ inputType }
+							list={ listId }
+							value={ strVal }
+							placeholder={
+								placeholder ||
+								( listId
+									? __( 'Select or type value…', 'baton' )
+									: undefined )
+							}
+							onChange={ ( next ) => onValueChange( next ) }
+						/>
+						{ listId && (
 							<datalist id={ listId }>
 								{ stringExamples.map( ( ex ) => (
 									<option key={ ex } value={ ex } />
 								) ) }
 							</datalist>
-						</>
-					);
-				}
-
-				return (
-					<TextControl
-						id={ fieldId }
-						type={ inputType }
-						value={ strVal }
-						placeholder={ placeholder }
-						onChange={ ( next ) => onValueChange( next ) }
-					/>
+						) }
+					</>
 				);
 			}
 
@@ -1402,8 +1394,9 @@ export default function SchemaInputForm( {
 	);
 
 	const validation = useMemo(
-		() => validateStepInputs( step, ability, stepIndex, graphContext ),
-		[ step, ability, stepIndex, graphContext ]
+		() =>
+			validateStepInputs( step, ability, stepIndex, graphContext, wires ),
+		[ step, ability, stepIndex, graphContext, wires ]
 	);
 
 	const requiredObjectPaths = useMemo(
@@ -1459,31 +1452,27 @@ export default function SchemaInputForm( {
 	const handleRawJsonChange = ( text ) => {
 		setJsonDraft( text );
 
-		if ( isScalar ) {
-			const nextVal = parseStepInput( text, ability );
+		const commitParsed = ( nextVal ) => {
 			lastCommittedRef.current = nextVal;
 			setJsonError( false );
 			onJsonErrorChange?.( false );
 			onChange( nextVal );
+		};
+
+		if ( isScalar ) {
+			commitParsed( parseStepInput( text, ability ) );
 			return;
 		}
 
 		if ( ! text.trim() ) {
-			const empty = {};
-			lastCommittedRef.current = empty;
-			setJsonError( false );
-			onJsonErrorChange?.( false );
-			onChange( empty );
+			commitParsed( {} );
 			return;
 		}
 
 		try {
 			const parsed = JSON.parse( text );
 			if ( parsed !== null && typeof parsed === 'object' ) {
-				lastCommittedRef.current = parsed;
-				setJsonError( false );
-				onJsonErrorChange?.( false );
-				onChange( parsed );
+				commitParsed( parsed );
 			} else {
 				setJsonError( true );
 				onJsonErrorChange?.( true );

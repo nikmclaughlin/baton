@@ -128,26 +128,8 @@ final class Baton_Mcp_Integration {
 			$config['tools'] = array();
 		}
 
-		$published = (array) get_posts(
-			array(
-				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'            => 'publish',
-				'posts_per_page'         => -1,
-				'update_post_term_cache' => false,
-			)
-		);
-
-		foreach ( $published as $post ) {
-			if ( ! $post instanceof WP_Post ) {
-				continue;
-			}
-			$post_id = (int) $post->ID;
-
-			if ( ! Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_MCP ) ) {
-				continue;
-			}
-
-			$tool = self::build_workflow_tool( $post_id );
+		foreach ( Baton_Workflow_CPT::get_exposed_workflows( Baton_Workflow_CPT::SURFACE_MCP ) as $post ) {
+			$tool = self::build_workflow_tool( $post );
 			if ( null !== $tool ) {
 				$config['tools'][] = $tool;
 			}
@@ -268,15 +250,11 @@ final class Baton_Mcp_Integration {
 	 * logging — no REST dispatch, so nothing relies on Baton_External_
 	 * Execution's dispatch observation (the CLI-channel pattern).
 	 *
-	 * @param int $post_id Workflow post ID.
+	 * @param WP_Post $post Workflow post.
 	 * @return object|null McpTool instance, or null when construction failed.
 	 */
-	private static function build_workflow_tool( int $post_id ): ?object {
-		$post = get_post( $post_id );
-
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
-			return null;
-		}
+	private static function build_workflow_tool( WP_Post $post ): ?object {
+		$post_id = (int) $post->ID;
 
 		// Mirror the adapter's own ability-tool construction: same input
 		// schema as the backing ability, with the empty-object properties
@@ -325,17 +303,7 @@ final class Baton_Mcp_Integration {
 	 * @return bool
 	 */
 	public static function is_workflow_exposed( int $post_id ): bool {
-		$post = get_post( $post_id );
-
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
-			return false;
-		}
-
-		if ( 'publish' !== $post->post_status ) {
-			return false;
-		}
-
-		return Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_MCP );
+		return Baton_Workflow_CPT::is_exposed_on_surface( $post_id, Baton_Workflow_CPT::SURFACE_MCP );
 	}
 
 	/**
@@ -356,7 +324,7 @@ final class Baton_Mcp_Integration {
 		$result = Baton_Workflow_Abilities::run_workflow( $post_id, $input );
 		$report = $result['report'];
 
-		Baton_External_Execution::log_mcp_run( $post_id, $input, $report );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_MCP, $post_id, $input, $report );
 
 		if ( ! $report['success'] ) {
 			return new WP_Error(

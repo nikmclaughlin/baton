@@ -21,10 +21,6 @@ class Test_Utility_Abilities extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
@@ -515,12 +511,7 @@ class Test_Utility_Abilities extends WP_UnitTestCase {
 			// Category + grouping: the editor's <optgroup> label.
 			$this->assertSame( 'Baton Utilities', $catalog['category'], $slug );
 
-			// Step input UIs (input_fields/targets/example) hide context fields.
-			$this->assertSame(
-				$visible,
-				$catalog['input_fields'],
-				$slug . ' input_fields'
-			);
+			// Step input UIs (targets/summary/example) hide context fields.
 			$this->assertSame(
 				$visible,
 				array_column( $catalog['input_targets'], 'value' ),

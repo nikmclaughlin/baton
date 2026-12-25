@@ -89,43 +89,6 @@ final class Baton_Input_Mapper {
 	}
 
 	/**
-	 * Resolve ability input from mappings and optional static override.
-	 *
-	 * @param array<string, mixed>              $input_schema    Ability input schema.
-	 * @param mixed                             $static_input    Static JSON value (object array or scalar).
-	 * @param array<int, array<string, string>> $mappings        Field mappings.
-	 * @param mixed                             $previous_output Previous step output.
-	 * @param array<string, mixed>              $initial_input   Workflow-level input.
-	 * @param array<string, mixed>              $outputs_by_step Upstream step outputs keyed by step ID.
-	 * @return array{input: mixed, warnings: array<int, string>}
-	 */
-	public static function resolve_input(
-		array $input_schema,
-		$static_input,
-		array $mappings,
-		$previous_output,
-		array $initial_input = array(),
-		array $outputs_by_step = array()
-	): array {
-		$interpolated = self::interpolate_input( $static_input, $previous_output, $initial_input, $outputs_by_step );
-		$static_input = $interpolated['input'];
-
-		if ( self::is_scalar_input_schema( $input_schema ) ) {
-			$result = self::resolve_scalar_input( $static_input, $mappings, $previous_output, $initial_input, $outputs_by_step );
-			if ( 'string' === self::get_scalar_type( $input_schema ) && is_string( $static_input ) && '' !== $static_input ) {
-				$result['input'] = $static_input;
-			}
-		} else {
-			$static_array = is_array( $static_input ) ? $static_input : array();
-			$result       = self::apply_mappings( $static_array, $mappings, $previous_output, $initial_input, $outputs_by_step );
-		}
-
-		$result['warnings'] = array_merge( $interpolated['warnings'], $result['warnings'] );
-
-		return $result;
-	}
-
-	/**
 	 * Convert a resolved value into a predictable string representation for
 	 * template interpolation and string-schema coercion.
 	 *
@@ -681,22 +644,7 @@ final class Baton_Input_Mapper {
 	 * @return string
 	 */
 	public static function sanitize_field_name( string $name ): string {
-		$name = trim( $name );
-		if ( '' === $name ) {
-			return '';
-		}
-
-		$segments = explode( '.', $name );
-		$clean    = array();
-
-		foreach ( $segments as $segment ) {
-			$segment = preg_replace( '/[^a-zA-Z0-9_-]/', '', $segment );
-			if ( '' !== $segment ) {
-				$clean[] = $segment;
-			}
-		}
-
-		return implode( '.', $clean );
+		return self::sanitize_dotted_segments( $name, false );
 	}
 
 	/**
@@ -706,19 +654,29 @@ final class Baton_Input_Mapper {
 	 * @return string
 	 */
 	public static function sanitize_path( string $path ): string {
-		$path = trim( $path );
-		if ( '' === $path ) {
-			return '';
-		}
-		if ( '$' === $path ) {
+		if ( '$' === trim( $path ) ) {
 			return '$';
 		}
 
-		$segments = explode( '.', $path );
-		$clean    = array();
+		return self::sanitize_dotted_segments( $path, true );
+	}
 
-		foreach ( $segments as $segment ) {
-			if ( '*' === $segment ) {
+	/**
+	 * Sanitize a dot-separated segment chain, optionally preserving `*` wildcards.
+	 *
+	 * @param string $value          Raw dotted string.
+	 * @param bool   $allow_wildcard Whether to keep literal `*` segments.
+	 * @return string
+	 */
+	private static function sanitize_dotted_segments( string $value, bool $allow_wildcard ): string {
+		$value = trim( $value );
+		if ( '' === $value ) {
+			return '';
+		}
+
+		$clean = array();
+		foreach ( explode( '.', $value ) as $segment ) {
+			if ( $allow_wildcard && '*' === $segment ) {
 				$clean[] = '*';
 				continue;
 			}
@@ -751,19 +709,5 @@ final class Baton_Input_Mapper {
 		}
 
 		return $value;
-	}
-
-	/**
-	 * List top-level property keys from a JSON schema object.
-	 *
-	 * @param array<string, mixed> $schema JSON Schema fragment.
-	 * @return array<int, string>
-	 */
-	public static function schema_property_keys( array $schema ): array {
-		if ( ! isset( $schema['properties'] ) || ! is_array( $schema['properties'] ) ) {
-			return array();
-		}
-
-		return array_keys( $schema['properties'] );
 	}
 }

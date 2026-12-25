@@ -17,35 +17,52 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Baton_Schema_Paths {
 
 	/**
+	 * Extract non-null JSON Schema type strings from a schema fragment.
+	 *
+	 * Handles explicit string/array `type` declarations and falls back to
+	 * inferring `object` from non-empty `properties` or `array` from `items`.
+	 *
+	 * @param array<string, mixed> $schema Schema fragment.
+	 * @return array<int, string>
+	 */
+	public static function extract_non_null_types( array $schema ): array {
+		$raw_type = $schema['type'] ?? null;
+
+		if ( is_string( $raw_type ) && '' !== $raw_type ) {
+			return 'null' === $raw_type ? array() : array( $raw_type );
+		}
+
+		if ( is_array( $raw_type ) ) {
+			$types = array();
+			foreach ( $raw_type as $candidate ) {
+				if ( is_string( $candidate ) && '' !== $candidate && 'null' !== $candidate ) {
+					$types[] = $candidate;
+				}
+			}
+			return $types;
+		}
+
+		if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && ! empty( $schema['properties'] ) ) {
+			return array( 'object' );
+		}
+
+		if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
+			return array( 'array' );
+		}
+
+		return array();
+	}
+
+	/**
 	 * Extract the primary non-null JSON Schema type from a schema fragment.
 	 *
 	 * @param array<string, mixed> $schema Schema fragment.
 	 * @return string|null
 	 */
 	private static function primary_type( array $schema ): ?string {
-		$type = $schema['type'] ?? null;
+		$types = self::extract_non_null_types( $schema );
 
-		if ( is_string( $type ) && '' !== $type ) {
-			return $type;
-		}
-
-		if ( is_array( $type ) ) {
-			$first = null;
-			foreach ( $type as $candidate ) {
-				if ( ! is_string( $candidate ) || '' === $candidate ) {
-					continue;
-				}
-				if ( null === $first ) {
-					$first = $candidate;
-				}
-				if ( 'null' !== $candidate ) {
-					return $candidate;
-				}
-			}
-			return $first;
-		}
-
-		return null;
+		return $types[0] ?? null;
 	}
 
 	/**
@@ -55,16 +72,7 @@ final class Baton_Schema_Paths {
 	 * @return string
 	 */
 	public static function type_label( array $schema ): string {
-		$type = self::primary_type( $schema );
-		if ( null === $type ) {
-			if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
-				$type = 'array';
-			} elseif ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && ! empty( $schema['properties'] ) ) {
-				$type = 'object';
-			}
-		}
-
-		switch ( $type ) {
+		switch ( self::primary_type( $schema ) ) {
 			case 'integer':
 				return __( 'Integer', 'baton' );
 			case 'number':
@@ -95,15 +103,11 @@ final class Baton_Schema_Paths {
 
 		$type = self::primary_type( $schema );
 
-		if ( 'array' === $type || ( null === $type && isset( $schema['items'] ) && is_array( $schema['items'] ) ) ) {
+		if ( 'array' === $type ) {
 			return 'array';
 		}
 
-		if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && ! empty( $schema['properties'] ) ) {
-			return 'object';
-		}
-
-		if ( 'object' === $type ) {
+		if ( 'object' === $type || ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && ! empty( $schema['properties'] ) ) ) {
 			return 'object';
 		}
 
@@ -130,7 +134,7 @@ final class Baton_Schema_Paths {
 
 		if ( 'array' === $kind ) {
 			$paths   = self::get_paths( $schema );
-			$preview = self::preview_path_labels( $paths, 3 );
+			$preview = self::preview_keys( array_column( $paths, 'label' ), 3 );
 
 			return array(
 				'kind'       => $kind,
@@ -293,7 +297,7 @@ final class Baton_Schema_Paths {
 		}
 
 		$type     = self::primary_type( $schema );
-		$is_array = 'array' === $type || ( null === $type && isset( $schema['items'] ) && is_array( $schema['items'] ) );
+		$is_array = 'array' === $type;
 
 		// Array: descend into items with a wildcard "*" so the runtime
 		// can pluck a subproperty from every element.
@@ -328,9 +332,6 @@ final class Baton_Schema_Paths {
 
 			$path      = '' !== $prefix ? $prefix . '.' . (string) $key : (string) $key;
 			$prop_type = self::primary_type( $prop_schema );
-			if ( null === $prop_type && isset( $prop_schema['items'] ) && is_array( $prop_schema['items'] ) ) {
-				$prop_type = 'array';
-			}
 
 			$paths[] = array(
 				'value' => $path,
@@ -345,26 +346,6 @@ final class Baton_Schema_Paths {
 				self::collect_paths( $prop_schema, $path, $paths, $depth + 1, $include_wildcards );
 			}
 		}
-	}
-
-	/**
-	 * Preview string from path option labels.
-	 *
-	 * @param array<int, array{value: string, label: string}> $paths Path options.
-	 * @param int                                             $max   Max items.
-	 * @return string
-	 */
-	private static function preview_path_labels( array $paths, int $max ): string {
-		$labels = array();
-		foreach ( array_slice( $paths, 0, $max ) as $path ) {
-			$labels[] = $path['label'];
-		}
-
-		if ( count( $paths ) > $max ) {
-			$labels[] = '…';
-		}
-
-		return implode( ', ', $labels );
 	}
 
 	/**

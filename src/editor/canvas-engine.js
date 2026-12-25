@@ -23,6 +23,22 @@ export const GRID_STEP = 16;
 const SNAP_THRESHOLD = 8;
 
 /**
+ * Resolve measured dimensions for a canvas node, falling back to defaults.
+ *
+ * @param {Object} sizes Measured node sizes map (nodeId -> { width, height }).
+ * @param {string} id    Node id ('input' or step node id).
+ * @return {{ width: number, height: number }}
+ */
+export function getNodeSize( sizes, id ) {
+	return (
+		sizes?.[ id ] ||
+		( 'input' === id
+			? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
+			: { width: DEFAULT_NODE_WIDTH, height: DEFAULT_NODE_HEIGHT } )
+	);
+}
+
+/**
  * Parse a port key ("nodeId:in" | "nodeId:out") into its node id and side.
  *
  * @param {string} portKey Port key string.
@@ -91,13 +107,7 @@ export function computeSnapOffset( positions, sizes, keys, offset, enabled ) {
 		return { dx: offset.dx, dy: offset.dy, guides: [] };
 	}
 
-	const getSize = ( id ) =>
-		sizes[ id ] ||
-		( 'input' === id
-			? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
-			: { width: DEFAULT_NODE_WIDTH, height: DEFAULT_NODE_HEIGHT } );
-
-	const size = getSize( primaryKey );
+	const size = getNodeSize( sizes, primaryKey );
 	const candX = base.x + offset.dx;
 	const candY = base.y + offset.dy;
 	const myXs = [ candX, candX + size.width / 2, candX + size.width ];
@@ -119,7 +129,7 @@ export function computeSnapOffset( positions, sizes, keys, offset, enabled ) {
 		if ( ! otherPos ) {
 			return;
 		}
-		const otherSize = getSize( otherId );
+		const otherSize = getNodeSize( sizes, otherId );
 		const otherXs = [
 			otherPos.x,
 			otherPos.x + otherSize.width / 2,
@@ -310,12 +320,6 @@ export function autoArrangeGraph( nodeIds, edges, sizes ) {
 		layers.get( lvl ).push( id );
 	} );
 
-	const getSize = ( id ) =>
-		sizes[ id ] ||
-		( 'input' === id
-			? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
-			: { width: DEFAULT_NODE_WIDTH, height: DEFAULT_NODE_HEIGHT } );
-
 	const sortedLevels = Array.from( layers.keys() ).sort( ( a, b ) => a - b );
 	const gapX = 56;
 	const gapY = 88;
@@ -326,13 +330,16 @@ export function autoArrangeGraph( nodeIds, edges, sizes ) {
 	sortedLevels.forEach( ( lvl ) => {
 		const row = layers.get( lvl );
 		const totalWidth =
-			row.reduce( ( sum, id ) => sum + getSize( id ).width, 0 ) +
+			row.reduce(
+				( sum, id ) => sum + getNodeSize( sizes, id ).width,
+				0
+			) +
 			gapX * Math.max( 0, row.length - 1 );
 		let cursorX = Math.round( centerAxis - totalWidth / 2 );
 		let rowHeight = 0;
 
 		row.forEach( ( id ) => {
-			const sz = getSize( id );
+			const sz = getNodeSize( sizes, id );
 			nextPositions[ id ] = {
 				x: Math.round( cursorX / GRID_STEP ) * GRID_STEP,
 				y: Math.round( cursorY / GRID_STEP ) * GRID_STEP,

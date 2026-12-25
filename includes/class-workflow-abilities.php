@@ -380,7 +380,7 @@ final class Baton_Workflow_Abilities {
 		$report = $result['report'];
 
 		if ( Baton_External_Execution::is_rest_triggered( self::get_ability_name( $post_id ) ) ) {
-			Baton_External_Execution::log_rest_run( $post_id, $input, $report );
+			Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_REST, $post_id, $input, $report );
 		}
 
 		if ( ! $report['success'] ) {

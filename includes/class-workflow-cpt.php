@@ -217,6 +217,56 @@ final class Baton_Workflow_CPT {
 	}
 
 	/**
+	 * Whether a workflow exists, is published, and exposes the given surface.
+	 *
+	 * @param int    $post_id Workflow post ID.
+	 * @param string $surface Surface slug (self::SURFACE_*).
+	 * @return bool
+	 */
+	public static function is_exposed_on_surface( int $post_id, string $surface ): bool {
+		$post = get_post( $post_id );
+
+		return $post
+			&& self::POST_TYPE === $post->post_type
+			&& 'publish' === $post->post_status
+			&& self::has_surface( $post_id, $surface );
+	}
+
+	/**
+	 * Published workflow posts (ascending by ID) exposed on a given surface.
+	 *
+	 * Loads full WP_Post objects so WordPress primes post and postmeta caches
+	 * in bulk rather than issuing N+1 queries per workflow.
+	 *
+	 * @param string $surface Surface slug (self::SURFACE_*).
+	 * @return array<int, WP_Post>
+	 */
+	public static function get_exposed_workflows( string $surface ): array {
+		$posts = get_posts(
+			array(
+				'post_type'              => self::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => -1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'update_post_term_cache' => false,
+			)
+		);
+
+		$exposed = array();
+		foreach ( $posts as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
+			if ( self::has_surface( (int) $post->ID, $surface ) ) {
+				$exposed[] = $post;
+			}
+		}
+
+		return $exposed;
+	}
+
+	/**
 	 * Save the external-execution surface map for a post.
 	 *
 	 * An empty map removes the meta key entirely (default state = not
@@ -287,7 +337,7 @@ final class Baton_Workflow_CPT {
 
 		$clean = array();
 		foreach ( $raw as $node_id => $pos ) {
-			$id = is_string( $node_id ) ? substr( sanitize_key( $node_id ), 0, 40 ) : '';
+			$id = is_string( $node_id ) ? Baton_Workflow_Graph::sanitize_node_id( $node_id ) : '';
 			if ( '' === $id ) {
 				continue;
 			}

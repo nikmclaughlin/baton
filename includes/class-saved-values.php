@@ -180,15 +180,15 @@ final class Baton_Saved_Values {
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
 		$existing_id = (int) $wpdb->get_var( $wpdb->prepare( $sql, $workflow_id, self::KIND_STATE, $label ) );
 
-		$encoded = self::encode_value( $value );
-		if ( null === $encoded['json'] ) {
-			return array(
-				'id'        => null,
-				'truncated' => false,
-			);
-		}
-
 		if ( $existing_id > 0 ) {
+			$encoded = self::encode_value( $value );
+			if ( null === $encoded['json'] ) {
+				return array(
+					'id'        => null,
+					'truncated' => false,
+				);
+			}
+
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
 			$updated = $wpdb->update(
 				self::table_name(),

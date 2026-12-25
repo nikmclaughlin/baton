@@ -13,23 +13,15 @@ import {
 import { __, sprintf } from '@wordpress/i18n';
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import {
-	buildAbilityTargetTree,
-	buildDataFilterSourceTree,
-} from './schema-form-utils';
+import { buildAbilityTargetTree } from './schema-form-utils';
+import { applyMappingRowUpdate, useEdgeFilterContext } from './hooks';
 import {
 	getAbility,
 	sanitizeMappingsForSave,
 	groupAbilitiesByCategory,
 	stringifyJson,
 } from './utils';
-import {
-	findMappingTargetCollisions,
-	mappingSourceForEdge,
-	mappingsForEdge,
-	replaceMappingsForEdge,
-	resolveStepNodeIds,
-} from './graph';
+import { findMappingTargetCollisions, replaceMappingsForEdge } from './graph';
 
 export function defaultMappingRow( stepIndex, explicitSource = null ) {
 	return {
@@ -103,56 +95,30 @@ export function DataFilterPanel( {
 	onSave,
 	saving,
 } ) {
-	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
-	const targetNodeId = stepNodeIds[ stepIndex ] || '';
-	const incomingEdges = useMemo(
-		() =>
-			Array.isArray( edges )
-				? edges.filter( ( e ) => e.target === targetNodeId )
-				: [],
-		[ edges, targetNodeId ]
-	);
-	const resolvedSourceNodeId =
-		sourceNodeId ||
-		( stepIndex === 0 ? 'input' : stepNodeIds[ stepIndex - 1 ] || 'input' );
-	const isInitialSource = 'input' === resolvedSourceNodeId;
-	const mappingSource = mappingSourceForEdge( resolvedSourceNodeId );
-
-	const downstream = steps[ stepIndex ];
-	const downstreamAbility = getAbility( abilities, downstream?.ability );
-	const upstreamIndex = isInitialSource
-		? -1
-		: stepNodeIds.indexOf( resolvedSourceNodeId );
-	const upstream = upstreamIndex >= 0 ? steps[ upstreamIndex ] : null;
-	const upstreamAbility = upstream
-		? getAbility( abilities, upstream.ability )
-		: null;
-	// A looped upstream step wraps its run-time output in an array with one
-	// entry per iteration, so its item-level paths need an array prefix to
-	// resolve: "0" targets the first entry, "*" collects from every entry.
-	const upstreamLoops = !! upstream?.loop?.field;
-	const isReadonlyScalarSource =
-		! isInitialSource &&
-		! upstreamLoops &&
-		( ! upstreamAbility || Boolean( upstreamAbility.source_display ) );
-
-	const scopedSaved = useMemo(
-		() =>
-			mappingsForEdge(
-				downstream?.input_mappings,
-				resolvedSourceNodeId,
-				stepIndex,
-				stepNodeIds,
-				incomingEdges
-			),
-		[
-			downstream?.input_mappings,
-			resolvedSourceNodeId,
-			stepIndex,
-			stepNodeIds,
-			incomingEdges,
-		]
-	);
+	const {
+		stepNodeIds,
+		incomingEdges,
+		resolvedSourceNodeId,
+		isInitialSource,
+		mappingSource,
+		downstream,
+		downstreamAbility,
+		upstreamIndex,
+		upstream,
+		upstreamAbility,
+		upstreamLoops,
+		isReadonlyScalarSource,
+		scopedSavedMappings: scopedSaved,
+		sourceTree,
+		targetTree,
+	} = useEdgeFilterContext( {
+		stepIndex,
+		sourceNodeId,
+		steps,
+		edges,
+		abilities,
+		initialInput,
+	} );
 
 	const [ draftMappings, setDraftMappings ] = useState( () =>
 		scopedSaved.length
@@ -220,41 +186,16 @@ export function DataFilterPanel( {
 		);
 	}, [ sanitizedDraft, savedMappings ] );
 
-	const sourceTree = useMemo(
-		() =>
-			buildDataFilterSourceTree( {
-				isInitialSource,
-				upstreamAbility,
-				upstreamLoops,
-				initialInput,
-			} ),
-		[ isInitialSource, upstreamAbility, upstreamLoops, initialInput ]
-	);
-
-	const targetTree = useMemo(
-		() =>
-			downstreamAbility?.target_selectable
-				? buildAbilityTargetTree( downstreamAbility )
-				: { items: [], tree: [], leafCount: 0, totalItems: 0 },
-		[ downstreamAbility ]
-	);
-
 	const updateMapping = ( rowIndex, field, value ) => {
 		setDraftMappings( ( prev ) =>
-			prev.map( ( row, i ) => {
-				if ( i !== rowIndex ) {
-					return { ...row, source: mappingSource };
-				}
-				const updated = {
-					...row,
-					[ field ]: value,
-					source: mappingSource,
-				};
-				if ( isReadonlyScalarSource && ! updated.path ) {
-					updated.path = '$';
-				}
-				return updated;
-			} )
+			applyMappingRowUpdate(
+				prev,
+				rowIndex,
+				field,
+				value,
+				mappingSource,
+				isReadonlyScalarSource
+			)
 		);
 	};
 

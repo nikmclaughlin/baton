@@ -512,6 +512,16 @@ function buildUpstreamOutputItems( ability, loops, sourcePrefix = '' ) {
 	} ) );
 }
 
+function packageFieldTree( items ) {
+	const tree = buildTokenTree( items, '' );
+	return {
+		items,
+		tree,
+		leafCount: countTreeLeaves( tree ),
+		totalItems: items.length,
+	};
+}
+
 /**
  * Build a single-source nested field tree for Data Filter Source path pickers
  * (supporting Workflow input live paths, looped upstream `0.*` / `*.*`
@@ -532,18 +542,13 @@ export function buildDataFilterSourceTree( {
 } ) {
 	if ( isInitialSource ) {
 		const initialPaths = extractObjectPaths( initialInput );
-		const items = initialPaths.map( ( entry ) => ( {
-			path: entry.path,
-			label: entry.path,
-			type: entry.type,
-		} ) );
-		const tree = buildTokenTree( items, '' );
-		return {
-			items,
-			tree,
-			leafCount: countTreeLeaves( tree ),
-			totalItems: items.length,
-		};
+		return packageFieldTree(
+			initialPaths.map( ( entry ) => ( {
+				path: entry.path,
+				label: entry.path,
+				type: entry.type,
+			} ) )
+		);
 	}
 
 	if (
@@ -553,18 +558,13 @@ export function buildDataFilterSourceTree( {
 		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
 	}
 
-	const items = buildUpstreamOutputItems(
-		upstreamAbility,
-		Boolean( upstreamLoops ),
-		''
+	return packageFieldTree(
+		buildUpstreamOutputItems(
+			upstreamAbility,
+			Boolean( upstreamLoops ),
+			''
+		)
 	);
-	const tree = buildTokenTree( items, '' );
-	return {
-		items,
-		tree,
-		leafCount: countTreeLeaves( tree ),
-		totalItems: items.length,
-	};
 }
 
 /**
@@ -581,18 +581,13 @@ export function buildAbilityTargetTree( ability ) {
 	if ( targets.length === 0 ) {
 		return { items: [], tree: [], leafCount: 0, totalItems: 0 };
 	}
-	const items = targets.map( ( t ) => ( {
-		path: t.value,
-		label: t.label,
-		type: t.type,
-	} ) );
-	const tree = buildTokenTree( items, '' );
-	return {
-		items,
-		tree,
-		leafCount: countTreeLeaves( tree ),
-		totalItems: items.length,
-	};
+	return packageFieldTree(
+		targets.map( ( t ) => ( {
+			path: t.value,
+			label: t.label,
+			type: t.type,
+		} ) )
+	);
 }
 
 /**
@@ -1637,17 +1632,19 @@ function isRequiredLeafSatisfied( val, keyExists, propSchema ) {
  * - `constraintIssues`: numeric min/max bound violations on static values.
  * - `isValid`: true when `missing.length === 0`.
  *
- * @param {Object|null} step           Step definition.
- * @param {Object|null} ability        Ability catalog entry.
- * @param {number}      stepIndex      0-based step index.
- * @param {Object|null} [graphContext] Optional DAG context `{ steps, stepNodeIds, edges, abilities }`.
+ * @param {Object|null} step               Step definition.
+ * @param {Object|null} ability            Ability catalog entry.
+ * @param {number}      stepIndex          0-based step index.
+ * @param {Object|null} [graphContext]     Optional DAG context `{ steps, stepNodeIds, edges, abilities }`.
+ * @param {Array|null}  [precomputedWires] Optional precomputed incoming wires list.
  * @return {{ missing: Array<{ path: string, key: string, label: string }>, wired: Object, constraintIssues: Object, collisions: Array<{ target: string, sources: string[] }>, isValid: boolean }}
  */
 export function validateStepInputs(
 	step,
 	ability,
 	stepIndex,
-	graphContext = null
+	graphContext = null,
+	precomputedWires = null
 ) {
 	const result = {
 		missing: [],
@@ -1663,7 +1660,9 @@ export function validateStepInputs(
 	}
 
 	const schema = ability.input_schema;
-	const wires = getIncomingWires( step, stepIndex, ability, graphContext );
+	const wires =
+		precomputedWires ||
+		getIncomingWires( step, stepIndex, ability, graphContext );
 
 	if (
 		graphContext &&

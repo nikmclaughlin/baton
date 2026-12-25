@@ -14,15 +14,52 @@ import { Button, Notice, Spinner } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { bindDrag } from '@ui-sdk/core';
 import { useConsoleTabs } from './extensions';
-import {
-	copyTextToClipboard,
-	handleScopedSelectAllKeyDown,
-	stringifyJson,
-} from './utils';
+import { useCopyFeedback } from './hooks';
+import { handleScopedSelectAllKeyDown, stringifyJson } from './utils';
 
 const MIN_DRAWER_HEIGHT = 180;
 const MAX_DRAWER_HEIGHT = 520;
 const DEFAULT_DRAWER_HEIGHT = 270;
+
+function ConsoleStepIoBlock( {
+	label,
+	copyAriaLabel,
+	copiedAriaLabel,
+	preAriaLabel,
+	value,
+	isCopied,
+	onCopy,
+} ) {
+	if ( value === undefined ) {
+		return null;
+	}
+	return (
+		<>
+			<div className="baton-console__io-head">
+				<span className="baton-console__io-label">{ label }</span>
+				<button
+					type="button"
+					className="baton-console__link-btn"
+					aria-label={ isCopied ? copiedAriaLabel : copyAriaLabel }
+					onClick={ onCopy }
+				>
+					{ isCopied
+						? __( 'Copied', 'baton' )
+						: __( 'Copy', 'baton' ) }
+				</button>
+			</div>
+			{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
+			<pre
+				className="baton-console__pre"
+				tabIndex={ 0 }
+				aria-label={ preAriaLabel }
+				onKeyDown={ handleScopedSelectAllKeyDown }
+			>
+				{ stringifyJson( value ) }
+			</pre>
+		</>
+	);
+}
 
 function RunConsoleTab( {
 	postId,
@@ -40,48 +77,11 @@ function RunConsoleTab( {
 	);
 	const [ overrideDirty, setOverrideDirty ] = useState( false );
 	const [ jsonError, setJsonError ] = useState( '' );
-	const [ copiedKey, setCopiedKey ] = useState( null );
-	const copyTimerRef = useRef( null );
-	const mountedRef = useRef( true );
+	const { copiedKey, copyWithFeedback, resetCopied } = useCopyFeedback();
 
 	useEffect( () => {
-		mountedRef.current = true;
-		return () => {
-			mountedRef.current = false;
-			if ( copyTimerRef.current ) {
-				window.clearTimeout( copyTimerRef.current );
-			}
-		};
-	}, [] );
-
-	useEffect( () => {
-		setCopiedKey( null );
-		if ( copyTimerRef.current ) {
-			window.clearTimeout( copyTimerRef.current );
-			copyTimerRef.current = null;
-		}
-	}, [ runReport, runError ] );
-
-	const copyWithFeedback = ( key, payload ) => {
-		if ( ! payload ) {
-			return;
-		}
-		copyTextToClipboard( payload ).then( ( ok ) => {
-			if ( ! ok || ! mountedRef.current ) {
-				return;
-			}
-			setCopiedKey( key );
-			if ( copyTimerRef.current ) {
-				window.clearTimeout( copyTimerRef.current );
-			}
-			copyTimerRef.current = window.setTimeout( () => {
-				if ( mountedRef.current ) {
-					setCopiedKey( null );
-				}
-				copyTimerRef.current = null;
-			}, 1800 );
-		} );
-	};
+		resetCopied();
+	}, [ runReport, runError, resetCopied ] );
 
 	const handleCopyTrace = () => {
 		const payload = runReport
@@ -418,152 +418,82 @@ function RunConsoleTab( {
 													{ msg }
 												</p>
 											) ) }
-											{ step?.input !== undefined && (
-												<>
-													<div className="baton-console__io-head">
-														<span className="baton-console__io-label">
-															{ __(
-																'Resolved input',
-																'baton'
-															) }
-														</span>
-														<button
-															type="button"
-															className="baton-console__link-btn"
-															aria-label={
-																isInputCopied
-																	? sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copied Step %d resolved input',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-																	: sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copy Step %d resolved input',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-															}
-															onClick={ () =>
-																handleCopyJson(
-																	stepInputCopyKey,
-																	step.input
-																)
-															}
-														>
-															{ isInputCopied
-																? __(
-																		'Copied',
-																		'baton'
-																  )
-																: __(
-																		'Copy',
-																		'baton'
-																  ) }
-														</button>
-													</div>
-													{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
-													<pre
-														className="baton-console__pre"
-														tabIndex={ 0 }
-														aria-label={ sprintf(
-															/* translators: %d: 1-based step number */
-															__(
-																'Step %d resolved input JSON',
-																'baton'
-															),
-															stepIdx + 1
-														) }
-														onKeyDown={
-															handleScopedSelectAllKeyDown
-														}
-													>
-														{ stringifyJson(
-															step.input
-														) }
-													</pre>
-												</>
-											) }
-											{ step?.output !== undefined && (
-												<>
-													<div className="baton-console__io-head">
-														<span className="baton-console__io-label">
-															{ __(
-																'Output',
-																'baton'
-															) }
-														</span>
-														<button
-															type="button"
-															className="baton-console__link-btn"
-															aria-label={
-																isOutputCopied
-																	? sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copied Step %d output',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-																	: sprintf(
-																			/* translators: %d: 1-based step number */
-																			__(
-																				'Copy Step %d output',
-																				'baton'
-																			),
-																			stepIdx +
-																				1
-																	  )
-															}
-															onClick={ () =>
-																handleCopyJson(
-																	stepOutputCopyKey,
-																	step.output
-																)
-															}
-														>
-															{ isOutputCopied
-																? __(
-																		'Copied',
-																		'baton'
-																  )
-																: __(
-																		'Copy',
-																		'baton'
-																  ) }
-														</button>
-													</div>
-													{ /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */ }
-													<pre
-														className="baton-console__pre"
-														tabIndex={ 0 }
-														aria-label={ sprintf(
-															/* translators: %d: 1-based step number */
-															__(
-																'Step %d output JSON',
-																'baton'
-															),
-															stepIdx + 1
-														) }
-														onKeyDown={
-															handleScopedSelectAllKeyDown
-														}
-													>
-														{ stringifyJson(
-															step.output
-														) }
-													</pre>
-												</>
-											) }
+											<ConsoleStepIoBlock
+												label={ __(
+													'Resolved input',
+													'baton'
+												) }
+												copyAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Copy Step %d resolved input',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												copiedAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Copied Step %d resolved input',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												preAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Step %d resolved input JSON',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												value={ step?.input }
+												isCopied={ isInputCopied }
+												onCopy={ () =>
+													handleCopyJson(
+														stepInputCopyKey,
+														step.input
+													)
+												}
+											/>
+											<ConsoleStepIoBlock
+												label={ __(
+													'Output',
+													'baton'
+												) }
+												copyAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Copy Step %d output',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												copiedAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Copied Step %d output',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												preAriaLabel={ sprintf(
+													/* translators: %d: 1-based step number */
+													__(
+														'Step %d output JSON',
+														'baton'
+													),
+													stepIdx + 1
+												) }
+												value={ step?.output }
+												isCopied={ isOutputCopied }
+												onCopy={ () =>
+													handleCopyJson(
+														stepOutputCopyKey,
+														step.output
+													)
+												}
+											/>
 										</div>
 									</details>
 								);

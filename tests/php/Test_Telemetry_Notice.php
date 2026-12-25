@@ -14,41 +14,27 @@ declare( strict_types=1 );
  */
 class Test_Telemetry_Notice extends WP_UnitTestCase {
 
-	/**
-	 * Saved $pagenow value (restored in tear_down).
-	 *
-	 * @var string
-	 */
-	private $original_pagenow = '';
+	use Baton_Test_Telemetry_Trait;
 
 	/**
-	 * Runs before each test: clean telemetry state, filters, request
-	 * globals, and point at the Baton list screen as the admin.
+	 * Runs before each test: clean telemetry state, filters, and request
+	 * globals as the admin.
 	 */
 	public function set_up(): void {
 		parent::set_up();
-
-		global $pagenow;
-		$this->original_pagenow = isset( $pagenow ) ? (string) $pagenow : '';
-		$pagenow                = 'tools.php';
 
 		wp_set_current_user( 1 );
 
 		$this->delete_telemetry_state();
 		$this->clean_request_state();
-		$this->go_to_list_screen();
 
 		remove_all_filters( 'baton_telemetry_default_enabled' );
 	}
 
 	/**
-	 * Runs after each test: clean telemetry state, filters, request globals,
-	 * and restore the saved $pagenow.
+	 * Runs after each test: clean telemetry state, filters, and request globals.
 	 */
 	public function tear_down(): void {
-		global $pagenow;
-		$pagenow = $this->original_pagenow;
-
 		wp_set_current_user( 0 );
 		remove_all_filters( 'baton_telemetry_default_enabled' );
 
@@ -56,19 +42,6 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 		$this->delete_telemetry_state();
 
 		parent::tear_down();
-	}
-
-	/**
-	 * Delete every telemetry option, transient, and scheduled cron event.
-	 */
-	private function delete_telemetry_state(): void {
-		Baton_Telemetry::reset_for_tests();
-		delete_option( Baton_Telemetry::OPTION_CONSENT );
-		delete_option( Baton_Telemetry::OPTION_SITE_ID );
-		delete_option( Baton_Telemetry::OPTION_MILESTONES );
-		delete_option( Baton_Telemetry::OPTION_COUNTERS );
-		delete_transient( Baton_Telemetry::TRANSIENT_LAST_PING );
-		wp_clear_scheduled_hook( Baton_Telemetry::CRON_HOOK );
 	}
 
 	/**
@@ -80,17 +53,6 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 		unset( $_GET['_wpnonce'] ); // phpcs:ignore WordPress.WP.Superglobals -- test hygiene.
 		unset( $_GET[ Baton_Telemetry_Notice::ACTION_PARAM ] ); // phpcs:ignore WordPress.WP.Superglobals -- test hygiene.
 		unset( $_GET['baton_telemetry_error'] ); // phpcs:ignore WordPress.WP.Superglobals -- test hygiene.
-	}
-
-	/**
-	 * Point the request at the Baton list screen (tools.php?page=baton).
-	 */
-	private function go_to_list_screen(): void {
-		global $pagenow;
-		$pagenow = 'tools.php';
-
-		$_GET['page'] = Baton_Admin::PAGE_SLUG;
-		unset( $_GET['action'] ); // phpcs:ignore WordPress.WP.Superglobals -- test hygiene.
 	}
 
 	/**
@@ -302,27 +264,16 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Nothing renders off the list screen: the edit/new workspace, another
-	 * page, or a non-admin user.
+	 * Nothing renders for users lacking manage_options.
 	 */
-	public function test_nothing_renders_when_not_on_list_screen(): void {
+	public function test_nothing_renders_without_manage_options(): void {
 		add_filter( 'baton_telemetry_default_enabled', '__return_true' );
 
-		$_GET['action'] = 'edit';
-		$this->assertSame( '', $this->capture_notices() );
-		$this->assertSame( '', $this->capture_toggle() );
-
-		$_GET['action'] = 'new';
-		$this->assertSame( '', $this->capture_notices() );
-		$this->assertSame( '', $this->capture_toggle() );
-
-		unset( $_GET['action'] ); // phpcs:ignore WordPress.WP.Superglobals -- test hygiene.
-		$_GET['page'] = 'other-page';
-		$this->assertSame( '', $this->capture_notices() );
-		$this->assertSame( '', $this->capture_toggle() );
-
-		$this->go_to_list_screen();
 		wp_set_current_user( 0 );
+		$this->assertSame( '', $this->capture_notices() );
+		$this->assertSame( '', $this->capture_toggle() );
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
 		$this->assertSame( '', $this->capture_notices() );
 		$this->assertSame( '', $this->capture_toggle() );
 	}

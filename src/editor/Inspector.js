@@ -29,19 +29,19 @@ import { __, sprintf } from '@wordpress/i18n';
 import { AbilitySelect, LoopPanel, defaultMappingRow } from './components';
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
-import {
-	buildAbilityTargetTree,
-	buildDataFilterSourceTree,
-	validateStepInputs,
-} from './schema-form-utils';
+import { validateStepInputs } from './schema-form-utils';
 import {
 	StepInspectorSlot,
 	WorkflowInspectorSlot,
 	useChannels,
 } from './extensions';
 import {
+	applyMappingRowUpdate,
+	useCopyFeedback,
+	useEdgeFilterContext,
+} from './hooks';
+import {
 	applyAbilityChange,
-	copyTextToClipboard,
 	getAbility,
 	handleScopedSelectAllKeyDown,
 	sanitizeMappingsForSave,
@@ -49,48 +49,14 @@ import {
 } from './utils';
 import {
 	findMappingTargetCollisions,
-	mappingSourceForEdge,
-	mappingsForEdge,
 	replaceMappingsForEdge,
 	resolveStepNodeIds,
 	runStepForNode,
 } from './graph';
 
 function CopyChip( { value, label } ) {
-	const [ copied, setCopied ] = useState( false );
-	const timerRef = useRef( null );
-	const mountedRef = useRef( true );
-
-	useEffect( () => {
-		mountedRef.current = true;
-		return () => {
-			mountedRef.current = false;
-			if ( timerRef.current ) {
-				window.clearTimeout( timerRef.current );
-			}
-		};
-	}, [] );
-
-	const handleCopy = () => {
-		if ( ! value ) {
-			return;
-		}
-		copyTextToClipboard( value ).then( ( ok ) => {
-			if ( ! ok || ! mountedRef.current ) {
-				return;
-			}
-			setCopied( true );
-			if ( timerRef.current ) {
-				window.clearTimeout( timerRef.current );
-			}
-			timerRef.current = window.setTimeout( () => {
-				if ( mountedRef.current ) {
-					setCopied( false );
-				}
-				timerRef.current = null;
-			}, 1800 );
-		} );
-	};
+	const { copiedKey, copyWithFeedback } = useCopyFeedback();
+	const copied = copiedKey === 'chip';
 
 	return (
 		<div className="baton-inspector__copy-chip">
@@ -100,7 +66,7 @@ function CopyChip( { value, label } ) {
 			<button
 				type="button"
 				className="baton-inspector__copy-btn"
-				onClick={ handleCopy }
+				onClick={ () => copyWithFeedback( 'chip', value ) }
 				aria-label={ label || __( 'Copy', 'baton' ) }
 			>
 				{ copied ? __( 'Copied', 'baton' ) : __( 'Copy', 'baton' ) }
@@ -687,38 +653,28 @@ function DataFilterTab( {
 	onDisconnectEdge,
 	onExpandFilterModal,
 } ) {
-	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
-	const targetNodeId =
-		targetStepIndex >= 0 ? stepNodeIds[ targetStepIndex ] : '';
-	const incomingEdges = useMemo(
-		() => ( edges || [] ).filter( ( e ) => e.target === targetNodeId ),
-		[ edges, targetNodeId ]
-	);
-	const resolvedSourceNodeId =
-		sourceNodeId ||
-		( targetStepIndex === 0
-			? 'input'
-			: stepNodeIds[ targetStepIndex - 1 ] || 'input' );
-	const mappingSource = mappingSourceForEdge( resolvedSourceNodeId );
-	const isInitialSource = 'input' === resolvedSourceNodeId;
-
-	const downstream = targetStepIndex >= 0 ? steps[ targetStepIndex ] : null;
-	const downstreamAbility = getAbility( abilities, downstream?.ability );
-
-	const upstreamIndex = useMemo(
-		() =>
-			isInitialSource ? -1 : stepNodeIds.indexOf( resolvedSourceNodeId ),
-		[ isInitialSource, stepNodeIds, resolvedSourceNodeId ]
-	);
-	const upstream = upstreamIndex >= 0 ? steps[ upstreamIndex ] : null;
-	const upstreamAbility = upstream
-		? getAbility( abilities, upstream.ability )
-		: null;
-	const upstreamLoops = Boolean( upstream?.loop?.field );
-	const isReadonlyScalarSource =
-		! isInitialSource &&
-		! upstreamLoops &&
-		( ! upstreamAbility || Boolean( upstreamAbility.source_display ) );
+	const {
+		stepNodeIds,
+		incomingEdges,
+		resolvedSourceNodeId,
+		isInitialSource,
+		mappingSource,
+		downstream,
+		downstreamAbility,
+		upstreamIndex,
+		upstreamAbility,
+		isReadonlyScalarSource,
+		scopedSavedMappings,
+		sourceTree,
+		targetTree,
+	} = useEdgeFilterContext( {
+		stepIndex: targetStepIndex,
+		sourceNodeId,
+		steps,
+		edges,
+		abilities,
+		initialInput,
+	} );
 
 	const upstreamLabel = useMemo( () => {
 		if ( isInitialSource ) {
@@ -765,24 +721,6 @@ function DataFilterTab( {
 			targetStepIndex + 1
 		);
 	}, [ targetStepIndex, downstreamAbility ] );
-
-	const scopedSavedMappings = useMemo(
-		() =>
-			mappingsForEdge(
-				downstream?.input_mappings,
-				resolvedSourceNodeId,
-				targetStepIndex,
-				stepNodeIds,
-				incomingEdges
-			),
-		[
-			downstream?.input_mappings,
-			resolvedSourceNodeId,
-			targetStepIndex,
-			stepNodeIds,
-			incomingEdges,
-		]
-	);
 
 	const collisions = useMemo(
 		() =>
@@ -849,25 +787,6 @@ function DataFilterTab( {
 		blankRow,
 	] );
 
-	const sourceTree = useMemo(
-		() =>
-			buildDataFilterSourceTree( {
-				isInitialSource,
-				upstreamAbility,
-				upstreamLoops,
-				initialInput,
-			} ),
-		[ isInitialSource, upstreamAbility, upstreamLoops, initialInput ]
-	);
-
-	const targetTree = useMemo(
-		() =>
-			downstreamAbility?.target_selectable
-				? buildAbilityTargetTree( downstreamAbility )
-				: { items: [], tree: [], leafCount: 0, totalItems: 0 },
-		[ downstreamAbility ]
-	);
-
 	const commitRows = ( nextRows ) => {
 		setRows( nextRows );
 		if ( targetStepIndex >= 0 ) {
@@ -891,21 +810,16 @@ function DataFilterTab( {
 	};
 
 	const updateRow = ( rowIndex, field, value ) => {
-		const next = rows.map( ( row, i ) => {
-			if ( i !== rowIndex ) {
-				return { ...row, source: mappingSource };
-			}
-			const updated = {
-				...row,
-				[ field ]: value,
-				source: mappingSource,
-			};
-			if ( isReadonlyScalarSource && ! updated.path ) {
-				updated.path = '$';
-			}
-			return updated;
-		} );
-		commitRows( next );
+		commitRows(
+			applyMappingRowUpdate(
+				rows,
+				rowIndex,
+				field,
+				value,
+				mappingSource,
+				isReadonlyScalarSource
+			)
+		);
 	};
 
 	const addRow = () => {

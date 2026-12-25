@@ -64,8 +64,6 @@ final class Baton_Ability_Catalog {
 			'output_schema'     => $output_schema,
 			'input_is_scalar'   => $is_scalar,
 			'scalar_input_type' => $is_scalar ? Baton_Input_Mapper::get_scalar_type( $input_schema ) : '',
-			'input_fields'      => Baton_Schema_Paths::visible_property_keys( $input_schema ),
-			'output_fields'     => Baton_Input_Mapper::schema_property_keys( $output_schema ),
 			'input_summary'     => Baton_Schema_Paths::io_summary( $input_schema ),
 			'output_summary'    => Baton_Schema_Paths::io_summary( $output_schema ),
 			'input_targets'     => $input_catalog['targets'],
@@ -117,7 +115,7 @@ final class Baton_Ability_Catalog {
 	 */
 	public static function generate_example_input( array $schema ) {
 		if ( Baton_Input_Mapper::is_scalar_input_schema( $schema ) ) {
-			return self::get_scalar_example_value( $schema );
+			return self::get_example_value( $schema, 0, true );
 		}
 
 		if ( empty( $schema ) || ! isset( $schema['properties'] ) || ! is_array( $schema['properties'] ) ) {
@@ -125,42 +123,6 @@ final class Baton_Ability_Catalog {
 		}
 
 		return self::generate_object_example( $schema, 0 );
-	}
-
-	/**
-	 * Generate an example scalar value from a scalar JSON schema.
-	 *
-	 * @param array<string, mixed> $schema Scalar schema.
-	 * @return mixed
-	 */
-	private static function get_scalar_example_value( array $schema ) {
-		if ( isset( $schema['default'] ) ) {
-			return $schema['default'];
-		}
-
-		if ( isset( $schema['example'] ) ) {
-			return $schema['example'];
-		}
-
-		if ( isset( $schema['enum'] ) && is_array( $schema['enum'] ) && ! empty( $schema['enum'] ) ) {
-			return self::first_non_null_enum( $schema['enum'] );
-		}
-
-		$type = Baton_Input_Mapper::get_scalar_type( $schema );
-
-		if ( 'integer' === $type || 'number' === $type ) {
-			$min = isset( $schema['minimum'] ) && is_numeric( $schema['minimum'] ) ? $schema['minimum'] : 0;
-			if ( 'integer' === $type ) {
-				return max( 1, (int) $min );
-			}
-			return max( 1, (float) $min );
-		}
-
-		if ( 'boolean' === $type ) {
-			return false;
-		}
-
-		return '';
 	}
 
 	/**
@@ -222,13 +184,14 @@ final class Baton_Ability_Catalog {
 	}
 
 	/**
-	 * Example value for a schema property.
+	 * Example value for a schema property or top-level scalar schema.
 	 *
-	 * @param array<string, mixed> $prop_schema Property schema.
-	 * @param int                  $depth       Current recursion depth.
+	 * @param array<string, mixed> $prop_schema  Property schema.
+	 * @param int                  $depth        Current recursion depth.
+	 * @param bool                 $min_positive Clamp integer/number defaults to at least 1 (top-level scalar input).
 	 * @return mixed
 	 */
-	private static function get_example_value( array $prop_schema, int $depth = 1 ) {
+	private static function get_example_value( array $prop_schema, int $depth = 1, bool $min_positive = false ) {
 		if ( isset( $prop_schema['default'] ) ) {
 			return $prop_schema['default'];
 		}
@@ -242,27 +205,18 @@ final class Baton_Ability_Catalog {
 		}
 
 		$raw_type = $prop_schema['type'] ?? null;
-		$type     = null;
+		$non_null = Baton_Schema_Paths::extract_non_null_types( $prop_schema );
 
-		if ( is_string( $raw_type ) ) {
-			$type = $raw_type;
-		} elseif ( is_array( $raw_type ) ) {
-			$non_null = array_values(
-				array_filter(
-					$raw_type,
-					static function ( $t ): bool {
-						return is_string( $t ) && 'null' !== $t;
-					}
-				)
-			);
+		if ( $min_positive ) {
+			$type = Baton_Input_Mapper::get_scalar_type( $prop_schema );
+		} elseif ( is_array( $raw_type ) && count( $non_null ) > 1 && in_array( 'null', $raw_type, true ) ) {
 			// Mixed-value schemas (e.g. string|integer|boolean|array|object|null)
 			// have no single canonical scalar default; keep null when nullable.
-			if ( count( $non_null ) > 1 && in_array( 'null', $raw_type, true ) ) {
-				return null;
-			}
-			$type = $non_null[0] ?? 'null';
-		} elseif ( isset( $prop_schema['properties'] ) && is_array( $prop_schema['properties'] ) ) {
-			$type = 'object';
+			return null;
+		} elseif ( ! empty( $non_null ) ) {
+			$type = $non_null[0];
+		} elseif ( null !== $raw_type ) {
+			$type = 'null';
 		} else {
 			$type = 'string';
 		}
@@ -271,13 +225,15 @@ final class Baton_Ability_Catalog {
 			case 'string':
 				return '';
 			case 'integer':
-				return isset( $prop_schema['minimum'] ) && is_numeric( $prop_schema['minimum'] )
+				$min = isset( $prop_schema['minimum'] ) && is_numeric( $prop_schema['minimum'] )
 					? (int) $prop_schema['minimum']
 					: 0;
+				return $min_positive ? max( 1, $min ) : $min;
 			case 'number':
-				return isset( $prop_schema['minimum'] ) && is_numeric( $prop_schema['minimum'] )
+				$min = isset( $prop_schema['minimum'] ) && is_numeric( $prop_schema['minimum'] )
 					? (float) $prop_schema['minimum']
 					: 0;
+				return $min_positive ? max( 1, $min ) : $min;
 			case 'boolean':
 				return false;
 			case 'array':

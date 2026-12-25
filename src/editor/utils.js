@@ -1,3 +1,5 @@
+import { resolveStepNodeIds, sanitizeStepId } from './graph.js';
+
 /**
  * @param {Array}  abilities
  * @param {string} slug
@@ -243,14 +245,7 @@ export function definitionFromSteps( steps, initialInput = {}, edges = null ) {
 				input_mappings: step.input_mappings || [],
 			};
 			// Stable node id for DAG edge & layout persistence.
-			const stableId =
-				typeof step.id === 'string'
-					? step.id
-							.trim()
-							.toLowerCase()
-							.replace( /[^-_a-z0-9]/g, '' )
-							.slice( 0, 40 )
-					: '';
+			const stableId = sanitizeStepId( step.id );
 			if ( stableId && stableId !== 'input' ) {
 				s.id = stableId;
 			}
@@ -283,33 +278,11 @@ export function normalizeStepsWithIds( rawSteps ) {
 		return [ defaultStep() ];
 	}
 
-	const used = new Set( [ 'input' ] );
-	return rawSteps.map( ( step, index ) => {
-		const rawId =
-			typeof step?.id === 'string'
-				? step.id
-						.trim()
-						.toLowerCase()
-						.replace( /[^-_a-z0-9]/g, '' )
-						.slice( 0, 40 )
-				: '';
-		let id;
-		if ( rawId && ! used.has( rawId ) ) {
-			id = rawId;
-		} else {
-			id = `step-${ index }`;
-			let suffix = 1;
-			while ( used.has( id ) ) {
-				id = `step-${ index }-${ suffix }`;
-				suffix += 1;
-			}
-		}
-		used.add( id );
-		return {
-			...step,
-			id,
-		};
-	} );
+	const nodeIds = resolveStepNodeIds( rawSteps );
+	return rawSteps.map( ( step, index ) => ( {
+		...step,
+		id: nodeIds[ index ],
+	} ) );
 }
 
 /**

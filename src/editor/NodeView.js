@@ -51,11 +51,11 @@ import {
 	DEFAULT_NODE_HEIGHT,
 	DEFAULT_NODE_WIDTH,
 	GRID_STEP,
-	INPUT_NODE_HEIGHT,
 	INPUT_NODE_WIDTH,
 	autoArrangeGraph,
 	computeBezierEdge,
 	createCanvasEngine,
+	getNodeSize,
 	normalizeConnection,
 	parsePortKey,
 } from './canvas-engine';
@@ -124,16 +124,10 @@ function RunBadge( { runStep } ) {
 	);
 }
 
-function ValidationBadge( { missing } ) {
-	if ( ! missing || ! missing.length ) {
+function ValidationBadge( { title } ) {
+	if ( ! title ) {
 		return null;
 	}
-	const paths = missing.map( ( m ) => m.path ).join( ', ' );
-	const title = sprintf(
-		/* translators: %s: comma-separated list of missing required input paths */
-		__( 'Missing required input: %s', 'baton' ),
-		paths
-	);
 
 	return (
 		<span
@@ -633,31 +627,6 @@ export default function NodeView( {
 				if ( ! normalized || 'input' === normalized.target ) {
 					return false;
 				}
-				const exists = latestRef.current.edges.some(
-					( edge ) =>
-						edge.source === normalized.source &&
-						edge.target === normalized.target
-				);
-				if ( exists ) {
-					return false;
-				}
-				if (
-					wouldCreateCycle(
-						latestRef.current.edges,
-						normalized.source,
-						normalized.target
-					)
-				) {
-					announce(
-						__(
-							'Cannot connect: this wire would create a cycle.',
-							'baton'
-						),
-						{ priority: 'assertive' }
-					);
-					latestRef.current.onCycleBlocked?.();
-					return false;
-				}
 				const newEdge = {
 					id: `edge-${ normalized.source }-to-${ normalized.target }`,
 					source: normalized.source,
@@ -729,9 +698,9 @@ export default function NodeView( {
 				next.input = { x: 320, y: 48 };
 				changed = true;
 			}
-			let maxY = next.input.y + INPUT_NODE_HEIGHT;
+			let maxY = next.input.y + getNodeSize( nodeSizes, 'input' ).height;
 			Object.keys( next ).forEach( ( id ) => {
-				const sz = nodeSizes[ id ]?.height || DEFAULT_NODE_HEIGHT;
+				const sz = getNodeSize( nodeSizes, id ).height;
 				maxY = Math.max( maxY, next[ id ].y + sz );
 			} );
 			stepNodeIds.forEach( ( id ) => {
@@ -850,14 +819,7 @@ export default function NodeView( {
 			if ( ! pos ) {
 				return;
 			}
-			const sz =
-				curSizes[ id ] ||
-				( 'input' === id
-					? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
-					: {
-							width: DEFAULT_NODE_WIDTH,
-							height: DEFAULT_NODE_HEIGHT,
-					  } );
+			const sz = getNodeSize( curSizes, id );
 			left = Math.min( left, pos.x );
 			top = Math.min( top, pos.y );
 			right = Math.max( right, pos.x + sz.width );
@@ -1030,14 +992,7 @@ export default function NodeView( {
 				} );
 			}
 			const anchorPos = curPositions[ anchorId ] || { x: 280, y: 64 };
-			const anchorSize =
-				curSizes[ anchorId ] ||
-				( 'input' === anchorId
-					? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
-					: {
-							width: DEFAULT_NODE_WIDTH,
-							height: DEFAULT_NODE_HEIGHT,
-					  } );
+			const anchorSize = getNodeSize( curSizes, anchorId );
 
 			const siblingCount = latestRef.current.edges.filter(
 				( edge ) => edge.source === anchorId
@@ -1253,6 +1208,23 @@ export default function NodeView( {
 			const startY = event.clientY;
 			let preview = null;
 
+			const clientPointToCanvas = ( x, y ) => {
+				const surface = surfaceRef.current;
+				if ( ! surface ) {
+					return null;
+				}
+				const box = surface.getBoundingClientRect();
+				if (
+					x < box.left ||
+					x > box.right ||
+					y < box.top ||
+					y > box.bottom
+				) {
+					return null;
+				}
+				return engine.viewport.toCanvas( x, y );
+			};
+
 			paletteDragCleanupRef.current?.();
 			paletteDragCleanupRef.current = bindDrag(
 				itemEl,
@@ -1271,18 +1243,8 @@ export default function NodeView( {
 					},
 					onMove: ( { x, y } ) => {
 						preview?.move( x, y );
-						const surface = surfaceRef.current;
-						if ( ! surface ) {
-							return;
-						}
-						const box = surface.getBoundingClientRect();
-						const inside =
-							x >= box.left &&
-							x <= box.right &&
-							y >= box.top &&
-							y <= box.bottom;
-						if ( inside ) {
-							const canvasPt = engine.viewport.toCanvas( x, y );
+						const canvasPt = clientPointToCanvas( x, y );
+						if ( canvasPt ) {
 							const snap = latestRef.current.snapEnabled;
 							const rawX = canvasPt.x - DEFAULT_NODE_WIDTH / 2;
 							const rawY = canvasPt.y - DEFAULT_NODE_HEIGHT / 2;
@@ -1309,22 +1271,13 @@ export default function NodeView( {
 						if ( canceled ) {
 							return;
 						}
-						const surface = surfaceRef.current;
-						if ( ! surface ) {
+						const canvasPt = clientPointToCanvas(
+							endEvent.clientX,
+							endEvent.clientY
+						);
+						if ( ! canvasPt ) {
 							return;
 						}
-						const box = surface.getBoundingClientRect();
-						const x = endEvent.clientX;
-						const y = endEvent.clientY;
-						const inside =
-							x >= box.left &&
-							x <= box.right &&
-							y >= box.top &&
-							y <= box.bottom;
-						if ( ! inside ) {
-							return;
-						}
-						const canvasPt = engine.viewport.toCanvas( x, y );
 						addStepAtPosition(
 							ability,
 							{
@@ -1610,11 +1563,7 @@ export default function NodeView( {
 	);
 
 	const getNodeDimensions = useCallback(
-		( nodeId ) =>
-			nodeSizes[ nodeId ] ||
-			( 'input' === nodeId
-				? { width: INPUT_NODE_WIDTH, height: INPUT_NODE_HEIGHT }
-				: { width: DEFAULT_NODE_WIDTH, height: DEFAULT_NODE_HEIGHT } ),
+		( nodeId ) => getNodeSize( nodeSizes, nodeId ),
 		[ nodeSizes ]
 	);
 
@@ -2135,7 +2084,7 @@ export default function NodeView( {
 											<RunBadge runStep={ runStep } />
 										) : (
 											<ValidationBadge
-												missing={ missingFields }
+												title={ missingTooltip }
 											/>
 										) }
 									</div>

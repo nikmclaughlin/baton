@@ -28,36 +28,19 @@ final class Baton_Load_Output_Ability {
 	 * @return array<string, mixed>
 	 */
 	public static function args(): array {
-		$args = array(
-			'label'               => __( 'Load saved value', 'baton' ),
-			'description'         => __( 'Loads the latest saved value for a label (save outputs or kept-latest state) into the workflow.', 'baton' ),
-			'category'            => Baton_Utility_Abilities::CATEGORY,
-			'input_schema'        => self::input_schema(),
-			'output_schema'       => self::output_schema(),
-			'execute_callback'    => static function ( $input = null ) {
+		return Baton_Utility_Abilities::build_args(
+			__( 'Load saved value', 'baton' ),
+			__( 'Loads the latest saved value for a label (save outputs or kept-latest state) into the workflow.', 'baton' ),
+			self::input_schema(),
+			self::output_schema(),
+			static function ( $input = null ) {
 				return self::execute( $input );
 			},
-			'permission_callback' => static function (): bool {
-				return Baton_Utility_Abilities::can_manage_options();
-			},
-			'meta'                => array(
-				'annotations'  => array(
-					'readonly'    => true,
-					'destructive' => false,
-					'idempotent'  => true,
-				),
-				'show_in_rest' => false,
-			),
+			array(
+				'readonly'   => true,
+				'idempotent' => true,
+			)
 		);
-
-		// WP 7.2+: machine-readable capability declaration for permission-aware
-		// discovery. The permission_callback stays the enforced check on every
-		// supported version (WP 6.9 floor).
-		if ( Baton_Utility_Abilities::supports_required_capabilities() ) {
-			$args['required_capabilities'] = array( Baton_Utility_Abilities::PERMISSION );
-		}
-
-		return $args;
 	}
 
 	/**
