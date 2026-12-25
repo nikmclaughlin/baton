@@ -84,11 +84,17 @@ final class Baton_Utility_Abilities {
 	 * @return array<string, mixed>
 	 */
 	public static function context_property( string $type, string $description ): array {
-		return array(
+		$schema = array(
 			'type'        => $type,
 			'description' => $description,
 			'x-baton'     => 'context',
 		);
+
+		if ( 'integer' === $type ) {
+			$schema['minimum'] = 0;
+		}
+
+		return $schema;
 	}
 
 	/**
@@ -200,7 +206,7 @@ final class Baton_Utility_Abilities {
 	public static function workflow_id_from( array $data ): int {
 		$workflow_id = $data['workflow_id'] ?? 0;
 
-		return is_numeric( $workflow_id ) ? (int) $workflow_id : 0;
+		return is_numeric( $workflow_id ) ? max( 0, (int) $workflow_id ) : 0;
 	}
 
 	/**

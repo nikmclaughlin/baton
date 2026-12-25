@@ -80,8 +80,6 @@ final class Baton_Plugin {
 	 */
 	public static function deactivate(): void {
 		Baton_Telemetry::on_deactivate();
-
-		flush_rewrite_rules();
 	}
 
 	/**
@@ -92,16 +90,8 @@ final class Baton_Plugin {
 			return;
 		}
 
-		Baton_Workflow_CPT::register();
-		flush_rewrite_rules();
-
 		// Saved-value storage (dbDelta creates/migrates the custom table).
 		Baton_Saved_Values::install();
-
-		// Register workflow abilities after CPT exists.
-		if ( did_action( 'wp_abilities_api_init' ) ) {
-			Baton_Workflow_Abilities::register_all_workflows();
-		}
 
 		// Telemetry activation: weekly heartbeat cron + 'activated' milestone
 		// (no-ops while telemetry is disabled).

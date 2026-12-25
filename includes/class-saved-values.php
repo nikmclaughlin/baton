@@ -125,10 +125,11 @@ final class Baton_Saved_Values {
 
 		global $wpdb;
 
+		$table = self::table_name();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Introspection query; identifier built from $wpdb->prefix, value is prepared.
-		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', self::table_name() ) );
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 
-		self::$table_exists_cache = is_string( $found ) && '' !== $found;
+		self::$table_exists_cache = is_string( $found ) && $found === $table;
 
 		return self::$table_exists_cache;
 	}
@@ -187,6 +188,12 @@ final class Baton_Saved_Values {
 		$existing_id = (int) $wpdb->get_var( $wpdb->prepare( $sql, $workflow_id, self::KIND_STATE, $label ) );
 
 		$encoded = self::encode_value( $value );
+		if ( null === $encoded['json'] ) {
+			return array(
+				'id'        => null,
+				'truncated' => false,
+			);
+		}
 
 		if ( $existing_id > 0 ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
@@ -408,6 +415,12 @@ final class Baton_Saved_Values {
 		global $wpdb;
 
 		$encoded = self::encode_value( $value );
+		if ( null === $encoded['json'] ) {
+			return array(
+				'id'        => null,
+				'truncated' => false,
+			);
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
 		$inserted = $wpdb->insert(
@@ -434,13 +447,16 @@ final class Baton_Saved_Values {
 	 * JSON-encode a value under the size cap.
 	 *
 	 * @param mixed $value Raw value.
-	 * @return array{json: string, truncated: bool}
+	 * @return array{json: string|null, truncated: bool}
 	 */
 	private static function encode_value( $value ): array {
 		$encoded = wp_json_encode( $value, JSON_INVALID_UTF8_SUBSTITUTE );
 
 		if ( ! is_string( $encoded ) ) {
-			$encoded = 'null';
+			return array(
+				'json'      => null,
+				'truncated' => false,
+			);
 		}
 
 		$truncated = false;
@@ -466,7 +482,7 @@ final class Baton_Saved_Values {
 	private static function decode_value( string $json ) {
 		$decoded = json_decode( $json, true );
 
-		if ( null === $decoded && 'null' !== strtolower( trim( $json ) ) ) {
+		if ( JSON_ERROR_NONE !== json_last_error() ) {
 			return $json;
 		}
 

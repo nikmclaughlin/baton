@@ -136,7 +136,7 @@ class WP_CLI {
 	 * @param bool             $exit    Whether to exit.
 	 */
 	public static function error( $message, $exit = true ): void {
-		if ( is_object( $message ) && method_exists( $message, 'get_error_message' ) ) {
+		if ( is_object( $message ) && method_exists( $message, 'get_error_messages' ) ) {
 			self::capture( 'error', implode( ' ', (array) $message->get_error_messages() ) );
 		} else {
 			self::capture( 'error', (string) $message );

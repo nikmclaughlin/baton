@@ -42,11 +42,11 @@ final class Baton_Input_Sanitizer {
 	 * @return mixed Sanitized value (array, scalar, or null).
 	 */
 	public static function sanitize_json_value( $value, int $depth = 0 ) {
-		if ( $depth >= self::MAX_DEPTH ) {
-			return array();
-		}
-
 		if ( is_array( $value ) ) {
+			if ( $depth >= self::MAX_DEPTH ) {
+				return array();
+			}
+
 			$sanitized = array();
 
 			foreach ( $value as $key => $item ) {

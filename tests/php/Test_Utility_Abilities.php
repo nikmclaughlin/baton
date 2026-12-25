@@ -679,4 +679,16 @@ class Test_Utility_Abilities extends WP_UnitTestCase {
 		$this->assertIsArray( $saved );
 		$this->assertSame( 'Logged true', $saved['value'] );
 	}
+
+	public function test_load_output_annotations_log_html_only_and_negative_workflow_id(): void {
+		$load_args = Baton_Load_Output_Ability::args();
+		$this->assertTrue( $load_args['meta']['annotations']['readonly'] ?? false );
+		$this->assertTrue( $load_args['meta']['annotations']['idempotent'] ?? false );
+
+		$this->assertSame( 0, Baton_Utility_Abilities::workflow_id_from( array( 'workflow_id' => -5 ) ) );
+
+		$log_err = Baton_Log_Ability::execute( array( 'message' => '<b>   </b>' ) );
+		$this->assertInstanceOf( WP_Error::class, $log_err );
+		$this->assertSame( 'baton_log_message_required', $log_err->get_error_code() );
+	}
 }

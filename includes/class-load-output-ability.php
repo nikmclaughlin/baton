@@ -42,9 +42,9 @@ final class Baton_Load_Output_Ability {
 			},
 			'meta'                => array(
 				'annotations'  => array(
-					'readonly'    => false,
+					'readonly'    => true,
 					'destructive' => false,
-					'idempotent'  => false,
+					'idempotent'  => true,
 				),
 				'show_in_rest' => false,
 			),

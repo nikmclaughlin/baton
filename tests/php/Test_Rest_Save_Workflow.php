@@ -691,4 +691,51 @@ class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 			)
 		);
 	}
+
+	public function test_run_rejects_non_array_initial_input_and_accepts_wpnonce_param(): void {
+		$this->expect_save_time_ability_notices();
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_title'  => 'REST Run Strict',
+				'post_status' => 'publish',
+			)
+		);
+		Baton_Workflow_CPT::save_definition(
+			$post_id,
+			array(
+				'initial_input' => array( 'saved' => 'yes' ),
+				'steps'         => array(
+					array(
+						'ability' => 'baton-test/echo',
+						'input'   => array(),
+					),
+				),
+			)
+		);
+
+		$this->set_rest_cookie_auth( true );
+
+		// Valid cookie-auth request using _wpnonce query param instead of X-WP-Nonce header.
+		$ok_request = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$ok_request->set_param( '_wpnonce', wp_create_nonce( 'wp_rest' ) );
+		$ok_response = rest_do_request( $ok_request );
+		$this->assertSame( 200, $ok_response->get_status() );
+
+		// Non-array JSON primitive string "123" must return 400, not silently fall back.
+		$bad_str = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$bad_str->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+		$bad_str->set_param( 'initial_input', '123' );
+		$this->assertSame( 400, rest_do_request( $bad_str )->get_status() );
+
+		// Raw primitive 123 must also return 400.
+		$bad_int = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$bad_int->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+		$bad_int->set_param( 'initial_input', 123 );
+		$this->assertSame( 400, rest_do_request( $bad_int )->get_status() );
+
+		$this->set_rest_cookie_auth( null );
+		wp_delete_post( $post_id, true );
+	}
 }

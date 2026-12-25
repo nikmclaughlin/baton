@@ -70,8 +70,8 @@ class Baton_CLI {
 		$format = $this->format_from_args( $assoc_args, array( 'table', 'json', 'csv' ), 'table' );
 
 		$items = array();
-		foreach ( $this->cli_exposed_workflow_ids() as $post_id ) {
-			$items[] = $this->list_row( $post_id );
+		foreach ( $this->cli_exposed_workflows() as $post ) {
+			$items[] = $this->list_row( $post );
 		}
 
 		if ( empty( $items ) && 'json' !== $format ) {
@@ -270,26 +270,31 @@ class Baton_CLI {
 	}
 
 	/**
-	 * Post IDs (ascending) of published workflows exposed for CLI.
+	 * Published workflow posts (ascending by ID) exposed for CLI.
 	 *
-	 * @return array<int, int>
+	 * Loads full WP_Post objects so WordPress primes post and postmeta caches
+	 * in bulk rather than issuing N+1 queries per workflow.
+	 *
+	 * @return array<int, WP_Post>
 	 */
-	private function cli_exposed_workflow_ids(): array {
-		$ids = get_posts(
+	private function cli_exposed_workflows(): array {
+		$posts = get_posts(
 			array(
 				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
 				'post_status'    => 'publish',
 				'posts_per_page' => -1,
-				'fields'         => 'ids',
 				'orderby'        => 'ID',
 				'order'          => 'ASC',
 			)
 		);
 
 		$exposed = array();
-		foreach ( array_map( 'intval', $ids ) as $post_id ) {
-			if ( Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_CLI ) ) {
-				$exposed[] = $post_id;
+		foreach ( $posts as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
+			if ( Baton_Workflow_CPT::has_surface( (int) $post->ID, Baton_Workflow_CPT::SURFACE_CLI ) ) {
+				$exposed[] = $post;
 			}
 		}
 
@@ -299,16 +304,16 @@ class Baton_CLI {
 	/**
 	 * One `wp baton list` row for a CLI-exposed workflow.
 	 *
-	 * @param int $post_id Workflow post ID.
+	 * @param WP_Post $post Workflow post.
 	 * @return array{id: int, title: string, surfaces: string, steps: int}
 	 */
-	private function list_row( int $post_id ): array {
-		$post       = get_post( $post_id );
+	private function list_row( WP_Post $post ): array {
+		$post_id    = (int) $post->ID;
 		$definition = Baton_Workflow_CPT::get_definition( $post_id );
 
 		return array(
 			'id'       => $post_id,
-			'title'    => $post ? (string) $post->post_title : '',
+			'title'    => (string) $post->post_title,
 			'surfaces' => implode( ', ', Baton_Workflow_CPT::get_surfaces( $post_id ) ),
 			'steps'    => count( is_array( $definition['steps'] ?? null ) ? $definition['steps'] : array() ),
 		);
@@ -408,56 +413,65 @@ class Baton_CLI {
 	 * @return array{input: array<string, mixed>, provided: bool}|null Null after WP_CLI::error() exits (never reached at runtime).
 	 */
 	private function resolve_input( array $assoc_args ): ?array {
-		$raw_input = isset( $assoc_args['input'] ) && is_string( $assoc_args['input'] )
-			? $assoc_args['input']
-			: '';
-		$raw_file  = isset( $assoc_args['input-file'] ) && is_string( $assoc_args['input-file'] )
-			? $assoc_args['input-file']
-			: '';
+		$has_input = array_key_exists( 'input', $assoc_args );
+		$has_file  = array_key_exists( 'input-file', $assoc_args );
 
-		if ( '' !== trim( $raw_input ) && '' !== trim( $raw_file ) ) {
+		if ( $has_input && $has_file ) {
 			WP_CLI::error( __( 'Pass only one of --input or --input-file.', 'baton' ) );
 			return null;
 		}
 
-		if ( '' !== trim( $raw_file ) ) {
-			$path = trim( $raw_file );
-			if ( ! is_file( $path ) || ! is_readable( $path ) ) {
-				WP_CLI::error(
-					sprintf(
-					/* translators: %s: file path */
-						__( 'Input file "%s" is not readable.', 'baton' ),
-						$path
-					)
-				);
-				return null;
-			}
-
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- CLI passes an arbitrary local file path; wp_remote_get() targets URLs, not local files.
-			$raw_input = (string) file_get_contents( $path );
-		}
-
-		if ( '' === trim( $raw_input ) ) {
+		if ( ! $has_input && ! $has_file ) {
 			return array(
 				'input'    => array(),
 				'provided' => false,
 			);
 		}
 
-		$decoded = json_decode( $raw_input, true );
+		if ( $has_file ) {
+			$raw_file = is_string( $assoc_args['input-file'] ) ? trim( $assoc_args['input-file'] ) : '';
+			if ( '' === $raw_file || ! is_file( $raw_file ) || ! is_readable( $raw_file ) ) {
+				WP_CLI::error(
+					sprintf(
+					/* translators: %s: file path */
+						__( 'Input file "%s" is not readable.', 'baton' ),
+						$raw_file
+					)
+				);
+				return null;
+			}
 
-		if ( ! is_array( $decoded ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- CLI passes an arbitrary local file path; wp_remote_get() targets URLs, not local files.
+			$raw_input = (string) file_get_contents( $raw_file );
+		} else {
+			$raw_input = is_string( $assoc_args['input'] ) ? $assoc_args['input'] : '';
+		}
+
+		if ( '' === trim( $raw_input ) ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
 			return null;
 		}
 
-		if ( ! empty( $decoded ) && wp_is_numeric_array( $decoded ) ) {
+		$root = json_decode( $raw_input, false );
+		if ( JSON_ERROR_NONE !== json_last_error() ) {
+			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
+			return null;
+		}
+
+		if ( is_array( $root ) ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object, not a JSON array.', 'baton' ) );
 			return null;
 		}
 
+		if ( ! ( $root instanceof stdClass ) ) {
+			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
+			return null;
+		}
+
+		$decoded = json_decode( $raw_input, true );
+
 		return array(
-			'input'    => $decoded,
+			'input'    => is_array( $decoded ) ? $decoded : array(),
 			'provided' => true,
 		);
 	}
@@ -605,7 +619,9 @@ class Baton_CLI {
 	 * @return int
 	 */
 	private function positional_id( array $args ): int {
-		return absint( $args[0] ?? 0 );
+		$raw = trim( (string) ( $args[0] ?? '' ) );
+
+		return 1 === preg_match( '/^[1-9]\d*$/', $raw ) ? (int) $raw : 0;
 	}
 
 	/**

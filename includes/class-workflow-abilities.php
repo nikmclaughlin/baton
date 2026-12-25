@@ -126,8 +126,12 @@ final class Baton_Workflow_Abilities {
 			return null;
 		}
 
-		$id = (int) substr( $ability_name, strlen( self::ABILITY_PREFIX ) );
-		return $id > 0 ? $id : null;
+		$suffix = substr( $ability_name, strlen( self::ABILITY_PREFIX ) );
+		if ( 1 !== preg_match( '/^[1-9]\d*$/', $suffix ) ) {
+			return null;
+		}
+
+		return (int) $suffix;
 	}
 
 	/**

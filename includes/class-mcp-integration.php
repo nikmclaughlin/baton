@@ -173,15 +173,18 @@ final class Baton_Mcp_Integration {
 
 		$published = (array) get_posts(
 			array(
-				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'fields'         => 'ids',
+				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => -1,
+				'update_post_term_cache' => false,
 			)
 		);
 
-		foreach ( $published as $post_id ) {
-			$post_id = (int) $post_id;
+		foreach ( $published as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
+			$post_id = (int) $post->ID;
 
 			if ( ! Baton_Workflow_CPT::has_surface( $post_id, Baton_Workflow_CPT::SURFACE_MCP ) ) {
 				continue;
