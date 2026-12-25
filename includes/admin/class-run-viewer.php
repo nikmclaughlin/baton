@@ -237,11 +237,14 @@ final class Baton_Run_Viewer {
 	 * (enables native React rendering without dangerouslySetInnerHTML or
 	 * inline onclick event handlers).
 	 *
-	 * @param int $workflow_id Workflow post ID.
+	 * @param int                                   $workflow_id Workflow post ID.
+	 * @param array<int, array<string, mixed>>|null $runs        Optional pre-fetched runs from get_runs().
 	 * @return array<int, array<string, mixed>>
 	 */
-	public static function viewer_data( int $workflow_id ): array {
-		$runs   = self::get_runs( $workflow_id );
+	public static function viewer_data( int $workflow_id, ?array $runs = null ): array {
+		if ( null === $runs ) {
+			$runs = self::get_runs( $workflow_id );
+		}
 		$output = array();
 
 		foreach ( $runs as $run ) {
@@ -254,7 +257,10 @@ final class Baton_Run_Viewer {
 			foreach ( $rows as $row ) {
 				$kind      = isset( $row['kind'] ) ? (string) $row['kind'] : '';
 				$value_id  = (int) ( $row['id'] ?? 0 );
-				$formatted = self::format_value_for_display( $row['value'] ?? null );
+				$formatted = self::format_value_for_display(
+					$row['value'] ?? null,
+					(bool) ( $row['value_truncated'] ?? false )
+				);
 
 				$formatted_rows[] = array(
 					'id'              => $value_id,
@@ -303,10 +309,11 @@ final class Baton_Run_Viewer {
 	/**
 	 * Format a decoded stored value into display-capped strings.
 	 *
-	 * @param mixed $value Decoded stored value.
+	 * @param mixed $value           Decoded stored value.
+	 * @param bool  $force_truncated Whether the value was already truncated in SQL.
 	 * @return array{preview: string, full: string, truncated: bool, is_inline: bool}
 	 */
-	private static function format_value_for_display( $value ): array {
+	private static function format_value_for_display( $value, bool $force_truncated = false ): array {
 		if ( is_string( $value ) ) {
 			$pretty = $value;
 		} else {
@@ -317,9 +324,11 @@ final class Baton_Run_Viewer {
 			$pretty  = is_string( $encoded ) ? $encoded : '';
 		}
 
-		$truncated = mb_strlen( $pretty, 'UTF-8' ) > self::VALUE_DISPLAY_MAX;
+		$exceeds_max = mb_strlen( $pretty, 'UTF-8' ) > self::VALUE_DISPLAY_MAX;
+		$truncated   = $exceeds_max || $force_truncated;
 		if ( $truncated ) {
-			$pretty = mb_substr( $pretty, 0, self::VALUE_DISPLAY_MAX, 'UTF-8' ) . "\n… " . __( '(value truncated for display)', 'baton' );
+			$sliced = $exceeds_max ? mb_substr( $pretty, 0, self::VALUE_DISPLAY_MAX, 'UTF-8' ) : $pretty;
+			$pretty = $sliced . "\n… " . __( '(value truncated for display)', 'baton' );
 		}
 
 		$is_inline = ! $truncated && mb_strlen( $pretty, 'UTF-8' ) <= self::VALUE_PREVIEW_CHARS;
@@ -338,11 +347,14 @@ final class Baton_Run_Viewer {
 	 * Rendered once and served verbatim by the REST viewer endpoint for
 	 * live panel refreshes.
 	 *
-	 * @param int $workflow_id Workflow post ID.
+	 * @param int                                   $workflow_id Workflow post ID.
+	 * @param array<int, array<string, mixed>>|null $runs        Optional pre-fetched runs from get_runs().
 	 * @return string
 	 */
-	public static function viewer_markup( int $workflow_id ): string {
-		$runs = self::get_runs( $workflow_id );
+	public static function viewer_markup( int $workflow_id, ?array $runs = null ): string {
+		if ( null === $runs ) {
+			$runs = self::get_runs( $workflow_id );
+		}
 
 		ob_start();
 
@@ -434,7 +446,7 @@ final class Baton_Run_Viewer {
 			self::value_nonce_action( $value_id, $workflow_id )
 		);
 		echo '<a class="baton-run__delete" href="' . esc_url( $delete_value_url ) . '" data-baton-confirm="' . esc_attr__( 'Delete this saved value?', 'baton' ) . '">' . esc_html__( 'Delete', 'baton' ) . '</a>';
-		self::render_value( $row['value'] ?? null );
+		self::render_value( $row['value'] ?? null, (bool) ( $row['value_truncated'] ?? false ) );
 		echo '</li>';
 	}
 
@@ -443,10 +455,11 @@ final class Baton_Run_Viewer {
 	 * long. Values are JSON-decoded by storage and escaped here; all output
 	 * is truncated to the display caps.
 	 *
-	 * @param mixed $value Decoded stored value.
+	 * @param mixed $value           Decoded stored value.
+	 * @param bool  $force_truncated Whether the value was already truncated in SQL.
 	 */
-	private static function render_value( $value ): void {
-		$formatted = self::format_value_for_display( $value );
+	private static function render_value( $value, bool $force_truncated = false ): void {
+		$formatted = self::format_value_for_display( $value, $force_truncated );
 
 		if ( $formatted['is_inline'] ) {
 			echo '<code class="baton-run__value-inline">' . esc_html( $formatted['full'] ) . '</code>';
@@ -470,7 +483,7 @@ final class Baton_Run_Viewer {
 			return array();
 		}
 
-		return self::group_rows_into_runs( Baton_Saved_Values::rows_for_workflow( $workflow_id ) );
+		return self::group_rows_into_runs( Baton_Saved_Values::rows_for_workflow_preview( $workflow_id ) );
 	}
 
 	/**

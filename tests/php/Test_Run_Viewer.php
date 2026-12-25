@@ -298,4 +298,60 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$this->assertStringContainsString( '(value truncated for display)', $html );
 		$this->assertStringNotContainsString( str_repeat( 'A', Baton_Run_Viewer::VALUE_DISPLAY_MAX + 50 ), $html );
 	}
+
+	/**
+	 * Very large values (> DEFAULT_PREVIEW_VALUE_CHARS) are truncated in SQL
+	 * and rendered consistently by viewer_data() and viewer_markup() when
+	 * sharing pre-fetched runs.
+	 */
+	public function test_prefetched_runs_and_sql_truncated_values_render_cleanly(): void {
+		$huge = str_repeat( 'Z', Baton_Saved_Values::DEFAULT_PREVIEW_VALUE_CHARS + 25000 );
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-huge', 'huge', $huge, 'step-0' );
+
+		$runs = Baton_Run_Viewer::get_runs( $this->workflow_id );
+		$this->assertCount( 1, $runs );
+		$this->assertTrue( (bool) ( $runs[0]['rows'][0]['value_truncated'] ?? false ) );
+
+		$data = Baton_Run_Viewer::viewer_data( $this->workflow_id, $runs );
+		$this->assertTrue( $data[0]['rows'][0]['value_truncated'] );
+		$this->assertFalse( $data[0]['rows'][0]['is_inline'] );
+		$this->assertStringContainsString( '(value truncated for display)', $data[0]['rows'][0]['value_full'] );
+
+		$html = Baton_Run_Viewer::viewer_markup( $this->workflow_id, $runs );
+		$this->assertStringContainsString( '(value truncated for display)', $html );
+	}
+
+	/**
+	 * GET /baton/v1/workflows/{id}/viewer?format=runs returns structured runs
+	 * without redundant HTML, while the default response preserves both keys.
+	 */
+	public function test_viewer_rest_format_runs_omits_html_and_default_preserves_both(): void {
+		self::seed_runs();
+
+		$this->set_rest_cookie_auth( true );
+		try {
+			$runs_req = new WP_REST_Request( 'GET', '/baton/v1/workflows/' . $this->workflow_id . '/viewer' );
+			$runs_req->set_param( 'format', 'runs' );
+			$runs_req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+			$runs_res  = rest_do_request( $runs_req );
+			$runs_data = $runs_res->get_data();
+
+			$this->assertSame( 200, $runs_res->get_status() );
+			$this->assertArrayHasKey( 'runs', $runs_data );
+			$this->assertArrayNotHasKey( 'html', $runs_data );
+			$this->assertCount( 2, $runs_data['runs'] );
+
+			$full_req = new WP_REST_Request( 'GET', '/baton/v1/workflows/' . $this->workflow_id . '/viewer' );
+			$full_req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+			$full_res  = rest_do_request( $full_req );
+			$full_data = $full_res->get_data();
+
+			$this->assertSame( 200, $full_res->get_status() );
+			$this->assertArrayHasKey( 'runs', $full_data );
+			$this->assertArrayHasKey( 'html', $full_data );
+			$this->assertCount( 2, $full_data['runs'] );
+		} finally {
+			$this->set_rest_cookie_auth( null );
+		}
+	}
 }

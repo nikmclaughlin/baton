@@ -14,6 +14,41 @@ import { __, _n, sprintf } from '@wordpress/i18n';
 import { registerConsoleTab } from '../extensions';
 import { isSafeAdminUrl } from '../utils';
 
+const FETCH_TIMEOUT_MS = 15000;
+
+/**
+ * Append `?format=runs` (or `&format=runs`) to a viewer REST URL.
+ *
+ * @param {string} baseUrl Base viewer endpoint URL.
+ * @return {string} URL requesting structured runs without redundant HTML.
+ */
+function buildViewerRunsUrl( baseUrl ) {
+	const separator = baseUrl.includes( '?' ) ? '&' : '?';
+	return `${ baseUrl }${ separator }format=runs`;
+}
+
+/**
+ * Lazy-mounted `<details>` disclosure for long saved values so collapsed rows
+ * do not dump megabytes of `<pre>` nodes into the DOM.
+ *
+ * @param {Object} props         Component props.
+ * @param {string} props.preview Truncated summary text.
+ * @param {string} props.full    Display-capped full value text.
+ */
+function LazyValueDetails( { preview, full } ) {
+	const [ isOpen, setIsOpen ] = useState( false );
+
+	return (
+		<details
+			className="baton-run__value"
+			onToggle={ ( event ) => setIsOpen( event.currentTarget.open ) }
+		>
+			<summary>{ preview }</summary>
+			{ isOpen && <pre>{ full }</pre> }
+		</details>
+	);
+}
+
 function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 	const [ runs, setRuns ] = useState( null );
 	const [ loading, setLoading ] = useState( false );
@@ -21,12 +56,21 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 	const [ allExpanded, setAllExpanded ] = useState( false );
 	const viewerRef = useRef( null );
 	const abortControllerRef = useRef( null );
+	const timeoutIdRef = useRef( null );
 	const requestIdRef = useRef( 0 );
+
+	const clearPendingTimeout = () => {
+		if ( timeoutIdRef.current !== null ) {
+			window.clearTimeout( timeoutIdRef.current );
+			timeoutIdRef.current = null;
+		}
+	};
 
 	const fetchViewer = useCallback( () => {
 		if ( ! postId || ! viewerUrl || ! restNonce ) {
 			return;
 		}
+		clearPendingTimeout();
 		abortControllerRef.current?.abort();
 		const controller =
 			typeof window.AbortController === 'function'
@@ -34,11 +78,19 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 				: null;
 		abortControllerRef.current = controller;
 		const requestId = ++requestIdRef.current;
+		let timedOut = false;
+
+		if ( controller ) {
+			timeoutIdRef.current = window.setTimeout( () => {
+				timedOut = true;
+				controller.abort();
+			}, FETCH_TIMEOUT_MS );
+		}
 
 		setLoading( true );
 		setError( '' );
 		window
-			.fetch( viewerUrl, {
+			.fetch( buildViewerRunsUrl( viewerUrl ), {
 				method: 'GET',
 				headers: {
 					'X-WP-Nonce': restNonce,
@@ -62,10 +114,31 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 				setAllExpanded( false );
 			} )
 			.catch( ( err ) => {
+				if ( requestId !== requestIdRef.current ) {
+					return;
+				}
+				if ( err?.name === 'AbortError' ) {
+					if ( timedOut ) {
+						setError(
+							__(
+								'Request timed out while loading saved values & logs. Check your connection and try again.',
+								'baton'
+							)
+						);
+					}
+					return;
+				}
 				if (
-					err?.name === 'AbortError' ||
-					requestId !== requestIdRef.current
+					err instanceof TypeError ||
+					( typeof window.navigator !== 'undefined' &&
+						window.navigator.onLine === false )
 				) {
+					setError(
+						__(
+							'Network error while loading saved values & logs. Check your connection and try again.',
+							'baton'
+						)
+					);
 					return;
 				}
 				setError(
@@ -75,6 +148,7 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 			} )
 			.finally( () => {
 				if ( requestId === requestIdRef.current ) {
+					clearPendingTimeout();
 					setLoading( false );
 				}
 			} );
@@ -83,6 +157,7 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 	useEffect( () => {
 		fetchViewer();
 		return () => {
+			clearPendingTimeout();
 			abortControllerRef.current?.abort();
 		};
 	}, [ fetchViewer, runVersion ] );
@@ -162,7 +237,14 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 
 			{ error && (
 				<div className="baton-console__error" role="alert">
-					{ error }
+					<span>{ error }</span>{ ' ' }
+					<Button
+						variant="link"
+						onClick={ fetchViewer }
+						disabled={ loading }
+					>
+						{ __( 'Retry', 'baton' ) }
+					</Button>
 				</div>
 			) }
 
@@ -328,16 +410,16 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 																	'' }
 															</code>
 														) : (
-															<details className="baton-run__value">
-																<summary>
-																	{ row.value_preview ||
-																		'' }
-																</summary>
-																<pre>
-																	{ row.value_full ||
-																		'' }
-																</pre>
-															</details>
+															<LazyValueDetails
+																preview={
+																	row.value_preview ||
+																	''
+																}
+																full={
+																	row.value_full ||
+																	''
+																}
+															/>
 														) }
 													</li>
 												);

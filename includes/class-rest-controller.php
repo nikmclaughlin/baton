@@ -422,10 +422,21 @@ final class Baton_Rest_Controller {
 			return $workflow_id;
 		}
 
+		$runs   = Baton_Run_Viewer::get_runs( $workflow_id );
+		$format = $request->get_param( 'format' );
+
+		if ( 'runs' === $format ) {
+			return rest_ensure_response(
+				array(
+					'runs' => Baton_Run_Viewer::viewer_data( $workflow_id, $runs ),
+				)
+			);
+		}
+
 		return rest_ensure_response(
 			array(
-				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id ),
-				'runs' => Baton_Run_Viewer::viewer_data( $workflow_id ),
+				'html' => Baton_Run_Viewer::viewer_markup( $workflow_id, $runs ),
+				'runs' => Baton_Run_Viewer::viewer_data( $workflow_id, $runs ),
 			)
 		);
 	}

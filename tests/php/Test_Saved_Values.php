@@ -461,4 +461,84 @@ class Test_Saved_Values extends WP_UnitTestCase {
 		$this->assertNull( $decode->invoke( null, 'null' ) );
 		$this->assertSame( 'NULL', $decode->invoke( null, 'NULL' ) );
 	}
+
+	/**
+	 * install() creates the wf_kind_id composite index and autoloads DB_VERSION.
+	 */
+	public function test_install_creates_wf_kind_id_index_and_autoloads_db_version(): void {
+		global $wpdb;
+
+		$table = Baton_Saved_Values::table_name();
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- test-only index introspection.
+		$index_rows = $wpdb->get_results( "SHOW INDEX FROM {$table} WHERE Key_name = 'wf_kind_id'", ARRAY_A );
+		$columns    = is_array( $index_rows ) ? array_column( $index_rows, 'Column_name' ) : array();
+
+		$this->assertSame( array( 'workflow_id', 'kind', 'id' ), $columns );
+		$this->assertSame( Baton_Saved_Values::DB_VERSION, (string) get_option( Baton_Saved_Values::OPTION_DB_VERSION, '' ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- test-only autoload verification.
+		$autoload = (string) $wpdb->get_var(
+			$wpdb->prepare( "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", Baton_Saved_Values::OPTION_DB_VERSION )
+		);
+		$this->assertContains( $autoload, array( 'yes', 'on', 'auto-on' ) );
+	}
+
+	/**
+	 * rows_for_workflow_preview() truncates oversized values in SQL while
+	 * decoding small values identically to rows_for_workflow().
+	 */
+	public function test_rows_for_workflow_preview_truncates_large_values_in_sql(): void {
+		$small = array( 'hello' => 'world' );
+		$large = str_repeat( 'X', 40000 );
+
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-1', 'small', $small, 's1' );
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-2', 'large', $large, 's2' );
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 9, 'run-9', 'other', 'ignore', 's9' );
+
+		$preview = Baton_Saved_Values::rows_for_workflow_preview( 7, 1024 );
+
+		$this->assertCount( 2, $preview );
+		$this->assertSame( 'large', $preview[0]['label'] );
+		$this->assertTrue( $preview[0]['value_truncated'] );
+		$this->assertGreaterThan( 40000, $preview[0]['value_bytes'] );
+		$this->assertIsString( $preview[0]['value'] );
+		$this->assertSame( 1024, strlen( $preview[0]['value'] ) );
+
+		$this->assertSame( 'small', $preview[1]['label'] );
+		$this->assertFalse( $preview[1]['value_truncated'] );
+		$this->assertSame( $small, $preview[1]['value'] );
+
+		// Pagination matches newest-first order.
+		$page2 = Baton_Saved_Values::rows_for_workflow_preview( 7, 1024, 1, 1 );
+		$this->assertCount( 1, $page2 );
+		$this->assertSame( 'small', $page2[0]['label'] );
+	}
+
+	/**
+	 * prune_workflow_rows() keeps only the newest save+log rows up to the cap
+	 * while preserving state rows and other workflows.
+	 */
+	public function test_prune_workflow_rows_keeps_newest_save_and_log_and_preserves_state(): void {
+		$cap_filter = static function (): int {
+			return 3;
+		};
+		add_filter( 'baton_saved_values_max_rows_per_workflow', $cap_filter );
+
+		try {
+			Baton_Saved_Values::upsert_state( 7, 'run-s', 'state-1', 'keep-1', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-1', 'r1', 'v1', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_LOG, 7, 'run-2', 'r2', 'v2', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 9, 'run-other', 'other', 'vo', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-3', 'r3', 'v3', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_LOG, 7, 'run-4', 'r4', 'v4', '' );
+			Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-5', 'r5', 'v5', '' );
+			Baton_Saved_Values::upsert_state( 7, 'run-s2', 'state-2', 'keep-2', '' );
+		} finally {
+			remove_filter( 'baton_saved_values_max_rows_per_workflow', $cap_filter );
+		}
+
+		$rows = Baton_Saved_Values::rows_for_workflow( 7 );
+		$this->assertSame( array( 'state-2', 'r5', 'r4', 'r3', 'state-1' ), array_column( $rows, 'label' ) );
+		$this->assertSame( 1, $this->row_count( null, null, 9 ) );
+	}
 }
