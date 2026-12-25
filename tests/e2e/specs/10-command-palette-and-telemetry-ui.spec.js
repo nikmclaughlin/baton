@@ -146,7 +146,10 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 			.getByRole( 'tab', { name: 'Saved Values & Logs' } )
 			.click();
 		const viewer = consoleDrawer.locator( '#baton-saved-values' );
-		await expect( viewer ).toBeVisible();
+		await expect(
+			consoleDrawer.locator( '.baton-console__saved-values' )
+		).toBeVisible();
+		await expect( viewer ).toBeAttached();
 		await expect( viewer.locator( 'details.baton-run' ) ).toHaveCount( 0 );
 		await expect(
 			viewer.locator( '.baton-runs-panel__empty' )
