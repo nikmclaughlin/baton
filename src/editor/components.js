@@ -1,8 +1,5 @@
 /**
- * Editor components shared between the stack view and the node canvas:
- * ability select, IO chips, loop panel, and the data-filter / IO-schema
- * modals. Extracted verbatim from the Phase 2 stack editor so both views
- * stay visually and behaviorally identical.
+ * Editor components shared between Stack and Canvas views.
  */
 import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import {
@@ -166,8 +163,6 @@ export function DataFilterPanel( {
 			: [ defaultMappingRow( stepIndex, mappingSource ) ]
 	);
 
-	const mappings = draftMappings;
-
 	const savedMappings = useMemo(
 		() => sanitizeMappingsForSave( scopedSaved, downstreamAbility ),
 		[ scopedSaved, downstreamAbility ]
@@ -320,12 +315,10 @@ export function DataFilterPanel( {
 	const targetAbilitySlug =
 		downstreamAbility?.slug || downstream?.ability || '';
 
-	let sourceHeading = sourceTitleLabel;
-	if ( isInitialSource ) {
-		sourceHeading = __( 'Workflow input', 'baton' );
-	} else if ( upstreamAbility?.label ) {
-		sourceHeading = `${ sourceTitleLabel }: ${ upstreamAbility.label }`;
-	}
+	const sourceHeading =
+		! isInitialSource && upstreamAbility?.label
+			? `${ sourceTitleLabel }: ${ upstreamAbility.label }`
+			: sourceTitleLabel;
 
 	const targetHeading = downstreamAbility?.label
 		? `${ targetTitleLabel }: ${ downstreamAbility.label }`
@@ -404,7 +397,7 @@ export function DataFilterPanel( {
 					</div>
 				</div>
 			</div>
-			{ mappings.map( ( mapping, rowIndex ) => {
+			{ draftMappings.map( ( mapping, rowIndex ) => {
 				const sourceControl = isReadonlyScalarSource ? (
 					<div className="baton-mapping-readonly">
 						<div className="baton-mapping-readonly__value">
@@ -478,7 +471,7 @@ export function DataFilterPanel( {
 								/>
 							) }
 						</div>
-						{ mappings.length > 1 && (
+						{ draftMappings.length > 1 && (
 							<Button
 								variant="link"
 								isDestructive

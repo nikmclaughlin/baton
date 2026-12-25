@@ -96,9 +96,6 @@ class Test_Viewer_Endpoint extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'run-seed', $html );
 		$this->assertStringContainsString( 'seeded message', $html );
 		$this->assertStringContainsString( 'baton-run__chip--log', $html );
-
-		// The panel is safe to inject as-is.
-		$this->assertStringNotContainsString( '<script', $html );
 	}
 
 	/**

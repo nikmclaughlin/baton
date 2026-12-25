@@ -16,15 +16,7 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
-
-		if ( ! function_exists( 'baton_tests_ensure_abilities_registered' ) ) {
-			require_once dirname( __DIR__ ) . '/fixtures/test-abilities.php';
-		}
 
 		$registration_error = baton_tests_ensure_abilities_registered();
 		if ( '' !== $registration_error ) {

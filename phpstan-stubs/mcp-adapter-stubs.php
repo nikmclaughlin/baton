@@ -20,10 +20,7 @@ declare( strict_types=1 );
 namespace WP\MCP\Core {
 
 	/**
-	 * MCP Adapter core registry (WordPress/mcp-adapter).
-	 *
-	 * Baton only probes this class's existence as the adapter-active gate;
-	 * nothing is executed here.
+	 * MCP Adapter core class (WordPress/mcp-adapter).
 	 */
 	final class McpAdapter {
 

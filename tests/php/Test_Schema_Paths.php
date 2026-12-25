@@ -392,7 +392,7 @@ class Test_Schema_Paths extends WP_UnitTestCase {
 		);
 		$this->assertSame( 'array', Baton_Schema_Paths::io_kind( $nullable_array ) );
 		$this->assertSame( 'Array', Baton_Schema_Paths::type_label( $nullable_array ) );
-		$output_paths = array_column( Baton_Schema_Paths::get_output_paths( $nullable_array ), 'value' );
+		$output_paths = array_column( Baton_Schema_Paths::get_paths( $nullable_array ), 'value' );
 		$this->assertContains( '*.id', $output_paths );
 
 		// Input target catalog must not emit unsanitizable `*` wildcard paths.

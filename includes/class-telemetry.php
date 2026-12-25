@@ -645,7 +645,7 @@ final class Baton_Telemetry {
 			return;
 		}
 
-		self::set_option_counters( array( 'editor_mode' => $mode ) + $counters );
+		update_option( self::OPTION_COUNTERS, array( 'editor_mode' => $mode ) + $counters );
 
 		self::record_milestone( 'editor_mode_switched', array( 'to' => $mode ) );
 	}
@@ -775,15 +775,6 @@ final class Baton_Telemetry {
 		$counters = self::get_counters();
 		++$counters['runs_by_channel'][ $channel ];
 
-		update_option( self::OPTION_COUNTERS, $counters );
-	}
-
-	/**
-	 * Overwrite the editor-mode counter only (runs_by_channel untouched).
-	 *
-	 * @param array{runs_by_channel: array<string, int>, editor_mode: string} $counters Validated counters.
-	 */
-	private static function set_option_counters( array $counters ): void {
 		update_option( self::OPTION_COUNTERS, $counters );
 	}
 

@@ -172,7 +172,7 @@ function PortHandle( {
 			title={ label }
 			onPointerDown={ ( event ) => onPointerDown( event, portKey ) }
 			onKeyDown={ ( event ) => onKeyDown( event, portKey ) }
-			onClick={ ( event ) => onClick( event, portKey ) }
+			onClick={ onClick }
 		>
 			<span className="baton-canvas-port__dot" aria-hidden="true" />
 		</button>

@@ -438,8 +438,8 @@ final class Baton_Admin {
 			);
 		}
 
-		$external_surfaces = array_key_exists( 'external_surfaces', $args )
-			? Baton_Workflow_CPT::decode_surfaces_param( $args['external_surfaces'] )
+		$external_surfaces = ( array_key_exists( 'external_surfaces', $args ) && null !== $args['external_surfaces'] )
+			? Baton_Workflow_CPT::sanitize_surfaces( $args['external_surfaces'] )
 			: null;
 
 		$definition  = Baton_Workflow_CPT::sanitize_definition(

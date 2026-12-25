@@ -92,7 +92,7 @@ final class Baton_Saved_Values {
 
 		dbDelta( self::schema() );
 
-		self::reset_table_exists();
+		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -104,7 +104,7 @@ final class Baton_Saved_Values {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- DDL cannot be prepared; identifier built from $wpdb->prefix.
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . self::table_name() );
 
-		self::reset_table_exists();
+		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -132,13 +132,6 @@ final class Baton_Saved_Values {
 		self::$table_exists_cache = is_string( $found ) && $found === $table;
 
 		return self::$table_exists_cache;
-	}
-
-	/**
-	 * Clear the table-existence cache after DDL.
-	 */
-	private static function reset_table_exists(): void {
-		self::$table_exists_cache = null;
 	}
 
 	/**
@@ -482,10 +475,6 @@ final class Baton_Saved_Values {
 	 * @return string
 	 */
 	private static function utf8_cut( string $text, int $max_bytes ): string {
-		if ( strlen( $text ) <= $max_bytes ) {
-			return $text;
-		}
-
 		$text = substr( $text, 0, $max_bytes );
 
 		for ( $i = 0; $i < 4 && '' !== $text; $i++ ) {

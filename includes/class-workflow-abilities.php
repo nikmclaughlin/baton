@@ -69,10 +69,6 @@ final class Baton_Workflow_Abilities {
 	 * @param WP_Post $post    Post object.
 	 */
 	public static function on_workflow_saved( int $post_id, WP_Post $post ): void {
-		if ( Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
-			return;
-		}
-
 		if ( 'publish' !== $post->post_status ) {
 			self::unregister_workflow_ability( $post_id );
 			return;

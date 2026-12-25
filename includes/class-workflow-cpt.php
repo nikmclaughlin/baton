@@ -273,24 +273,6 @@ final class Baton_Workflow_CPT {
 	}
 
 	/**
-	 * Normalize a surfaces request payload from a save request.
-	 *
-	 * Null means no surface payload was sent — leave the stored map
-	 * untouched (older editor builds); present values (array or JSON
-	 * string) are sanitized to the enabled slugs, garbage clears.
-	 *
-	 * @param mixed $raw Raw request value.
-	 * @return array<int, string>|null Sanitized surfaces, or null to keep the stored map.
-	 */
-	public static function decode_surfaces_param( $raw ): ?array {
-		if ( null === $raw ) {
-			return null;
-		}
-
-		return self::sanitize_surfaces( $raw );
-	}
-
-	/**
 	 * Sanitize editor layout: node id => { x, y } floats. Node ids must be
 	 * sanitize_key-shaped (<=40 chars); ids that don't belong to the
 	 * definition are pruned later via prune_layout().
@@ -385,11 +367,8 @@ final class Baton_Workflow_CPT {
 
 		foreach ( $kept_raw_steps as $idx => $step ) {
 			$ability     = sanitize_text_field( (string) $step['ability'] );
-			$raw_input   = $step['input'] ?? array();
-			$input       = is_array( $raw_input )
-				? Baton_Input_Sanitizer::sanitize_input_array( $raw_input )
-				: Baton_Input_Sanitizer::sanitize_json_value( $raw_input );
-			$own_step_id = $resolved_ids['ids_by_index'][ $idx ] ?? '';
+			$input       = Baton_Input_Sanitizer::sanitize_json_value( $step['input'] ?? array() );
+			$own_step_id = $resolved_ids['ids_by_index'][ $idx ];
 			$other_ids   = array_values(
 				array_filter(
 					$all_step_ids,

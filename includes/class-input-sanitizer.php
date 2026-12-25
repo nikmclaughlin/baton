@@ -29,9 +29,7 @@ final class Baton_Input_Sanitizer {
 			return array();
 		}
 
-		$sanitized = self::sanitize_json_value( $value );
-
-		return is_array( $sanitized ) ? $sanitized : array();
+		return self::sanitize_json_value( $value );
 	}
 
 	/**

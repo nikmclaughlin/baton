@@ -488,11 +488,7 @@ function baton_tests_register_ability_category(): void {
 }
 
 /**
- * Register echo ability used by runner tests on the required hook.
-
-
-/**
- * Register echo ability used by runner tests on the required hook.
+ * Register test abilities on the required hook.
  */
 function baton_tests_register_abilities(): void {
 	if ( ! function_exists( 'wp_register_ability' ) ) {

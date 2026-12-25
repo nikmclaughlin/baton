@@ -163,25 +163,6 @@ final class Baton_Workflow_Graph {
 	}
 
 	/**
-	 * Resolve effective edges for a workflow definition.
-	 *
-	 * If the definition carries an explicit `edges` array, sanitize and use it
-	 * (even if empty, which represents disconnected steps). Otherwise infer
-	 * the legacy linear chain so existing definitions behave identically.
-	 *
-	 * @param array<string, mixed> $definition Workflow definition.
-	 * @param array<int, string>   $step_ids   Resolved step node IDs in definition order.
-	 * @return array<int, array{source: string, target: string}>
-	 */
-	public static function resolve_edges( array $definition, array $step_ids ): array {
-		if ( array_key_exists( 'edges', $definition ) && is_array( $definition['edges'] ) ) {
-			return self::sanitize_edges( $definition['edges'], $step_ids );
-		}
-
-		return self::default_linear_edges( $step_ids );
-	}
-
-	/**
 	 * Analyze a workflow definition as a structural DAG.
 	 *
 	 * Computes topological execution order via Kahn's algorithm with
@@ -193,7 +174,6 @@ final class Baton_Workflow_Graph {
 	 *     ids_by_index: array<int, string>,
 	 *     index_by_id: array<string, int>,
 	 *     edges: array<int, array{source: string, target: string}>,
-	 *     has_explicit_edges: bool,
 	 *     has_cycle: bool,
 	 *     order: array<int, string>,
 	 *     parents: array<string, array<int, string>>,
@@ -211,8 +191,9 @@ final class Baton_Workflow_Graph {
 		$index_by_id  = $resolved['index_by_id'];
 		$step_ids     = array_values( $ids_by_index );
 
-		$has_explicit = array_key_exists( 'edges', $definition ) && is_array( $definition['edges'] );
-		$edges        = self::resolve_edges( $definition, $step_ids );
+		$edges = ( array_key_exists( 'edges', $definition ) && is_array( $definition['edges'] ) )
+			? self::sanitize_edges( $definition['edges'], $step_ids )
+			: self::default_linear_edges( $step_ids );
 
 		$parents        = array();
 		$children       = array();
@@ -232,10 +213,6 @@ final class Baton_Workflow_Graph {
 
 			if ( self::INPUT_NODE_ID === $source ) {
 				$has_input_edge[ $target ] = true;
-				continue;
-			}
-
-			if ( ! isset( $index_by_id[ $source ], $index_by_id[ $target ] ) ) {
 				continue;
 			}
 
@@ -317,18 +294,17 @@ final class Baton_Workflow_Graph {
 		}
 
 		return array(
-			'ids_by_index'       => $ids_by_index,
-			'index_by_id'        => $index_by_id,
-			'edges'              => $edges,
-			'has_explicit_edges' => $has_explicit,
-			'has_cycle'          => $has_cycle,
-			'order'              => $has_cycle ? array() : $order,
-			'parents'            => $parents,
-			'children'           => $children,
-			'has_input_edge'     => $has_input_edge,
-			'roots'              => $roots,
-			'disconnected'       => $disconnected,
-			'sinks'              => $sinks,
+			'ids_by_index'   => $ids_by_index,
+			'index_by_id'    => $index_by_id,
+			'edges'          => $edges,
+			'has_cycle'      => $has_cycle,
+			'order'          => $has_cycle ? array() : $order,
+			'parents'        => $parents,
+			'children'       => $children,
+			'has_input_edge' => $has_input_edge,
+			'roots'          => $roots,
+			'disconnected'   => $disconnected,
+			'sinks'          => $sinks,
 		);
 	}
 

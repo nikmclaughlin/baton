@@ -33,10 +33,6 @@ class Test_Command_Palette extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
-		if ( ! function_exists( 'wp_get_abilities' ) ) {
-			$this->markTestSkipped( 'Abilities API is not available in this WordPress version.' );
-		}
-
 		$this->drop_baton_table();
 		Baton_Saved_Values::install();
 
