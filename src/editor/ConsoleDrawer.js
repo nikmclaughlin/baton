@@ -128,9 +128,16 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 				step?.success ? 'is-ok' : 'is-fail'
 			}` }
 			open={ isOpen }
-			onToggle={ ( event ) =>
-				onToggleOpen( stepKey, event.currentTarget.open )
-			}
+			onToggle={ ( event ) => {
+				const nextOpen = event.currentTarget.open;
+				// Ignore the browser's async post-mount toggle event on
+				// auto-opened failed steps so only genuine user toggles
+				// are persisted across re-runs.
+				if ( nextOpen === isOpen ) {
+					return;
+				}
+				onToggleOpen( stepKey, nextOpen );
+			} }
 		>
 			<summary className="baton-console__step-summary">
 				<span className="baton-console__step-dot">
