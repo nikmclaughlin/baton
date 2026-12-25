@@ -232,6 +232,9 @@ final class Baton_External_Execution {
 	 * Recursively replace values whose key matches a sensitive pattern with
 	 * `[REDACTED]` before persisting run inputs in the database.
 	 *
+	 * Resolves the filter and compiles the case-insensitive matching regex
+	 * once at top-level entry instead of per nested array node.
+	 *
 	 * @param mixed $value Input payload.
 	 * @param int   $depth Current recursion depth.
 	 * @return mixed Redacted payload.
@@ -246,47 +249,64 @@ final class Baton_External_Execution {
 			return $value;
 		}
 
-		$normalized = array();
+		$regex = self::compile_redaction_regex( $patterns );
+		if ( '' === $regex ) {
+			return $value;
+		}
+
+		return self::redact_array_recursive( $value, $regex, $depth );
+	}
+
+	/**
+	 * Compile configured sensitive key substrings into a single case-insensitive regex.
+	 *
+	 * @param array<int|string, mixed> $patterns Raw pattern list.
+	 * @return string PCRE regex or empty string when no valid patterns exist.
+	 */
+	private static function compile_redaction_regex( array $patterns ): string {
+		$escaped = array();
 		foreach ( $patterns as $pattern ) {
-			if ( is_string( $pattern ) && '' !== trim( $pattern ) ) {
-				$normalized[] = strtolower( trim( $pattern ) );
+			if ( ! is_string( $pattern ) ) {
+				continue;
+			}
+			$trimmed = trim( $pattern );
+			if ( '' !== $trimmed ) {
+				$escaped[] = preg_quote( $trimmed, '/' );
 			}
 		}
 
-		if ( empty( $normalized ) ) {
+		if ( empty( $escaped ) ) {
+			return '';
+		}
+
+		return '/' . implode( '|', $escaped ) . '/i';
+	}
+
+	/**
+	 * Recursively redact sensitive keys using a precompiled regex.
+	 *
+	 * @param array<int|string, mixed> $value Input array.
+	 * @param string                   $regex Compiled PCRE pattern.
+	 * @param int                      $depth Current recursion depth.
+	 * @return array<int|string, mixed> Redacted array.
+	 */
+	private static function redact_array_recursive( array $value, string $regex, int $depth ): array {
+		if ( $depth >= self::MAX_REDACT_DEPTH ) {
 			return $value;
 		}
 
 		$redacted = array();
 		foreach ( $value as $key => $item ) {
-			if ( is_string( $key ) && self::is_sensitive_key( $key, $normalized ) ) {
+			if ( is_string( $key ) && 1 === preg_match( $regex, $key ) ) {
 				$redacted[ $key ] = '[REDACTED]';
 				continue;
 			}
 
 			$redacted[ $key ] = is_array( $item )
-				? self::redact_sensitive_data( $item, $depth + 1 )
+				? self::redact_array_recursive( $item, $regex, $depth + 1 )
 				: $item;
 		}
 
 		return $redacted;
-	}
-
-	/**
-	 * Whether an input key name matches any configured sensitive substring.
-	 *
-	 * @param string             $key      Input key name.
-	 * @param array<int, string> $patterns Lowercased sensitive key substrings.
-	 * @return bool
-	 */
-	private static function is_sensitive_key( string $key, array $patterns ): bool {
-		$lower = strtolower( $key );
-		foreach ( $patterns as $pattern ) {
-			if ( false !== strpos( $lower, $pattern ) ) {
-				return true;
-			}
-		}
-
-		return false;
 	}
 }

@@ -82,10 +82,9 @@ class Test_Telemetry_Uninstall extends WP_UnitTestCase {
 		// wp_clear_scheduled_hook() has something real to remove.
 		wp_schedule_event( time() + HOUR_IN_SECONDS, 'weekly', 'baton_telemetry_heartbeat' );
 
-		// WP 6.9 gates ability (un)registration to wp_abilities_api_init; the
-		// publish + uninstall delete fire both notices (see AGENTS.md).
+		// WP 6.9 gates ability registration to wp_abilities_api_init; publishing
+		// emits the save-time notice (see AGENTS.md).
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 
 		$workflow_id = self::factory()->post->create(
 			array(

@@ -73,6 +73,12 @@ final class Baton_Telemetry {
 	public const OPTION_COUNTERS = 'baton_telemetry_counters';
 
 	/**
+	 * Pending telemetry event queued for asynchronous WP-Cron dispatch
+	 * (autoload off).
+	 */
+	public const OPTION_PENDING_EVENT = 'baton_telemetry_pending_event';
+
+	/**
 	 * Heartbeat throttle transient (24h TTL): only one activity-driven ping
 	 * per site per day, plus the weekly cron heartbeat.
 	 */
@@ -83,6 +89,12 @@ final class Baton_Telemetry {
 	 * CLI/REST/MCP-driven sites.
 	 */
 	public const CRON_HOOK = 'baton_telemetry_heartbeat';
+
+	/**
+	 * Single-event WP-Cron hook that builds and dispatches a pending
+	 * telemetry snapshot off the interactive request path.
+	 */
+	public const CRON_DISPATCH_HOOK = 'baton_telemetry_dispatch';
 
 	/**
 	 * Consent value: telemetry explicitly on.
@@ -130,44 +142,46 @@ final class Baton_Telemetry {
 	);
 
 	/**
-	 * Utility abilities reported under uses_utilities.
-	 */
-	private const UTILITY_ABILITIES = array(
-		Baton_Save_Output_Ability::SLUG,
-		Baton_Save_State_Ability::SLUG,
-		Baton_Load_Output_Ability::SLUG,
-		Baton_Log_Ability::SLUG,
-	);
-
-	/**
 	 * Maximum number of ability namespaces reported per snapshot.
 	 */
 	private const MAX_NAMESPACES = 50;
 
 	/**
-	 * The queued payload for the current request (null when nothing is in
+	 * The queued event for the current request (null when nothing is in
 	 * flight) plus whether it is a milestone (milestones beat heartbeats).
+	 * Snapshots are built lazily at dispatch time so interactive requests
+	 * never invoke wp_get_abilities() or compute_workflow_shapes() eagerly.
 	 *
-	 * @var array<string, mixed>|null
+	 * @var array{event: string, event_meta: array<string, mixed>, is_milestone: bool}|null
 	 */
-	private static $queued_payload = null;
+	private static $queued_event = null;
 
 	/**
-	 * Whether the queued payload is a milestone event.
+	 * Whether the queued event is a milestone event.
 	 *
 	 * @var bool
 	 */
 	private static $queued_is_milestone = false;
 
 	/**
+	 * In-memory run-counter deltas coalesced during a request and persisted
+	 * once at shutdown (or via flush_counters()) to avoid per-run wp_options
+	 * write contention.
+	 *
+	 * @var array<string, int>
+	 */
+	private static $pending_run_counts = array();
+
+	/**
 	 * Register hooks.
 	 *
-	 * Safe to call unconditionally: the flush hook and the cron callback
+	 * Safe to call unconditionally: the flush hook and the cron callbacks
 	 * no-op while telemetry is disabled.
 	 */
 	public static function register(): void {
 		add_action( 'shutdown', array( self::class, 'flush' ) );
 		add_action( self::CRON_HOOK, array( self::class, 'maybe_send_heartbeat' ) );
+		add_action( self::CRON_DISPATCH_HOOK, array( self::class, 'dispatch_pending' ) );
 	}
 
 	/**
@@ -286,9 +300,12 @@ final class Baton_Telemetry {
 		update_option( self::OPTION_CONSENT, $consent, false );
 
 		if ( self::CONSENT_OPTED_OUT === $consent ) {
-			self::$queued_payload      = null;
+			self::$queued_event        = null;
 			self::$queued_is_milestone = false;
+			self::$pending_run_counts  = array();
+			delete_option( self::OPTION_PENDING_EVENT );
 			wp_clear_scheduled_hook( self::CRON_HOOK );
+			wp_clear_scheduled_hook( self::CRON_DISPATCH_HOOK );
 			return true;
 		}
 
@@ -479,7 +496,7 @@ final class Baton_Telemetry {
 		// this one unseen so it can fire on a later request (a milestone
 		// queued behind another milestone would otherwise be dropped and
 		// lost forever).
-		if ( null !== self::$queued_payload && self::$queued_is_milestone ) {
+		if ( null !== self::$queued_event && self::$queued_is_milestone ) {
 			return false;
 		}
 
@@ -496,7 +513,7 @@ final class Baton_Telemetry {
 		$seen[ $milestone ] = 1;
 		update_option( self::OPTION_MILESTONES, $seen, false );
 
-		self::queue( self::build_snapshot( $milestone, $event_meta ), true );
+		self::queue_event( $milestone, $event_meta, true );
 
 		return true;
 	}
@@ -519,7 +536,7 @@ final class Baton_Telemetry {
 
 		set_transient( self::TRANSIENT_LAST_PING, (string) time(), DAY_IN_SECONDS );
 
-		self::queue( self::build_snapshot( 'heartbeat', array() ), false );
+		self::queue_event( 'heartbeat', array(), false );
 	}
 
 	/**
@@ -537,11 +554,13 @@ final class Baton_Telemetry {
 	}
 
 	/**
-	 * Plugin deactivation: remove the heartbeat cron regardless of other
-	 * kill-switches (cleanup is always done, never a telemetry write).
+	 * Plugin deactivation: remove the heartbeat and dispatch crons regardless
+	 * of other kill-switches (cleanup is always done, never a telemetry write).
 	 */
 	public static function on_deactivate(): void {
+		delete_option( self::OPTION_PENDING_EVENT );
 		wp_clear_scheduled_hook( self::CRON_HOOK );
+		wp_clear_scheduled_hook( self::CRON_DISPATCH_HOOK );
 	}
 
 	/**
@@ -650,28 +669,142 @@ final class Baton_Telemetry {
 			return;
 		}
 
+		self::$pending_run_counts = array();
 		update_option( self::OPTION_COUNTERS, array( 'editor_mode' => $mode ) + $counters, false );
 
 		self::record_milestone( 'editor_mode_switched', array( 'to' => $mode ) );
 	}
 
 	/**
-	 * Send the queued payload (if any) via a non-blocking POST.
+	 * Persist any coalesced in-memory run-counter deltas to wp_options once.
 	 *
-	 * Hooked on shutdown and also callable directly (tests call it). The
-	 * queue is cleared first so a send never runs twice; network failures
-	 * are silently ignored and never retried in-process.
+	 * Safe to call multiple times; no-ops when no increments are buffered.
 	 */
-	public static function flush(): void {
-		if ( null === self::$queued_payload ) {
+	public static function flush_counters(): void {
+		if ( empty( self::$pending_run_counts ) ) {
 			return;
 		}
 
-		$payload                   = self::$queued_payload;
-		self::$queued_payload      = null;
+		$counters                 = self::get_counters();
+		self::$pending_run_counts = array();
+
+		update_option( self::OPTION_COUNTERS, $counters, false );
+	}
+
+	/**
+	 * Flush coalesced run counters and dispatch (or defer) the queued event.
+	 *
+	 * On interactive/REST/CLI `shutdown` hooks, persists the lightweight
+	 * pending event and schedules a single WP-Cron job (`CRON_DISPATCH_HOOK`)
+	 * so user-facing requests never block on DNS lookup, cURL timeouts, or
+	 * synchronous `wp_get_abilities()` snapshot assembly.
+	 *
+	 * During WP-Cron or direct calls (including PHPUnit tests), builds the
+	 * snapshot and dispatches immediately.
+	 */
+	public static function flush(): void {
+		self::flush_counters();
+
+		if ( null === self::$queued_event ) {
+			return;
+		}
+
+		$queued                    = self::$queued_event;
+		self::$queued_event        = null;
 		self::$queued_is_milestone = false;
 
 		if ( ! self::is_enabled() ) {
+			return;
+		}
+
+		/**
+		 * Filters whether telemetry HTTP dispatch should be deferred to a
+		 * single WP-Cron event instead of executing synchronously on shutdown.
+		 *
+		 * Defaults to true during interactive/REST/CLI `shutdown` hooks and
+		 * false inside WP-Cron or direct `flush()` calls.
+		 *
+		 * @param bool $defer Whether to defer dispatch to WP-Cron.
+		 */
+		$should_defer = (bool) apply_filters(
+			'baton_telemetry_defer_dispatch',
+			doing_action( 'shutdown' ) && ! wp_doing_cron()
+		);
+
+		if ( $should_defer ) {
+			self::defer_to_cron( $queued );
+			return;
+		}
+
+		$payload = self::build_snapshot( $queued['event'], $queued['event_meta'] );
+		self::send_payload( $payload );
+	}
+
+	/**
+	 * WP-Cron callback for CRON_DISPATCH_HOOK: build and send the deferred
+	 * telemetry event off the interactive request path.
+	 */
+	public static function dispatch_pending(): void {
+		$pending = get_option( self::OPTION_PENDING_EVENT, null );
+		delete_option( self::OPTION_PENDING_EVENT );
+
+		if ( ! self::is_enabled() || ! is_array( $pending ) ) {
+			return;
+		}
+
+		$event      = isset( $pending['event'] ) && is_string( $pending['event'] ) ? $pending['event'] : '';
+		$event_meta = isset( $pending['event_meta'] ) && is_array( $pending['event_meta'] ) ? $pending['event_meta'] : array();
+
+		if ( '' === $event || ! in_array( $event, self::EVENTS, true ) ) {
+			return;
+		}
+
+		$payload = self::build_snapshot( $event, $event_meta );
+		self::send_payload( $payload );
+	}
+
+	/**
+	 * Test seam: drop any queued event and buffered run counters from the
+	 * current request's memory.
+	 */
+	public static function reset_for_tests(): void {
+		self::$queued_event        = null;
+		self::$queued_is_milestone = false;
+		self::$pending_run_counts  = array();
+	}
+
+	/**
+	 * Persist a lightweight pending event and schedule a single WP-Cron
+	 * dispatch if one is not already scheduled.
+	 *
+	 * A milestone already stored in OPTION_PENDING_EVENT is not overwritten
+	 * by a later heartbeat.
+	 *
+	 * @param array{event: string, event_meta: array<string, mixed>, is_milestone: bool} $queued Queued event descriptor.
+	 */
+	private static function defer_to_cron( array $queued ): void {
+		$existing = get_option( self::OPTION_PENDING_EVENT, null );
+		if ( is_array( $existing ) && ! empty( $existing['is_milestone'] ) && ! $queued['is_milestone'] ) {
+			if ( false === wp_next_scheduled( self::CRON_DISPATCH_HOOK ) ) {
+				wp_schedule_single_event( time(), self::CRON_DISPATCH_HOOK );
+			}
+			return;
+		}
+
+		update_option( self::OPTION_PENDING_EVENT, $queued, false );
+
+		if ( false === wp_next_scheduled( self::CRON_DISPATCH_HOOK ) ) {
+			wp_schedule_single_event( time(), self::CRON_DISPATCH_HOOK );
+		}
+	}
+
+	/**
+	 * Send a built telemetry snapshot via a non-blocking POST.
+	 *
+	 * @param array<string, mixed> $payload Snapshot payload.
+	 */
+	private static function send_payload( array $payload ): void {
+		if ( empty( $payload ) ) {
 			return;
 		}
 
@@ -683,6 +816,12 @@ final class Baton_Telemetry {
 		$body = wp_json_encode( $payload );
 		if ( ! is_string( $body ) || '' === $body ) {
 			return;
+		}
+
+		// Under PHP-FPM, finish flushing the client response before any
+		// outbound DNS/socket work when not already in WP-Cron or CLI.
+		if ( function_exists( 'fastcgi_finish_request' ) && ! wp_doing_cron() && 'cli' !== PHP_SAPI ) {
+			fastcgi_finish_request();
 		}
 
 		wp_safe_remote_post(
@@ -698,14 +837,6 @@ final class Baton_Telemetry {
 	}
 
 	/**
-	 * Test seam: drop any queued payload from the current request's memory.
-	 */
-	public static function reset_for_tests(): void {
-		self::$queued_payload      = null;
-		self::$queued_is_milestone = false;
-	}
-
-	/**
 	 * Schedule the weekly heartbeat cron if it is missing.
 	 */
 	private static function schedule_cron(): void {
@@ -715,30 +846,35 @@ final class Baton_Telemetry {
 	}
 
 	/**
-	 * Queue one payload for the current request.
+	 * Queue one event for the current request.
 	 *
-	 * A milestone payload replaces a queued heartbeat; anything queued
-	 * later than a milestone is dropped (one payload per request).
+	 * A milestone event replaces a queued heartbeat; anything queued
+	 * later than a milestone is dropped (one event per request).
 	 *
-	 * @param array<string, mixed> $payload     Snapshot payload.
-	 * @param bool                 $is_milestone Whether the payload is a
-	 *                                           milestone event.
+	 * @param string               $event        Allow-listed event name.
+	 * @param array<string, mixed> $event_meta   Small, event-specific safe metadata.
+	 * @param bool                 $is_milestone Whether the event is a milestone.
 	 */
-	private static function queue( array $payload, bool $is_milestone ): void {
-		if ( empty( $payload ) ) {
+	private static function queue_event( string $event, array $event_meta, bool $is_milestone ): void {
+		if ( ! in_array( $event, self::EVENTS, true ) ) {
 			return;
 		}
 
-		if ( null !== self::$queued_payload && self::$queued_is_milestone ) {
+		if ( null !== self::$queued_event && self::$queued_is_milestone ) {
 			return;
 		}
 
-		self::$queued_payload      = $payload;
+		self::$queued_event        = array(
+			'event'        => $event,
+			'event_meta'   => $event_meta,
+			'is_milestone' => $is_milestone,
+		);
 		self::$queued_is_milestone = $is_milestone;
 	}
 
 	/**
-	 * Read and validate the mutable counters.
+	 * Read and validate the mutable counters, merging any in-memory
+	 * pending run increments not yet flushed to wp_options.
 	 *
 	 * @return array{runs_by_channel: array<string, int>, editor_mode: string}
 	 */
@@ -761,6 +897,12 @@ final class Baton_Telemetry {
 			}
 		}
 
+		foreach ( self::$pending_run_counts as $channel => $delta ) {
+			if ( isset( $runs[ $channel ] ) ) {
+				$runs[ $channel ] += $delta;
+			}
+		}
+
 		$mode = isset( $stored['editor_mode'] ) && is_string( $stored['editor_mode'] ) && in_array( $stored['editor_mode'], array( 'canvas', 'stack' ), true )
 			? $stored['editor_mode']
 			: 'canvas';
@@ -772,15 +914,29 @@ final class Baton_Telemetry {
 	}
 
 	/**
-	 * Increment one channel's run counter.
+	 * Buffer one channel's run counter increment in memory (persisted once
+	 * at shutdown via flush_counters()).
 	 *
 	 * @param string $channel Valid run channel.
 	 */
 	private static function increment_run_counter( string $channel ): void {
-		$counters = self::get_counters();
-		++$counters['runs_by_channel'][ $channel ];
+		self::$pending_run_counts[ $channel ] = ( self::$pending_run_counts[ $channel ] ?? 0 ) + 1;
+	}
 
-		update_option( self::OPTION_COUNTERS, $counters, false );
+	/**
+	 * Utility ability slugs reported under uses_utilities (resolved lazily
+	 * when building a snapshot so utility ability classes are not autoloaded
+	 * on front-end requests).
+	 *
+	 * @return array<int, string>
+	 */
+	private static function utility_ability_slugs(): array {
+		return array(
+			Baton_Save_Output_Ability::SLUG,
+			Baton_Save_State_Ability::SLUG,
+			Baton_Load_Output_Ability::SLUG,
+			Baton_Log_Ability::SLUG,
+		);
 	}
 
 	/**
@@ -822,7 +978,8 @@ final class Baton_Telemetry {
 			)
 		);
 
-		$total_steps = 0;
+		$utility_slugs = self::utility_ability_slugs();
+		$total_steps   = 0;
 
 		foreach ( $posts as $post ) {
 			if ( ! $post instanceof WP_Post ) {
@@ -847,7 +1004,7 @@ final class Baton_Telemetry {
 						$shapes['uses_nesting'] = true;
 					}
 
-					if ( in_array( $ability, self::UTILITY_ABILITIES, true ) ) {
+					if ( in_array( $ability, $utility_slugs, true ) ) {
 						$shapes['uses_utilities'][ $ability ] = true;
 					}
 				}

@@ -47,8 +47,10 @@ trait Baton_Test_Telemetry_Trait {
 		delete_option( Baton_Telemetry::OPTION_SITE_ID );
 		delete_option( Baton_Telemetry::OPTION_MILESTONES );
 		delete_option( Baton_Telemetry::OPTION_COUNTERS );
+		delete_option( Baton_Telemetry::OPTION_PENDING_EVENT );
 		delete_transient( Baton_Telemetry::TRANSIENT_LAST_PING );
 		wp_clear_scheduled_hook( Baton_Telemetry::CRON_HOOK );
+		wp_clear_scheduled_hook( Baton_Telemetry::CRON_DISPATCH_HOOK );
 	}
 
 	/**
@@ -58,6 +60,7 @@ trait Baton_Test_Telemetry_Trait {
 		remove_all_filters( 'baton_telemetry_endpoint' );
 		remove_all_filters( 'baton_telemetry_disabled' );
 		remove_all_filters( 'baton_telemetry_default_enabled' );
+		remove_all_filters( 'baton_telemetry_defer_dispatch' );
 		remove_all_filters( 'pre_http_request' );
 	}
 

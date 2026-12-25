@@ -36,7 +36,6 @@ trait Baton_Test_Workflow_Helper_Trait {
 	 * Baton attempts save-time (save_post) ability registration.
 	 */
 	protected function expect_save_time_ability_notices(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 	}
 

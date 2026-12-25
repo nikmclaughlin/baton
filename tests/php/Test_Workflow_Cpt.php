@@ -348,7 +348,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_save_and_get_definition_round_trip(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 		$post_id = self::factory()->post->create(
 			array(
@@ -394,7 +393,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_get_definition_returns_default_when_no_meta(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 		$post_id = self::factory()->post->create(
 			array(
@@ -413,7 +411,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_get_definition_returns_default_for_non_array_meta(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
@@ -444,7 +441,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 	}
 
 	public function test_get_surfaces_handles_corrupt_entries_and_deduplicates(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
@@ -499,6 +495,71 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-42-helper' ) );
 		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-42abc' ) );
 		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-042' ) );
+	}
+
+	public function test_get_exposed_workflow_headers_returns_published_surface_matches_in_id_order(): void {
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$first_id = self::factory()->post->create(
+			array(
+				'post_type'    => Baton_Workflow_CPT::POST_TYPE,
+				'post_status'  => 'publish',
+				'post_title'   => 'First MCP',
+				'post_excerpt' => 'First excerpt',
+			)
+		);
+		Baton_Workflow_CPT::save_surfaces( $first_id, array( 'mcp', 'rest' ) );
+
+		$draft_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_status' => 'draft',
+				'post_title'  => 'Draft MCP',
+			)
+		);
+		Baton_Workflow_CPT::save_surfaces( $draft_id, array( 'mcp' ) );
+
+		$rest_only_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_status' => 'publish',
+				'post_title'  => 'REST Only',
+			)
+		);
+		Baton_Workflow_CPT::save_surfaces( $rest_only_id, array( 'rest' ) );
+
+		$second_id = self::factory()->post->create(
+			array(
+				'post_type'    => Baton_Workflow_CPT::POST_TYPE,
+				'post_status'  => 'publish',
+				'post_title'   => 'Second MCP',
+				'post_excerpt' => '',
+			)
+		);
+		Baton_Workflow_CPT::save_surfaces( $second_id, array( 'mcp' ) );
+
+		$headers = Baton_Workflow_CPT::get_exposed_workflow_headers( Baton_Workflow_CPT::SURFACE_MCP );
+
+		$this->assertSame(
+			array(
+				array(
+					'ID'           => $first_id,
+					'post_title'   => 'First MCP',
+					'post_excerpt' => 'First excerpt',
+				),
+				array(
+					'ID'           => $second_id,
+					'post_title'   => 'Second MCP',
+					'post_excerpt' => '',
+				),
+			),
+			$headers
+		);
+
+		wp_delete_post( $first_id, true );
+		wp_delete_post( $draft_id, true );
+		wp_delete_post( $rest_only_id, true );
+		wp_delete_post( $second_id, true );
 	}
 
 }

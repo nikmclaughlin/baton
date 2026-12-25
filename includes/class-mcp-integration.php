@@ -129,8 +129,8 @@ final class Baton_Mcp_Integration {
 			$config['tools'] = array();
 		}
 
-		foreach ( Baton_Workflow_CPT::get_exposed_workflows( Baton_Workflow_CPT::SURFACE_MCP ) as $post ) {
-			$tool = self::build_workflow_tool( $post );
+		foreach ( Baton_Workflow_CPT::get_exposed_workflow_headers( Baton_Workflow_CPT::SURFACE_MCP ) as $workflow ) {
+			$tool = self::build_workflow_tool( $workflow );
 			if ( null !== $tool ) {
 				$config['tools'][] = $tool;
 			}
@@ -258,16 +258,16 @@ final class Baton_Mcp_Integration {
 	 * ability is named in the description for MCP clients working with the
 	 * Abilities API or Baton's other external surfaces.
 	 *
-	 * @param WP_Post $post Workflow post.
+	 * @param array{ID: int, post_title: string, post_excerpt: string} $workflow Workflow header.
 	 * @return string
 	 */
-	private static function get_tool_description( WP_Post $post ): string {
-		$raw_summary = '' !== $post->post_excerpt
-			? $post->post_excerpt
+	private static function get_tool_description( array $workflow ): string {
+		$raw_summary = '' !== $workflow['post_excerpt']
+			? $workflow['post_excerpt']
 			: sprintf(
 				/* translators: %s: workflow title */
 				__( 'Run the Baton workflow "%s".', 'baton' ),
-				$post->post_title
+				$workflow['post_title']
 			);
 		$summary = self::normalize_tool_text( $raw_summary, self::MAX_TOOL_DESCRIPTION_CHARS );
 
@@ -275,7 +275,7 @@ final class Baton_Mcp_Integration {
 			/* translators: 1: workflow summary, 2: WordPress ability name */
 			__( '%1$s Backed by the WordPress ability %2$s; every tool call runs the workflow\'s steps in order and returns the last step\'s output.', 'baton' ),
 			$summary,
-			Baton_Workflow_Abilities::get_ability_name( (int) $post->ID )
+			Baton_Workflow_Abilities::get_ability_name( $workflow['ID'] )
 		);
 	}
 
@@ -289,11 +289,11 @@ final class Baton_Mcp_Integration {
 	 * logging — no REST dispatch, so nothing relies on Baton_External_
 	 * Execution's dispatch observation (the CLI-channel pattern).
 	 *
-	 * @param WP_Post $post Workflow post.
+	 * @param array{ID: int, post_title: string, post_excerpt: string} $workflow Workflow header.
 	 * @return object|null McpTool instance, or null when construction failed.
 	 */
-	private static function build_workflow_tool( WP_Post $post ): ?object {
-		$post_id = (int) $post->ID;
+	private static function build_workflow_tool( array $workflow ): ?object {
+		$post_id = $workflow['ID'];
 
 		// Mirror the adapter's own ability-tool construction: same input
 		// schema as the backing ability, with the empty-object properties
@@ -301,8 +301,8 @@ final class Baton_Mcp_Integration {
 		$tool = WP\MCP\Domain\Tools\McpTool::fromArray(
 			array(
 				'name'        => self::get_tool_name( $post_id ),
-				'title'       => self::normalize_tool_text( (string) $post->post_title, self::MAX_TOOL_TITLE_CHARS ),
-				'description' => self::get_tool_description( $post ),
+				'title'       => self::normalize_tool_text( $workflow['post_title'], self::MAX_TOOL_TITLE_CHARS ),
+				'description' => self::get_tool_description( $workflow ),
 				'inputSchema' => Baton_Workflow_Abilities::get_input_schema()
 					+ array( 'properties' => new stdClass() ),
 				'handler'     => static function ( $args, $context = null ) use ( $post_id ) {
