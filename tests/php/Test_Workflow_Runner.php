@@ -1445,4 +1445,309 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'loop_mismatches', $valid_report['steps'][1] );
 	}
 
+	public function test_headless_include_step_payloads_false_omits_intermediate_payloads_and_preserves_sink_output(): void {
+		// Single-sink diamond DAG: root -> (left, right) -> sink.
+		// Verifies liveness pruning keeps root alive until BOTH left & right finish,
+		// omits non-sink input/output, and preserves sink output for extract_workflow_output().
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 'root',
+					'ability' => 'baton-test/echo',
+					'input'   => array(
+						'a' => 'alpha',
+						'b' => 'beta',
+					),
+				),
+				array(
+					'id'             => 'left',
+					'ability'        => 'baton-test/echo',
+					'input'          => array(),
+					'input_mappings' => array(
+						array(
+							'source' => 'root',
+							'path'   => 'a',
+							'target' => 'val',
+						),
+					),
+				),
+				array(
+					'id'      => 'right',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'val' => 'from-{{steps.root.b}}' ),
+				),
+				array(
+					'id'             => 'sink',
+					'ability'        => 'baton-test/echo',
+					'input'          => array(),
+					'input_mappings' => array(
+						array(
+							'source' => 'left',
+							'path'   => 'val',
+							'target' => 'l',
+						),
+						array(
+							'source' => 'right',
+							'path'   => 'val',
+							'target' => 'r',
+						),
+					),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 'root' ),
+				array( 'source' => 'root', 'target' => 'left' ),
+				array( 'source' => 'root', 'target' => 'right' ),
+				array( 'source' => 'left', 'target' => 'sink' ),
+				array( 'source' => 'right', 'target' => 'sink' ),
+			),
+		);
+
+		$full_report     = Baton_Workflow_Runner::run( $definition );
+		$headless_report = Baton_Workflow_Runner::run(
+			$definition,
+			0,
+			array(),
+			array( 'include_step_payloads' => false )
+		);
+
+		$this->assertTrue( $headless_report['success'], (string) ( $headless_report['error'] ?? '' ) );
+		$this->assertCount( 4, $headless_report['steps'] );
+
+		// Non-sink steps omit both input and output; sink step omits input and keeps output.
+		for ( $i = 0; $i < 3; ++$i ) {
+			$this->assertArrayNotHasKey( 'input', $headless_report['steps'][ $i ] );
+			$this->assertArrayNotHasKey( 'output', $headless_report['steps'][ $i ] );
+		}
+		$this->assertArrayNotHasKey( 'input', $headless_report['steps'][3] );
+		$this->assertArrayHasKey( 'output', $headless_report['steps'][3] );
+
+		$this->assertSame(
+			Baton_Workflow_Runner::extract_workflow_output( $full_report, $definition ),
+			Baton_Workflow_Runner::extract_workflow_output( $headless_report, $definition )
+		);
+		$this->assertSame(
+			array(
+				'l' => 'alpha',
+				'r' => 'from-beta',
+			),
+			Baton_Workflow_Runner::extract_workflow_output( $headless_report, $definition )
+		);
+	}
+
+	public function test_headless_multi_sink_preserves_all_sink_outputs(): void {
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 'seed',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'v' => 7 ),
+				),
+				array(
+					'id'             => 'sink_a',
+					'ability'        => 'baton-test/multiply',
+					'input'          => array( 'factor' => 2 ),
+					'input_mappings' => array(
+						array(
+							'source' => 'seed',
+							'path'   => 'v',
+							'target' => 'number',
+						),
+					),
+				),
+				array(
+					'id'             => 'sink_b',
+					'ability'        => 'baton-test/multiply',
+					'input'          => array( 'factor' => 3 ),
+					'input_mappings' => array(
+						array(
+							'source' => 'seed',
+							'path'   => 'v',
+							'target' => 'number',
+						),
+					),
+				),
+			),
+			'edges' => array(
+				array( 'source' => 'input', 'target' => 'seed' ),
+				array( 'source' => 'seed', 'target' => 'sink_a' ),
+				array( 'source' => 'seed', 'target' => 'sink_b' ),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run(
+			$definition,
+			0,
+			array(),
+			array( 'include_step_payloads' => false )
+		);
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertArrayNotHasKey( 'output', $report['steps'][0] );
+		$this->assertArrayHasKey( 'output', $report['steps'][1] );
+		$this->assertArrayHasKey( 'output', $report['steps'][2] );
+
+		$output = Baton_Workflow_Runner::extract_workflow_output( $report, $definition );
+		$this->assertSame(
+			array(
+				'sink_a' => array( 'result' => 14 ),
+				'sink_b' => array( 'result' => 21 ),
+			),
+			$output
+		);
+	}
+
+	public function test_workflow_abilities_run_workflow_uses_headless_mode(): void {
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_title'  => 'Headless Ability Workflow',
+				'post_status' => 'publish',
+			)
+		);
+
+		Baton_Workflow_CPT::save_definition(
+			$post_id,
+			array(
+				'steps' => array(
+					array(
+						'id'      => 's1',
+						'ability' => 'baton-test/echo',
+						'input'   => array( 'msg' => 'hi' ),
+					),
+					array(
+						'id'             => 's2',
+						'ability'        => 'baton-test/uppercase',
+						'input'          => array(),
+						'input_mappings' => array(
+							array(
+								'source' => 'previous',
+								'path'   => 'msg',
+								'target' => '',
+							),
+						),
+					),
+				),
+			)
+		);
+
+		$res = Baton_Workflow_Abilities::run_workflow( $post_id );
+
+		$this->assertTrue( $res['report']['success'] );
+		$this->assertSame( 'HI', $res['output'] );
+		$this->assertArrayNotHasKey( 'input', $res['report']['steps'][0] );
+		$this->assertArrayNotHasKey( 'output', $res['report']['steps'][0] );
+		$this->assertArrayNotHasKey( 'input', $res['report']['steps'][1] );
+		$this->assertSame( 'HI', $res['report']['steps'][1]['output'] );
+
+		wp_delete_post( $post_id, true );
+	}
+
+	public function test_liveness_pruning_keeps_memory_bounded_in_long_headless_chain(): void {
+		$payload = str_repeat( 'A', 262144 ); // 256 KiB.
+		$steps   = array(
+			array(
+				'id'      => 's0',
+				'ability' => 'baton-test/echo',
+				'input'   => array( 'blob' => $payload ),
+			),
+		);
+		for ( $i = 1; $i < 25; ++$i ) {
+			$steps[] = array(
+				'id'                  => 's' . $i,
+				'ability'             => 'baton-test/echo',
+				'input'               => array( 'step' => $i ),
+				'use_previous_output' => true,
+			);
+		}
+
+		$definition = array( 'steps' => $steps );
+
+		gc_collect_cycles();
+		$before = memory_get_usage();
+		$report = Baton_Workflow_Runner::run(
+			$definition,
+			0,
+			array(),
+			array( 'include_step_payloads' => false )
+		);
+		$after  = memory_get_usage();
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$output = Baton_Workflow_Runner::extract_workflow_output( $report, $definition );
+		$this->assertSame( 24, $output['step'] );
+		$this->assertSame( 262144, strlen( (string) $output['blob'] ) );
+		// 25 steps * 256 KiB = 6.25 MiB if retained; with pruning, retained delta is ~< 2 MiB.
+		$this->assertLessThan( 3 * 1024 * 1024, $after - $before );
+	}
+
+	public function test_loop_hoisted_coercion_handles_static_and_loop_fields_and_nested_workflow_loop(): void {
+		// Static field `tag` (int 99 -> string "99") + loop field `text` (ints -> strings).
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 'loop_coerce',
+					'ability' => 'baton-test/append-tag',
+					'input'   => array(
+						'text' => array( 10, 20, 30 ),
+						'tag'  => 99,
+					),
+					'loop'    => array( 'field' => 'text' ),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+		$this->assertSame(
+			array(
+				array( 'text' => '10 [99]' ),
+				array( 'text' => '20 [99]' ),
+				array( 'text' => '30 [99]' ),
+			),
+			$report['steps'][0]['output']
+		);
+
+		// Looped nested workflow exercises per-run nested definition + graph cache.
+		$inner_id = $this->create_nested_workflow(
+			array(
+				'steps' => array(
+					array(
+						'id'      => 'mul',
+						'ability' => 'baton-test/multiply',
+						'input'   => array( 'factor' => 5 ),
+					),
+				),
+			)
+		);
+
+		$outer = array(
+			'steps' => array(
+				array(
+					'id'      => 'call_nested',
+					'ability' => 'baton/workflow-' . $inner_id,
+					'input'   => array( 'number' => array( 2, 4, 6 ) ),
+					'loop'    => array( 'field' => 'number' ),
+				),
+			),
+		);
+
+		$outer_report = Baton_Workflow_Runner::run( $outer );
+		$this->assertTrue( $outer_report['success'], (string) ( $outer_report['error'] ?? '' ) );
+		$this->assertSame(
+			array(
+				array( 'result' => 10 ),
+				array( 'result' => 20 ),
+				array( 'result' => 30 ),
+			),
+			$outer_report['steps'][0]['output']
+		);
+
+		wp_delete_post( $inner_id, true );
+	}
+
 }

@@ -56,6 +56,27 @@ final class Baton_Workflow_Runner {
 	private static $active_step_executions = 0;
 
 	/**
+	 * Per-root-run cache of nested workflow definitions and analyzed graphs
+	 * keyed by nested workflow post ID. Cleared when the root run finishes.
+	 *
+	 * @var array<int, array{definition: array<string, mixed>, graph: array<string, mixed>}>
+	 */
+	private static $nested_workflow_cache = array();
+
+	/**
+	 * Bounded cache of terminal (sink) step IDs keyed by run_id so
+	 * extract_workflow_output() can avoid re-analyzing the workflow graph.
+	 *
+	 * @var array<string, array<int, string>>
+	 */
+	private static $run_sinks_by_id = array();
+
+	/**
+	 * Maximum entries retained in $run_sinks_by_id.
+	 */
+	private const MAX_RUN_SINKS_CACHE = 16;
+
+	/**
 	 * Register lifecycle guards.
 	 */
 	public static function register(): void {
@@ -70,6 +91,21 @@ final class Baton_Workflow_Runner {
 		self::$active_workflow_stack  = array();
 		self::$active_run_depth       = 0;
 		self::$active_step_executions = 0;
+		self::$nested_workflow_cache  = array();
+		self::$run_sinks_by_id        = array();
+	}
+
+	/**
+	 * Record a run's sink step IDs in a bounded cache for extract_workflow_output().
+	 *
+	 * @param string             $run_id Run UUID.
+	 * @param array<int, string> $sinks  Terminal sink step IDs.
+	 */
+	private static function remember_run_sinks( string $run_id, array $sinks ): void {
+		if ( count( self::$run_sinks_by_id ) >= self::MAX_RUN_SINKS_CACHE ) {
+			array_shift( self::$run_sinks_by_id );
+		}
+		self::$run_sinks_by_id[ $run_id ] = $sinks;
 	}
 
 	/**
@@ -78,9 +114,10 @@ final class Baton_Workflow_Runner {
 	 * @param array<string, mixed> $definition      Workflow definition.
 	 * @param int                  $workflow_id     Optional workflow post ID for hooks.
 	 * @param array<int, int>      $workflow_stack  Post IDs in the current nested workflow chain.
+	 * @param array<string, mixed> $options         Optional runner options (`include_step_payloads`, `graph`).
 	 * @return array<string, mixed>
 	 */
-	public static function run( array $definition, int $workflow_id = 0, array $workflow_stack = array() ): array {
+	public static function run( array $definition, int $workflow_id = 0, array $workflow_stack = array(), array $options = array() ): array {
 		$definition = wp_parse_args( $definition, Baton_Workflow_CPT::default_definition() );
 
 		$run_id = wp_generate_uuid4();
@@ -125,14 +162,17 @@ final class Baton_Workflow_Runner {
 		++self::$active_run_depth;
 
 		try {
-			return self::run_internal( $definition, $workflow_id, $workflow_stack, $run_id );
+			return self::run_internal( $definition, $workflow_id, $workflow_stack, $run_id, $options );
 		} finally {
 			if ( $pushed_active ) {
 				array_pop( self::$active_workflow_stack );
 			}
 			--self::$active_run_depth;
 			if ( self::$active_run_depth <= 0 ) {
-				self::reset_runtime_state();
+				self::$active_workflow_stack  = array();
+				self::$active_run_depth       = 0;
+				self::$active_step_executions = 0;
+				self::$nested_workflow_cache  = array();
 			}
 		}
 	}
@@ -144,11 +184,13 @@ final class Baton_Workflow_Runner {
 	 * @param int                  $workflow_id    Workflow post ID.
 	 * @param array<int, int>      $workflow_stack Active workflow stack.
 	 * @param string               $run_id         Generated run UUID.
+	 * @param array<string, mixed> $options        Optional runner options (`include_step_payloads`, `graph`).
 	 * @return array<string, mixed>
 	 */
-	private static function run_internal( array $definition, int $workflow_id, array $workflow_stack, string $run_id ): array {
-		$steps         = $definition['steps'] ?? array();
-		$initial_input = is_array( $definition['initial_input'] ?? null ) ? $definition['initial_input'] : array();
+	private static function run_internal( array $definition, int $workflow_id, array $workflow_stack, string $run_id, array $options = array() ): array {
+		$steps                 = $definition['steps'] ?? array();
+		$initial_input         = is_array( $definition['initial_input'] ?? null ) ? $definition['initial_input'] : array();
+		$include_step_payloads = ! array_key_exists( 'include_step_payloads', $options ) || (bool) $options['include_step_payloads'];
 
 		$report = array(
 			'success' => true,
@@ -162,7 +204,15 @@ final class Baton_Workflow_Runner {
 			return $report;
 		}
 
-		$graph = Baton_Workflow_Graph::analyze( $definition );
+		if (
+			isset( $options['graph'] )
+			&& is_array( $options['graph'] )
+			&& isset( $options['graph']['order'], $options['graph']['sinks'], $options['graph']['has_cycle'] )
+		) {
+			$graph = $options['graph'];
+		} else {
+			$graph = Baton_Workflow_Graph::analyze( $definition );
+		}
 
 		if ( $graph['has_cycle'] ) {
 			$report['success'] = false;
@@ -170,13 +220,91 @@ final class Baton_Workflow_Runner {
 			return $report;
 		}
 
-		$all_step_ids    = array_values( $graph['ids_by_index'] );
-		$outputs_by_step = array();
-		$looped_step_ids = array();
-		$topo_pos        = array();
+		self::remember_run_sinks( $run_id, $graph['sinks'] );
+
+		$all_step_ids     = array_values( $graph['ids_by_index'] );
+		$all_step_ids_map = array_fill_keys( $all_step_ids, true );
+		$sink_set         = array_fill_keys( $graph['sinks'], true );
+		$outputs_by_step  = array();
+		$looped_step_ids  = array();
+		$topo_pos         = array();
 		foreach ( $graph['order'] as $pos => $ordered_id ) {
 			$topo_pos[ $ordered_id ] = $pos;
 		}
+
+		// Pre-sanitize step mappings once and compute static downstream-consumer
+		// reference counts so intermediate step outputs can be freed as soon as
+		// their last consumer finishes.
+		$mappings_by_step    = array();
+		$deps_by_step        = array();
+		$remaining_consumers = array();
+
+		foreach ( $graph['order'] as $step_id ) {
+			$index = $graph['index_by_id'][ $step_id ];
+			$step  = $steps[ $index ] ?? null;
+			if ( ! is_array( $step ) ) {
+				$mappings_by_step[ $step_id ] = array();
+				$deps_by_step[ $step_id ]     = array();
+				continue;
+			}
+
+			$parent_ids  = $graph['parents'][ $step_id ] ?? array();
+			$last_parent = ! empty( $parent_ids ) ? $parent_ids[ count( $parent_ids ) - 1 ] : '';
+			$mappings    = Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array(), array(), $all_step_ids_map );
+			$mappings    = self::sort_mappings_for_step( $mappings, $parent_ids, $topo_pos );
+
+			$mappings_by_step[ $step_id ] = $mappings;
+
+			$step_pos = $topo_pos[ $step_id ];
+			$dep_set  = array();
+
+			if ( '' !== $last_parent && isset( $topo_pos[ $last_parent ] ) && $topo_pos[ $last_parent ] < $step_pos ) {
+				$dep_set[ $last_parent ] = true;
+			}
+
+			foreach ( $mappings as $mapping ) {
+				$source = $mapping['source'] ?? 'previous';
+				if ( 'initial' === $source ) {
+					continue;
+				}
+				$dep_id = ( 'previous' === $source || '' === $source ) ? $last_parent : $source;
+				if ( '' !== $dep_id && isset( $topo_pos[ $dep_id ] ) && $topo_pos[ $dep_id ] < $step_pos ) {
+					$dep_set[ $dep_id ] = true;
+				}
+			}
+
+			$static_for_liveness = $step['input'] ?? null;
+			if ( null !== $static_for_liveness && array() !== $static_for_liveness ) {
+				$tokens = self::collect_template_tokens( $static_for_liveness );
+				foreach ( $tokens as $token ) {
+					$root = $token['root'];
+					if ( 'previous' === $root ) {
+						$dep_id = $last_parent;
+					} elseif ( 'steps' === $root ) {
+						$raw_path = $token['raw_path'];
+						$dot_pos  = strpos( $raw_path, '.' );
+						$dep_id   = false !== $dot_pos ? substr( $raw_path, 0, $dot_pos ) : $raw_path;
+					} else {
+						continue;
+					}
+
+					if ( '' !== $dep_id && isset( $topo_pos[ $dep_id ] ) && $topo_pos[ $dep_id ] < $step_pos ) {
+						$dep_set[ $dep_id ] = true;
+					}
+				}
+			}
+
+			$deps_by_step[ $step_id ] = array_keys( $dep_set );
+			foreach ( $deps_by_step[ $step_id ] as $dep_id ) {
+				if ( ! isset( $remaining_consumers[ $dep_id ] ) ) {
+					$remaining_consumers[ $dep_id ] = 0;
+				}
+				++$remaining_consumers[ $dep_id ];
+			}
+		}
+
+		$max_iterations       = max( 1, (int) apply_filters( 'baton_max_loop_iterations', self::MAX_LOOP_ITERATIONS ) );
+		$max_total_executions = max( 1, (int) apply_filters( 'baton_max_total_step_executions', self::MAX_TOTAL_STEP_EXECUTIONS ) );
 
 		foreach ( $graph['order'] as $step_id ) {
 			$index = $graph['index_by_id'][ $step_id ];
@@ -190,8 +318,8 @@ final class Baton_Workflow_Runner {
 			$static_input = $step['input'] ?? array();
 			$use_previous = ! empty( $step['use_previous_output'] );
 			$parent_ids   = $graph['parents'][ $step_id ] ?? array();
-			$mappings     = Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array(), $all_step_ids );
-			$mappings     = self::sort_mappings_for_step( $mappings, $parent_ids, $topo_pos );
+			$mappings     = $mappings_by_step[ $step_id ];
+			$is_sink      = isset( $sink_set[ $step_id ] );
 
 			$step_report = array(
 				'index'   => (int) $index,
@@ -235,6 +363,11 @@ final class Baton_Workflow_Runner {
 				? $initial_input
 				: array();
 
+			$unresolved_paths = array(
+				'mappings'  => array(),
+				'templates' => array(),
+			);
+
 			$resolved = self::resolve_step_input(
 				$static_input,
 				$use_previous,
@@ -243,7 +376,8 @@ final class Baton_Workflow_Runner {
 				$mappings,
 				$input_schema,
 				$outputs_by_step,
-				$initial_input
+				$initial_input,
+				$unresolved_paths
 			);
 
 			// Runner-filled execution context (run_id, workflow_id, step_id)
@@ -253,42 +387,46 @@ final class Baton_Workflow_Runner {
 			$author_static_input = is_array( $static_input ) ? $static_input : array();
 			$resolved['input']   = self::inject_step_context( $ability, $resolved['input'], $run_id, $workflow_id, $step_id, $author_static_input );
 
-			$step_report['input']    = $resolved['input'];
+			if ( $include_step_payloads ) {
+				$step_report['input'] = $resolved['input'];
+			}
 			$step_report['warnings'] = $resolved['warnings'];
 
-			$loop_mismatches = self::detect_loop_path_mismatches(
-				$static_input,
-				$mappings,
-				$parent_ids,
-				$looped_step_ids,
-				$outputs_by_step,
-				$graph['index_by_id'],
-				Baton_Input_Mapper::is_scalar_input_schema( $input_schema )
-			);
+			if ( ! empty( $unresolved_paths['mappings'] ) || ! empty( $unresolved_paths['templates'] ) ) {
+				$loop_mismatches = self::detect_loop_path_mismatches(
+					$unresolved_paths['templates'],
+					$unresolved_paths['mappings'],
+					$parent_ids,
+					$looped_step_ids,
+					$outputs_by_step,
+					$graph['index_by_id'],
+					Baton_Input_Mapper::is_scalar_input_schema( $input_schema )
+				);
 
-			if ( ! empty( $loop_mismatches ) ) {
-				$step_report['loop_mismatches'] = $loop_mismatches;
-				$seen_loop_hints                = array();
-				foreach ( $loop_mismatches as $mismatch ) {
-					$hint_key = $mismatch['upstream_step_id'] . ':' . $mismatch['reason'];
-					if ( isset( $seen_loop_hints[ $hint_key ] ) ) {
-						continue;
-					}
-					$seen_loop_hints[ $hint_key ] = true;
-					$upstream_num                 = (int) $mismatch['upstream_step_index'] + 1;
+				if ( ! empty( $loop_mismatches ) ) {
+					$step_report['loop_mismatches'] = $loop_mismatches;
+					$seen_loop_hints                = array();
+					foreach ( $loop_mismatches as $mismatch ) {
+						$hint_key = $mismatch['upstream_step_id'] . ':' . $mismatch['reason'];
+						if ( isset( $seen_loop_hints[ $hint_key ] ) ) {
+							continue;
+						}
+						$seen_loop_hints[ $hint_key ] = true;
+						$upstream_num                 = (int) $mismatch['upstream_step_index'] + 1;
 
-					if ( 'missing_loop_prefix' === $mismatch['reason'] ) {
-						$step_report['warnings'][] = sprintf(
-							/* translators: %d: 1-based upstream step number */
-							__( 'Step %d loops, so this step must choose between acting on the first item or each iteration of that loop.', 'baton' ),
-							$upstream_num
-						);
-					} else {
-						$step_report['warnings'][] = sprintf(
-							/* translators: %d: 1-based upstream step number */
-							__( 'Step %d no longer loops, so this step should use its single result instead.', 'baton' ),
-							$upstream_num
-						);
+						if ( 'missing_loop_prefix' === $mismatch['reason'] ) {
+							$step_report['warnings'][] = sprintf(
+								/* translators: %d: 1-based upstream step number */
+								__( 'Step %d loops, so this step must choose between acting on the first item or each iteration of that loop.', 'baton' ),
+								$upstream_num
+							);
+						} else {
+							$step_report['warnings'][] = sprintf(
+								/* translators: %d: 1-based upstream step number */
+								__( 'Step %d no longer loops, so this step should use its single result instead.', 'baton' ),
+								$upstream_num
+							);
+						}
 					}
 				}
 			}
@@ -303,9 +441,6 @@ final class Baton_Workflow_Runner {
 			if ( '' !== $loop_field && is_array( $resolved['input'] ) ) {
 				$loop_array = Baton_Input_Mapper::get_value_at_path( $resolved['input'], $loop_field );
 			}
-
-			$max_iterations       = max( 1, (int) apply_filters( 'baton_max_loop_iterations', self::MAX_LOOP_ITERATIONS ) );
-			$max_total_executions = max( 1, (int) apply_filters( 'baton_max_total_step_executions', self::MAX_TOTAL_STEP_EXECUTIONS ) );
 
 			if ( '' !== $loop_field && is_array( $loop_array ) && self::is_sequential_list( $loop_array ) ) {
 				$looped_step_ids[ $step_id ] = true;
@@ -329,15 +464,50 @@ final class Baton_Workflow_Runner {
 						__( 'Loop field "%s" is empty; step skipped.', 'baton' ),
 						$loop_field
 					);
-					$step_report['success']      = true;
-					$step_report['output']       = array();
-					$step_report['loop']         = array(
+					$step_report['success'] = true;
+					if ( $include_step_payloads || $is_sink ) {
+						$step_report['output'] = array();
+					}
+					$step_report['loop'] = array(
 						'field'      => $loop_field,
 						'iterations' => 0,
 					);
-					$report['steps'][]           = $step_report;
-					$outputs_by_step[ $step_id ] = array();
+					$report['steps'][]   = $step_report;
+					self::store_step_output( $step_id, array(), $remaining_consumers, $sink_set, $outputs_by_step );
+					self::release_upstream_outputs( $deps_by_step[ $step_id ], $remaining_consumers, $sink_set, $outputs_by_step );
+					unset( $previous_output, $resolved );
 					continue;
+				}
+
+				// Pre-split the loop field path and hoist static-field schema
+				// coercion outside the iteration loop so each iteration only
+				// coerces the current loop element.
+				$loop_segments = array();
+				foreach ( explode( '.', $loop_field ) as $seg ) {
+					if ( '' !== $seg ) {
+						$loop_segments[] = $seg;
+					}
+				}
+				$is_single_segment  = ( 1 === count( $loop_segments ) );
+				$single_loop_key    = $is_single_segment ? $loop_segments[0] : '';
+				$is_nested_workflow = ( null !== Baton_Workflow_Abilities::parse_workflow_ability_id( $ability_slug ) );
+				$can_hoist_coercion = ! $is_nested_workflow && (
+					empty( $input_schema )
+					|| in_array( 'object', Baton_Schema_Paths::extract_non_null_types( $input_schema ), true )
+				);
+
+				$base_input      = $resolved['input'];
+				$loop_sub_schema = null;
+				$loop_depth      = count( $loop_segments );
+
+				if ( $can_hoist_coercion && ! empty( $input_schema ) ) {
+					$loop_sub_schema = self::resolve_sub_schema( $input_schema, $loop_segments );
+					if ( $is_single_segment ) {
+						$base_input[ $single_loop_key ] = null;
+					} else {
+						self::set_value_at_segments( $base_input, $loop_segments, null );
+					}
+					$base_input = self::coerce_input_for_schema( $base_input, $input_schema );
 				}
 
 				// Iterate over each element in the loop array.
@@ -363,8 +533,16 @@ final class Baton_Workflow_Runner {
 					}
 					++self::$active_step_executions;
 
-					$iteration_input = $resolved['input'];
-					Baton_Input_Mapper::set_value_at_path( $iteration_input, $loop_field, $element );
+					$iteration_input = $base_input;
+					$iter_element    = ( $can_hoist_coercion && null !== $loop_sub_schema )
+						? self::coerce_input_for_schema( $element, $loop_sub_schema, $loop_depth )
+						: $element;
+
+					if ( $is_single_segment ) {
+						$iteration_input[ $single_loop_key ] = $iter_element;
+					} else {
+						self::set_value_at_segments( $iteration_input, $loop_segments, $iter_element );
+					}
 
 					/**
 					 * Fires before a workflow step executes.
@@ -376,7 +554,11 @@ final class Baton_Workflow_Runner {
 					 */
 					do_action( 'baton_before_step', $workflow_id, (int) $index, $iteration_input, $step );
 
-					$iter_result = self::execute_step( $ability_slug, $ability, $iteration_input, $workflow_stack );
+					if ( $can_hoist_coercion ) {
+						$iter_result = self::execute_ability( $ability, $iteration_input, true, $input_schema );
+					} else {
+						$iter_result = self::execute_step( $ability_slug, $ability, $iteration_input, $workflow_stack, $input_schema );
+					}
 
 					if ( is_wp_error( $iter_result ) ) {
 						$step_report['error'] = $iter_result->get_error_message();
@@ -409,14 +591,18 @@ final class Baton_Workflow_Runner {
 					break;
 				}
 
-				$step_report['success']      = true;
-				$step_report['output']       = $outputs;
-				$step_report['loop']         = array(
+				$step_report['success'] = true;
+				if ( $include_step_payloads || $is_sink ) {
+					$step_report['output'] = $outputs;
+				}
+				$step_report['loop'] = array(
 					'field'      => $loop_field,
 					'iterations' => count( $outputs ),
 				);
-				$report['steps'][]           = $step_report;
-				$outputs_by_step[ $step_id ] = $outputs;
+				$report['steps'][]   = $step_report;
+				self::store_step_output( $step_id, $outputs, $remaining_consumers, $sink_set, $outputs_by_step );
+				self::release_upstream_outputs( $deps_by_step[ $step_id ], $remaining_consumers, $sink_set, $outputs_by_step );
+				unset( $previous_output, $resolved, $base_input, $loop_array, $outputs );
 				continue;
 			} elseif ( '' !== $loop_field ) {
 				// Loop configured but field is not a sequential list — fall back to single execution.
@@ -442,7 +628,7 @@ final class Baton_Workflow_Runner {
 			++self::$active_step_executions;
 			do_action( 'baton_before_step', $workflow_id, (int) $index, $resolved['input'], $step );
 
-			$result = self::execute_step( $ability_slug, $ability, $resolved['input'], $workflow_stack );
+			$result = self::execute_step( $ability_slug, $ability, $resolved['input'], $workflow_stack, $input_schema );
 
 			if ( is_wp_error( $result ) ) {
 				$step_report['error'] = $result->get_error_message();
@@ -452,15 +638,127 @@ final class Baton_Workflow_Runner {
 				break;
 			}
 
-			$step_report['success']      = true;
-			$step_report['output']       = $result;
-			$report['steps'][]           = $step_report;
-			$outputs_by_step[ $step_id ] = $result;
+			$step_report['success'] = true;
+			if ( $include_step_payloads || $is_sink ) {
+				$step_report['output'] = $result;
+			}
+			$report['steps'][] = $step_report;
+			self::store_step_output( $step_id, $result, $remaining_consumers, $sink_set, $outputs_by_step );
 
 			do_action( 'baton_after_step', $workflow_id, (int) $index, $resolved['input'], $result, $step );
+
+			self::release_upstream_outputs( $deps_by_step[ $step_id ], $remaining_consumers, $sink_set, $outputs_by_step );
+			unset( $previous_output, $resolved, $result );
 		}
 
 		return $report;
+	}
+
+	/**
+	 * Retain a step's output in $outputs_by_step only if it is a sink or still
+	 * has downstream consumer steps.
+	 *
+	 * @param string               $step_id             Completed step ID.
+	 * @param mixed                $output              Step output.
+	 * @param array<string, int>   $remaining_consumers Downstream consumer counts.
+	 * @param array<string, bool>  $sink_set            Set of terminal sink step IDs.
+	 * @param array<string, mixed> $outputs_by_step     Live step outputs map (by reference).
+	 */
+	private static function store_step_output(
+		string $step_id,
+		$output,
+		array $remaining_consumers,
+		array $sink_set,
+		array &$outputs_by_step
+	): void {
+		if ( isset( $sink_set[ $step_id ] ) || ( $remaining_consumers[ $step_id ] ?? 0 ) > 0 ) {
+			$outputs_by_step[ $step_id ] = $output;
+		}
+	}
+
+	/**
+	 * Decrement downstream consumer reference counts for a completed step's
+	 * upstream dependencies and free any non-sink outputs whose count hits 0.
+	 *
+	 * @param array<int, string>   $dep_ids             Upstream step IDs consumed by the completed step.
+	 * @param array<string, int>   $remaining_consumers Downstream consumer counts (by reference).
+	 * @param array<string, bool>  $sink_set            Set of terminal sink step IDs.
+	 * @param array<string, mixed> $outputs_by_step     Live step outputs map (by reference).
+	 */
+	private static function release_upstream_outputs(
+		array $dep_ids,
+		array &$remaining_consumers,
+		array $sink_set,
+		array &$outputs_by_step
+	): void {
+		foreach ( $dep_ids as $dep_id ) {
+			if ( ! isset( $remaining_consumers[ $dep_id ] ) ) {
+				continue;
+			}
+			--$remaining_consumers[ $dep_id ];
+			if ( $remaining_consumers[ $dep_id ] <= 0 && ! isset( $sink_set[ $dep_id ] ) ) {
+				unset( $outputs_by_step[ $dep_id ] );
+			}
+		}
+	}
+
+	/**
+	 * Resolve the JSON Schema fragment for a pre-split dot-path inside an
+	 * object schema (used to hoist static-field coercion out of step loops).
+	 *
+	 * @param array<string, mixed> $schema   Root input schema.
+	 * @param array<int, string>   $segments Pre-split field path segments.
+	 * @return array<string, mixed>|null Sub-schema or null when not declared.
+	 */
+	private static function resolve_sub_schema( array $schema, array $segments ): ?array {
+		$current = $schema;
+		$depth   = 0;
+
+		foreach ( $segments as $segment ) {
+			if ( $depth >= self::MAX_COERCE_DEPTH ) {
+				return null;
+			}
+			$non_null_types = Baton_Schema_Paths::extract_non_null_types( $current );
+			if (
+				! in_array( 'object', $non_null_types, true )
+				|| ! isset( $current['properties'][ $segment ] )
+				|| ! is_array( $current['properties'][ $segment ] )
+			) {
+				return null;
+			}
+			$current = $current['properties'][ $segment ];
+			++$depth;
+		}
+
+		return $current;
+	}
+
+	/**
+	 * Set a value at a pre-split segment path inside an array.
+	 *
+	 * @param array<string, mixed> $input    Target array (by reference).
+	 * @param array<int, string>   $segments Pre-split non-empty path segments.
+	 * @param mixed                $value    Value to assign.
+	 */
+	private static function set_value_at_segments( array &$input, array $segments, $value ): void {
+		$count = count( $segments );
+		if ( 0 === $count || $count > Baton_Input_Mapper::MAX_PATH_SEGMENTS ) {
+			return;
+		}
+
+		$current = &$input;
+		$last    = $count - 1;
+		for ( $i = 0; $i < $count; ++$i ) {
+			$segment = $segments[ $i ];
+			if ( $i === $last ) {
+				$current[ $segment ] = $value;
+				return;
+			}
+			if ( ! isset( $current[ $segment ] ) || ! is_array( $current[ $segment ] ) ) {
+				$current[ $segment ] = array();
+			}
+			$current = &$current[ $segment ];
+		}
 	}
 
 	/**
@@ -492,8 +790,13 @@ final class Baton_Workflow_Runner {
 			}
 		}
 
-		$graph = Baton_Workflow_Graph::analyze( $definition );
-		$sinks = $graph['sinks'];
+		$run_id = isset( $report['run_id'] ) && is_string( $report['run_id'] ) ? $report['run_id'] : '';
+		if ( '' !== $run_id && isset( self::$run_sinks_by_id[ $run_id ] ) ) {
+			$sinks = self::$run_sinks_by_id[ $run_id ];
+		} else {
+			$graph = Baton_Workflow_Graph::analyze( $definition );
+			$sinks = $graph['sinks'];
+		}
 
 		if ( 1 === count( $sinks ) && array_key_exists( $sinks[0], $outputs_by_step ) ) {
 			return $outputs_by_step[ $sinks[0] ];
@@ -634,14 +937,15 @@ final class Baton_Workflow_Runner {
 	/**
 	 * Resolve input for a step.
 	 *
-	 * @param mixed                             $static_input           Static step input.
-	 * @param bool                              $use_previous           Whether to merge previous output.
-	 * @param mixed                             $previous_output        Previous step output.
-	 * @param array<string, mixed>              $initial_input          Workflow initial input (for steps wired from input).
-	 * @param array<int, array<string, string>> $mappings               Field-level input mappings.
-	 * @param array<string, mixed>              $input_schema           Ability input schema.
-	 * @param array<string, mixed>              $outputs_by_step        Upstream step outputs keyed by step ID.
-	 * @param array<string, mixed>|null         $template_initial_input Optional workflow-level initial input for `{{initial.*}}` template tokens.
+	 * @param mixed                                                                                                                                $static_input           Static step input.
+	 * @param bool                                                                                                                                 $use_previous           Whether to merge previous output.
+	 * @param mixed                                                                                                                                $previous_output        Previous step output.
+	 * @param array<string, mixed>                                                                                                                 $initial_input          Workflow initial input (for steps wired from input).
+	 * @param array<int, array<string, string>>                                                                                                    $mappings               Field-level input mappings.
+	 * @param array<string, mixed>                                                                                                                 $input_schema           Ability input schema.
+	 * @param array<string, mixed>                                                                                                                 $outputs_by_step        Upstream step outputs keyed by step ID.
+	 * @param array<string, mixed>|null                                                                                                            $template_initial_input Optional workflow-level initial input for `{{initial.*}}` template tokens.
+	 * @param array{mappings: array<int, array<string, string>>, templates: array<int, array{field: string, root: string, raw_path: string}>}|null $unresolved_paths Optional collector for unresolved/empty-array upstream paths.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_step_input(
@@ -652,11 +956,14 @@ final class Baton_Workflow_Runner {
 		array $mappings = array(),
 		array $input_schema = array(),
 		array $outputs_by_step = array(),
-		?array $template_initial_input = null
+		?array $template_initial_input = null,
+		?array &$unresolved_paths = null
 	): array {
-		$warnings         = array();
-		$has_mappings     = ! empty( $mappings );
-		$template_initial = null !== $template_initial_input ? $template_initial_input : $initial_input;
+		$warnings             = array();
+		$has_mappings         = ! empty( $mappings );
+		$template_initial     = null !== $template_initial_input ? $template_initial_input : $initial_input;
+		$unresolved_templates = null !== $unresolved_paths ? array() : null;
+		$unresolved_mappings  = null !== $unresolved_paths ? array() : null;
 
 		// Interpolate Baton template tokens in author-written static step.input
 		// values before merging Data Filters or upstream payloads so runtime data
@@ -665,10 +972,16 @@ final class Baton_Workflow_Runner {
 			$static_input,
 			$previous_output,
 			$template_initial,
-			$outputs_by_step
+			$outputs_by_step,
+			0,
+			$unresolved_templates
 		);
 		$static_input = $interpolated['input'];
 		$warnings     = array_merge( $warnings, $interpolated['warnings'] );
+
+		if ( null !== $unresolved_paths && null !== $unresolved_templates ) {
+			$unresolved_paths['templates'] = $unresolved_templates;
+		}
 
 		if ( Baton_Input_Mapper::is_scalar_input_schema( $input_schema ) ) {
 			$resolved = Baton_Input_Mapper::resolve_scalar_input(
@@ -676,8 +989,13 @@ final class Baton_Workflow_Runner {
 				$mappings,
 				$previous_output,
 				$initial_input,
-				$outputs_by_step
+				$outputs_by_step,
+				$unresolved_mappings
 			);
+
+			if ( null !== $unresolved_paths && null !== $unresolved_mappings ) {
+				$unresolved_paths['mappings'] = $unresolved_mappings;
+			}
 
 			$scalar_input = $resolved['input'];
 			if ( 'string' === Baton_Input_Mapper::get_scalar_type( $input_schema ) && is_string( $static_input ) && '' !== $static_input ) {
@@ -699,8 +1017,13 @@ final class Baton_Workflow_Runner {
 				$mappings,
 				$previous_output,
 				$initial_input,
-				$outputs_by_step
+				$outputs_by_step,
+				$unresolved_mappings
 			);
+
+			if ( null !== $unresolved_paths && null !== $unresolved_mappings ) {
+				$unresolved_paths['mappings'] = $unresolved_mappings;
+			}
 
 			$input    = $mapped['input'];
 			$warnings = array_merge( $warnings, $mapped['warnings'] );
@@ -736,13 +1059,14 @@ final class Baton_Workflow_Runner {
 	/**
 	 * Execute a step ability, including nested Baton workflows.
 	 *
-	 * @param string          $ability_slug   Ability name.
-	 * @param WP_Ability|null $ability        Ability instance when already resolved.
-	 * @param mixed           $input          Resolved input.
-	 * @param array<int, int> $workflow_stack Active workflow stack for cycle detection.
+	 * @param string                    $ability_slug   Ability name.
+	 * @param WP_Ability|null           $ability        Ability instance when already resolved.
+	 * @param mixed                     $input          Resolved input.
+	 * @param array<int, int>           $workflow_stack Active workflow stack for cycle detection.
+	 * @param array<string, mixed>|null $input_schema   Optional pre-fetched ability input schema.
 	 * @return mixed|WP_Error
 	 */
-	private static function execute_step( string $ability_slug, ?WP_Ability $ability, $input, array $workflow_stack ) {
+	private static function execute_step( string $ability_slug, ?WP_Ability $ability, $input, array $workflow_stack, ?array $input_schema = null ) {
 		$nested_id = Baton_Workflow_Abilities::parse_workflow_ability_id( $ability_slug );
 		if ( null !== $nested_id ) {
 			return self::execute_nested_workflow( $nested_id, $ability, $input, $workflow_stack );
@@ -759,7 +1083,7 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		return self::execute_ability( $ability, $input );
+		return self::execute_ability( $ability, $input, false, $input_schema );
 	}
 
 	/**
@@ -800,12 +1124,29 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		$definition = Baton_Workflow_CPT::get_definition( $nested_id );
+		if ( ! isset( self::$nested_workflow_cache[ $nested_id ] ) ) {
+			$base_definition                           = Baton_Workflow_CPT::get_definition( $nested_id );
+			self::$nested_workflow_cache[ $nested_id ] = array(
+				'definition' => $base_definition,
+				'graph'      => Baton_Workflow_Graph::analyze( $base_definition ),
+			);
+		}
+
+		$cached     = self::$nested_workflow_cache[ $nested_id ];
+		$definition = $cached['definition'];
 		if ( ! empty( $sanitized_input ) ) {
 			$definition['initial_input'] = $sanitized_input;
 		}
 
-		$report = self::run( $definition, $nested_id, $workflow_stack );
+		$report = self::run(
+			$definition,
+			$nested_id,
+			$workflow_stack,
+			array(
+				'include_step_payloads' => false,
+				'graph'                 => $cached['graph'],
+			)
+		);
 		if ( ! $report['success'] ) {
 			return new WP_Error(
 				'baton_nested_workflow_failed',
@@ -828,12 +1169,16 @@ final class Baton_Workflow_Runner {
 	 * exceptions on WP 6.9–7.0 degrade into a structured step failure rather
 	 * than crashing the workflow mid-run.
 	 *
-	 * @param WP_Ability $ability Ability instance.
-	 * @param mixed      $input   Resolved input.
+	 * @param WP_Ability                $ability       Ability instance.
+	 * @param mixed                     $input         Resolved input.
+	 * @param bool                      $skip_coercion Whether input was already schema-coerced by the caller.
+	 * @param array<string, mixed>|null $input_schema  Optional pre-fetched ability input schema.
 	 * @return mixed|WP_Error
 	 */
-	private static function execute_ability( WP_Ability $ability, $input ) {
-		$input_schema = $ability->get_input_schema();
+	private static function execute_ability( WP_Ability $ability, $input, bool $skip_coercion = false, ?array $input_schema = null ) {
+		if ( null === $input_schema ) {
+			$input_schema = $ability->get_input_schema();
+		}
 
 		try {
 			if ( empty( $input_schema ) ) {
@@ -854,7 +1199,9 @@ final class Baton_Workflow_Runner {
 				return $ability->execute( null );
 			}
 
-			$input = self::coerce_input_for_schema( $input, $input_schema );
+			if ( ! $skip_coercion ) {
+				$input = self::coerce_input_for_schema( $input, $input_schema );
+			}
 
 			return $ability->execute( $input );
 		} catch ( Throwable $e ) {
@@ -936,17 +1283,17 @@ final class Baton_Workflow_Runner {
 	 *   not loop and its output is not a sequential list (or stripping the
 	 *   leading segment resolves on the output) (`stale_loop_prefix`).
 	 *
-	 * @param mixed                             $static_input    Raw static step input.
-	 * @param array<int, array<string, string>> $mappings        Sanitized step mappings.
-	 * @param array<int, string>                $parent_ids      Direct parent step IDs in topological order.
-	 * @param array<string, bool>               $looped_step_ids Upstream step IDs that executed as a loop.
-	 * @param array<string, mixed>              $outputs_by_step Upstream runtime outputs keyed by step ID.
-	 * @param array<string, int>                $index_by_id     Definition step index keyed by step ID.
-	 * @param bool                              $is_scalar_input Whether the step ability expects scalar input.
+	 * @param array<int, array{field: string, root: string, raw_path: string}> $tokens          Unresolved/empty-array template tokens from resolve_step_input().
+	 * @param array<int, array<string, string>>                                $mappings        Unresolved/empty-array mappings from resolve_step_input().
+	 * @param array<int, string>                                               $parent_ids      Direct parent step IDs in topological order.
+	 * @param array<string, bool>                                              $looped_step_ids Upstream step IDs that executed as a loop.
+	 * @param array<string, mixed>                                             $outputs_by_step Upstream runtime outputs keyed by step ID.
+	 * @param array<string, int>                                               $index_by_id     Definition step index keyed by step ID.
+	 * @param bool                                                             $is_scalar_input Whether the step ability expects scalar input.
 	 * @return array<int, array{kind: string, reason: string, upstream_step_id: string, upstream_step_index: int, path: string, field: string}>
 	 */
 	private static function detect_loop_path_mismatches(
-		$static_input,
+		array $tokens,
 		array $mappings,
 		array $parent_ids,
 		array $looped_step_ids,
@@ -993,7 +1340,6 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		$tokens = self::collect_template_tokens( $static_input );
 		foreach ( $tokens as $entry ) {
 			$root     = $entry['root'];
 			$raw_path = $entry['raw_path'];
@@ -1113,15 +1459,23 @@ final class Baton_Workflow_Runner {
 	 * @return bool
 	 */
 	private static function is_sequential_list( array $value ): bool {
-		if ( array() === $value ) {
-			return true;
+		if ( function_exists( 'array_is_list' ) ) {
+			return array_is_list( $value );
 		}
-		return array_keys( $value ) === range( 0, count( $value ) - 1 );
+
+		$expected = 0;
+		foreach ( $value as $key => $_unused ) {
+			if ( $key !== $expected ) {
+				return false;
+			}
+			++$expected;
+		}
+		return true;
 	}
 
 	/**
 	 * Recursively collect unescaped Baton template tokens from a step's static
-	 * input for loop-mismatch diagnosis.
+	 * input for liveness analysis and loop-mismatch diagnosis.
 	 *
 	 * @param mixed  $input  Static input value.
 	 * @param string $prefix Current field dot path.
@@ -1129,15 +1483,29 @@ final class Baton_Workflow_Runner {
 	 * @return array<int, array{field: string, root: string, raw_path: string}>
 	 */
 	private static function collect_template_tokens( $input, string $prefix = '', int $depth = 0 ): array {
+		$found = array();
+		self::collect_template_tokens_into( $input, $prefix, $depth, $found );
+		return $found;
+	}
+
+	/**
+	 * Internal by-reference accumulator for collect_template_tokens() to
+	 * guarantee O(N) performance on deeply nested or wide static inputs.
+	 *
+	 * @param mixed                                                            $input  Static input value.
+	 * @param string                                                           $prefix Current field dot path.
+	 * @param int                                                              $depth  Current recursion depth.
+	 * @param array<int, array{field: string, root: string, raw_path: string}> $found  Collected tokens (by reference).
+	 */
+	private static function collect_template_tokens_into( $input, string $prefix, int $depth, array &$found ): void {
 		if ( $depth >= 10 || null === $input ) {
-			return array();
+			return;
 		}
 
 		if ( is_string( $input ) ) {
 			if ( false === strpos( $input, '{{' ) ) {
-				return array();
+				return;
 			}
-			$found = array();
 			if ( preg_match_all( Baton_Input_Mapper::TEMPLATE_TOKEN_PATTERN, $input, $matches, PREG_SET_ORDER ) ) {
 				foreach ( $matches as $match ) {
 					if ( '' !== $match[1] ) {
@@ -1150,18 +1518,14 @@ final class Baton_Workflow_Runner {
 					);
 				}
 			}
-			return $found;
+			return;
 		}
 
 		if ( is_array( $input ) ) {
-			$found = array();
 			foreach ( $input as $key => $item ) {
 				$child_prefix = '' !== $prefix ? $prefix . '.' . (string) $key : (string) $key;
-				$found        = array_merge( $found, self::collect_template_tokens( $item, $child_prefix, $depth + 1 ) );
+				self::collect_template_tokens_into( $item, $child_prefix, $depth + 1, $found );
 			}
-			return $found;
 		}
-
-		return array();
 	}
 }

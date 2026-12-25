@@ -386,7 +386,12 @@ final class Baton_Workflow_Abilities {
 			$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $input );
 		}
 
-		$report = Baton_Workflow_Runner::run( $definition, $post_id );
+		$report = Baton_Workflow_Runner::run(
+			$definition,
+			$post_id,
+			array(),
+			array( 'include_step_payloads' => false )
+		);
 		$output = Baton_Workflow_Runner::extract_workflow_output( $report, $definition );
 
 		return array(

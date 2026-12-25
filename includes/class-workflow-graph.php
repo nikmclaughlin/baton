@@ -120,7 +120,7 @@ final class Baton_Workflow_Graph {
 	 * @return array<int, array{source: string, target: string}>
 	 */
 	public static function sanitize_edges( $raw_edges, array $valid_step_ids ): array {
-		if ( ! is_array( $raw_edges ) ) {
+		if ( ! is_array( $raw_edges ) || empty( $raw_edges ) ) {
 			return array();
 		}
 
@@ -136,14 +136,27 @@ final class Baton_Workflow_Graph {
 				continue;
 			}
 
-			$source = isset( $edge['source'] ) ? self::sanitize_node_id( $edge['source'] ) : '';
-			$target = isset( $edge['target'] ) ? self::sanitize_node_id( $edge['target'] ) : '';
-
-			if ( '' === $source || '' === $target || $source === $target ) {
-				continue;
+			$raw_source = $edge['source'] ?? null;
+			if ( is_string( $raw_source ) && isset( $valid_sources[ $raw_source ] ) ) {
+				$source = $raw_source;
+			} else {
+				$source = self::sanitize_node_id( $raw_source );
+				if ( '' === $source || ! isset( $valid_sources[ $source ] ) ) {
+					continue;
+				}
 			}
 
-			if ( ! isset( $valid_sources[ $source ] ) || ! isset( $valid_targets[ $target ] ) ) {
+			$raw_target = $edge['target'] ?? null;
+			if ( is_string( $raw_target ) && isset( $valid_targets[ $raw_target ] ) ) {
+				$target = $raw_target;
+			} else {
+				$target = self::sanitize_node_id( $raw_target );
+				if ( '' === $target || ! isset( $valid_targets[ $target ] ) ) {
+					continue;
+				}
+			}
+
+			if ( $source === $target ) {
 				continue;
 			}
 
