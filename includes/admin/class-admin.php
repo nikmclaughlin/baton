@@ -66,7 +66,7 @@ final class Baton_Admin {
 			wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'baton' ) );
 		}
 
-		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : 'list'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : 'list'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only admin screen routing.
 
 		if ( in_array( $action, array( 'edit', 'new' ), true ) ) {
 			self::render_edit_page();
@@ -91,12 +91,12 @@ final class Baton_Admin {
 		echo '<img class="baton-hero__banner" src="' . esc_url( $banner_url ) . '" alt="' . esc_attr__( 'Baton — Orchestrating WP Abilities', 'baton' ) . '" width="1200" height="800" />';
 		echo '</div>';
 
-		if ( isset( $_GET['deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation banner.
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow deleted.', 'baton' ) . '</p></div>';
 		}
 
-		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only allowlisted error code.
+			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only allowlisted error code.
 			$error      = self::error_message_for_code( $error_code );
 			if ( '' !== $error ) {
 				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
@@ -136,8 +136,8 @@ final class Baton_Admin {
 	 * Edit / new workflow page.
 	 */
 	private static function render_edit_page(): void {
-		$post_id = isset( $_GET['workflow_id'] ) ? absint( $_GET['workflow_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$is_new  = isset( $_GET['action'] ) && 'new' === sanitize_text_field( wp_unslash( $_GET['action'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$post_id = isset( $_GET['workflow_id'] ) ? absint( $_GET['workflow_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only edit screen routing.
+		$is_new  = isset( $_GET['action'] ) && 'new' === sanitize_text_field( wp_unslash( $_GET['action'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only edit screen routing.
 
 		$post       = null;
 		$definition = Baton_Workflow_CPT::default_definition();
@@ -150,19 +150,19 @@ final class Baton_Admin {
 			$definition = Baton_Workflow_CPT::get_definition( $post_id );
 		}
 
-		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only allowlisted error code.
+			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only allowlisted error code.
 			$error      = self::error_message_for_code( $error_code );
 			if ( '' !== $error ) {
 				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
 			}
 		}
 
-		if ( isset( $_GET['value_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['value_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation banner.
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Saved value deleted.', 'baton' ) . '</p></div>';
 		}
 
-		if ( isset( $_GET['run_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( isset( $_GET['run_deleted'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation banner.
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Run history deleted.', 'baton' ) . '</p></div>';
 		}
 
@@ -217,7 +217,9 @@ final class Baton_Admin {
 			'mcpToolPrefix'          => Baton_Mcp_Integration::TOOL_PREFIX,
 			'mcpEndpointUrl'         => Baton_Mcp_Integration::get_default_endpoint_url(),
 		);
-		echo '<script>window.BatonEditor = ' . self::encode_inline_json( $editor_config ) . ';</script>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
+		echo '<script type="application/json" id="baton-editor-config">';
+		echo self::encode_inline_json( $editor_config ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline JSON data block.
+		echo '</script>';
 
 		echo '<div id="baton-editor-root"></div>';
 		echo '<noscript><div class="notice notice-warning"><p>' . esc_html__( 'JavaScript is required to use the Baton workflow editor.', 'baton' ) . '</p></div></noscript>';
@@ -267,12 +269,12 @@ final class Baton_Admin {
 	 * Handle delete via GET (registered separately).
 	 */
 	public static function maybe_handle_delete(): void {
-		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- screen routing; nonce checked via check_admin_referer() below.
 		if ( self::PAGE_SLUG !== $page ) {
 			return;
 		}
 
-		if ( ! isset( $_GET['action'], $_GET['workflow_id'] ) || 'delete' !== $_GET['action'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( ! isset( $_GET['action'], $_GET['workflow_id'] ) || 'delete' !== $_GET['action'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- action routing; nonce checked via check_admin_referer() below.
 			return;
 		}
 
@@ -280,7 +282,7 @@ final class Baton_Admin {
 			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ) );
 		}
 
-		$post_id = absint( $_GET['workflow_id'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$post_id = absint( $_GET['workflow_id'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce verified immediately on the next line.
 		check_admin_referer( 'delete_workflow_' . $post_id );
 
 		$post = $post_id > 0 ? get_post( $post_id ) : null;
@@ -326,7 +328,7 @@ final class Baton_Admin {
 			BATON_VERSION
 		);
 
-		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : 'list'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : 'list'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only admin screen routing.
 
 		if ( in_array( $action, array( 'edit', 'new' ), true ) ) {
 			self::enqueue_editor_assets();

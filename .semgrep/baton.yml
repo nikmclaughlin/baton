@@ -1,0 +1,92 @@
+rules:
+  - id: baton-rest-route-public-permission
+    languages: [php]
+    severity: ERROR
+    message: >-
+      REST routes in Baton must not use __return_true as permission_callback.
+      Enforce manage_options via Baton_Rest_Controller::check_permissions() or an explicit capability check.
+    pattern-either:
+      - pattern: |
+          register_rest_route(
+            ...,
+            array(
+              ...,
+              'permission_callback' => '__return_true',
+              ...
+            )
+          )
+      - pattern: |
+          array(
+            ...,
+            'permission_callback' => '__return_true',
+            ...
+          )
+
+  - id: baton-cpt-default-post-capability
+    languages: [php]
+    severity: ERROR
+    message: >-
+      Custom post types in Baton must explicitly map capabilities to manage_options
+      rather than inheriting capability_type => 'post' (which grants Editor/Author access).
+    pattern: |
+      register_post_type(
+        ...,
+        array(
+          ...,
+          'capability_type' => 'post',
+          ...
+        )
+      )
+
+  - id: baton-unsafe-wp-redirect
+    languages: [php]
+    severity: ERROR
+    message: Use wp_safe_redirect() instead of wp_redirect() to prevent open redirects.
+    pattern: wp_redirect(...)
+
+  - id: baton-unsafe-wp-remote
+    languages: [php]
+    severity: ERROR
+    message: Use wp_safe_remote_post() / wp_safe_remote_get() instead of wp_remote_*() to mitigate SSRF.
+    pattern-either:
+      - pattern: wp_remote_post(...)
+      - pattern: wp_remote_get(...)
+      - pattern: wp_remote_request(...)
+
+  - id: baton-php-dangerous-sinks
+    languages: [php]
+    severity: ERROR
+    message: Dangerous PHP sink detected (deserialization, code evaluation, or shell execution).
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: unserialize(...)
+      - pattern: maybe_unserialize(...)
+      - pattern: extract(...)
+      - pattern: shell_exec(...)
+      - pattern: passthru(...)
+      - pattern: proc_open(...)
+      - pattern: system(...)
+      - pattern: exec(...)
+
+  - id: baton-raw-wpdb-error-in-wp-error
+    languages: [php]
+    severity: ERROR
+    message: >-
+      Do not interpolate raw $wpdb->last_error directly into WP_Error messages.
+      Log server-side behind WP_DEBUG_LOG and return a generic diagnostic message.
+    pattern-either:
+      - pattern: new WP_Error(..., $wpdb->last_error, ...)
+      - pattern: new WP_Error(..., $PREFIX . $wpdb->last_error, ...)
+      - pattern: new WP_Error(..., $wpdb->last_error . $SUFFIX, ...)
+      - pattern: new WP_Error(..., $PREFIX . $wpdb->last_error . $SUFFIX, ...)
+
+  - id: baton-js-dom-xss-sinks
+    languages: [javascript]
+    severity: ERROR
+    message: Avoid raw DOM HTML injection sinks; render structured data via React elements or textContent.
+    pattern-either:
+      - pattern: $EL.innerHTML = $VAL
+      - pattern: $EL.outerHTML = $VAL
+      - pattern: document.write(...)
+      - pattern: eval(...)
+      - pattern: new Function(...)

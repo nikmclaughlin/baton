@@ -9,9 +9,15 @@
 /** Max chars for a stable step id (mirrors PHP sanitize_definition cap). */
 export const STEP_ID_MAX = 40;
 
+const DANGEROUS_STEP_IDS = new Set( [
+	'__proto__',
+	'constructor',
+	'prototype',
+] );
+
 /**
- * Normalize a stable step id: lowercase, [-_a-z0-9], capped at 40 chars.
- * Mirrors PHP's sanitize_key() + substr() whitelist.
+ * Normalize a stable step id: lowercase, [-_a-z0-9], capped at 40 chars,
+ * rejecting JavaScript prototype-chain hazard names.
  *
  * @param {string} raw Raw id string.
  * @return {string} Empty string if unusable.
@@ -20,10 +26,11 @@ export function sanitizeStepId( raw ) {
 	if ( typeof raw !== 'string' ) {
 		return '';
 	}
-	return raw
+	const clean = raw
 		.toLowerCase()
 		.replace( /[^-_a-z0-9]/g, '' )
 		.slice( 0, STEP_ID_MAX );
+	return DANGEROUS_STEP_IDS.has( clean ) ? '' : clean;
 }
 
 /**
@@ -206,10 +213,10 @@ export function isNonLinearGraph( stepNodeIds, edges ) {
  */
 export function topologicalSortSteps( stepNodeIds, edges ) {
 	const indexById = new Map();
-	const parentsByStep = {};
-	const childrenByStep = {};
-	const inDegree = {};
-	const hasInputEdge = {};
+	const parentsByStep = Object.create( null );
+	const childrenByStep = Object.create( null );
+	const inDegree = Object.create( null );
+	const hasInputEdge = Object.create( null );
 
 	( stepNodeIds || [] ).forEach( ( id, idx ) => {
 		indexById.set( id, idx );
@@ -646,8 +653,8 @@ export function resolveLayout( steps, savedLayout ) {
 	const isValidPosition = ( position ) =>
 		Boolean(
 			position &&
-				Number.isFinite( position.x ) &&
-				Number.isFinite( position.y )
+			Number.isFinite( position.x ) &&
+			Number.isFinite( position.y )
 		);
 
 	if ( isValidPosition( savedLayout.input ) ) {
@@ -658,7 +665,17 @@ export function resolveLayout( steps, savedLayout ) {
 	}
 
 	nodeIds.forEach( ( id, index ) => {
-		const saved = savedLayout[ id ] ?? savedLayout[ `step-${ index }` ];
+		if ( DANGEROUS_STEP_IDS.has( id ) ) {
+			return;
+		}
+		const hasOwn = Object.prototype.hasOwnProperty;
+		const fallbackKey = `step-${ index }`;
+		let saved;
+		if ( hasOwn.call( savedLayout, id ) ) {
+			saved = savedLayout[ id ];
+		} else if ( hasOwn.call( savedLayout, fallbackKey ) ) {
+			saved = savedLayout[ fallbackKey ];
+		}
 		if ( isValidPosition( saved ) ) {
 			positions[ id ] = { x: saved.x, y: saved.y };
 		}

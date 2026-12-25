@@ -9,11 +9,12 @@
   "scripts": {
     "build": "wp-scripts build",
     "start": "wp-scripts start",
-    "lint:js": "wp-scripts lint-js src/",
+    "lint:js": "wp-scripts lint-js src/ assets/baton-palette.js",
     "lint:css": "wp-scripts lint-style",
     "test:js": "node --test tests/js/*.test.mjs",
+    "check:security": "bash scripts/check-security-guards.sh",
     "check": "npm run check:static && npm run test:js",
-    "check:static": "composer check && npm run lint:js && npm run lint:css",
+    "check:static": "composer check && npm run lint:js && npm run lint:css && npm run check:security",
     "release:org": "bash scripts/build-wordpress-org-release.sh",
     "wp-env": "wp-env",
     "test:php": "wp-env run tests-cli --env-cwd=wp-content/plugins/baton -- composer test",
@@ -30,7 +31,7 @@
     "@wordpress/scripts": "^34.1.0"
   },
   "dependencies": {
-    "@ui-sdk/core": "^0.1.0-beta.25",
+    "@ui-sdk/core": "0.1.0-beta.25",
     "@wordpress/components": "^39.0.0",
     "@wordpress/element": "^8.5.0",
     "@wordpress/i18n": "^6.26.0"

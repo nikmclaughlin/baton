@@ -46,7 +46,7 @@ export function registerBuiltInChannels() {
 				? __(
 						'Save the workflow to generate its REST endpoint.',
 						'baton'
-				  )
+					)
 				: null,
 	} );
 
@@ -67,7 +67,7 @@ export function registerBuiltInChannels() {
 				? __(
 						'Save the workflow to get its WP-CLI workflow ID.',
 						'baton'
-				  )
+					)
 				: null,
 	} );
 

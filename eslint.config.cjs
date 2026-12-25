@@ -1,33 +1,65 @@
 /**
  * ESLint flat config. Extends the @wordpress/scripts default with
- * project-level rule overrides.
+ * project-level security and hygiene rules across src/ and assets/baton-palette.js.
  */
 const { hasBabelConfig } = require( '@wordpress/scripts/utils' );
 const wpPlugin = require( '@wordpress/eslint-plugin' );
 
 const config = [
-	// Global ignores.
+	// Global ignores (keep assets/baton-palette.js linted).
 	{
 		ignores: [
 			'**/build/**',
 			'**/node_modules/**',
 			'**/vendor/**',
-			'assets/**',
+			'assets/**/*.css',
+			'assets/images/**',
 		],
 	},
 
 	// Base recommended config from @wordpress/eslint-plugin.
 	...wpPlugin.configs.recommended,
 
-	// Project rule overrides.
+	// Project rule overrides + zero-dependency security guardrails.
 	{
 		rules: {
 			'jsdoc/require-returns-description': 'off',
-			// Core's components build only ships ToggleGroupControl under its
-			// __experimental names; the stable names do not exist in this
-			// @wordpress/components version (importing them resolves to
-			// undefined and crashes with React error #130 at runtime).
-			'@wordpress/no-unsafe-wp-apis': 'off',
+			'no-eval': 'error',
+			'no-implied-eval': 'error',
+			'no-new-func': 'error',
+			'no-script-url': 'error',
+			'no-restricted-properties': [
+				'error',
+				{
+					property: 'innerHTML',
+					message:
+						'Avoid innerHTML — render via React elements or textContent to prevent DOM XSS.',
+				},
+				{
+					property: 'outerHTML',
+					message:
+						'Avoid outerHTML — render via React elements to prevent DOM XSS.',
+				},
+				{
+					object: 'document',
+					property: 'write',
+					message: 'Avoid document.write() (DOM XSS sink).',
+				},
+				{
+					object: 'document',
+					property: 'writeln',
+					message: 'Avoid document.writeln() (DOM XSS sink).',
+				},
+			],
+			'no-restricted-syntax': [
+				'error',
+				{
+					selector:
+						'JSXAttribute[name.name="dangerouslySetInnerHTML"]',
+					message:
+						'Avoid dangerouslySetInnerHTML — render structured JSON natively in React.',
+				},
+			],
 		},
 	},
 ];

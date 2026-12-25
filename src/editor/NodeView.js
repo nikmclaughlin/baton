@@ -603,7 +603,7 @@ export default function NodeView( {
 								/* translators: %d: 1-based step number */
 								__( 'Step %d', 'baton' ),
 								idx + 1
-						  )
+							)
 						: parsed.nodeId;
 				return `${ stepLabel } ${ sideLabel }`;
 			},
@@ -970,7 +970,7 @@ export default function NodeView( {
 							/* translators: %s: ability label */
 							__( 'Added %s step to canvas.', 'baton' ),
 							ability.label
-					  )
+						)
 					: __( 'Added blank step to canvas.', 'baton' )
 			);
 		},
@@ -1650,7 +1650,7 @@ export default function NodeView( {
 						targetStepIndex,
 						stepNodeIds,
 						incomingForTarget
-				  )
+					)
 				: [];
 			const summary = targetStep
 				? connectorSummary( scopedMappings, targetAbility )
@@ -1753,7 +1753,7 @@ export default function NodeView( {
 				top: `${ lassoDraft.top }px`,
 				width: `${ lassoDraft.right - lassoDraft.left }px`,
 				height: `${ lassoDraft.bottom - lassoDraft.top }px`,
-		  }
+			}
 		: null;
 
 	return (
@@ -1919,7 +1919,7 @@ export default function NodeView( {
 													? __(
 															'Open filter to update for upstream loop',
 															'baton'
-													  )
+														)
 													: undefined
 											}
 											onClick={ ( event ) => {
@@ -1937,12 +1937,12 @@ export default function NodeView( {
 															'Update for loop',
 															'baton'
 														)
-												  }`
+													}`
 												: edge.summary ||
-												  __(
+													__(
 														'+ Data filter',
 														'baton'
-												  ) }
+													) }
 										</button>
 										<button
 											type="button"
@@ -2114,7 +2114,7 @@ export default function NodeView( {
 										missingFields
 											.map( ( m ) => m.path )
 											.join( ', ' )
-								  )
+									)
 								: '';
 							let loopMismatchTooltip = '';
 							if ( hasLoopMismatch ) {
@@ -2256,7 +2256,7 @@ export default function NodeView( {
 																),
 																missingFields[ 0 ]
 																	.path
-														  )
+															)
 														: sprintf(
 																/* translators: %d: count of missing required fields */
 																_n(
@@ -2266,7 +2266,7 @@ export default function NodeView( {
 																	'baton'
 																),
 																missingFields.length
-														  ) }
+															) }
 												</span>
 											) }
 											{ hasLoopMismatch && (

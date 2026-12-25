@@ -94,7 +94,13 @@ function FieldTreeBranch( {
 			{ nodes.map( ( node ) => {
 				const hasChildren = node.children.length > 0;
 				const isOpen =
-					forceExpand || Boolean( expandedNodes[ node.id ] );
+					forceExpand ||
+					Boolean(
+						Object.prototype.hasOwnProperty.call(
+							expandedNodes,
+							node.id
+						) && expandedNodes[ node.id ]
+					);
 				const typeHint = formatTreeTypeHint( node.type );
 				const itemValue = isInsert ? node.token : node.path;
 				const isSelected =
@@ -108,12 +114,12 @@ function FieldTreeBranch( {
 								/* translators: %s: template token */
 								__( 'Insert %s', 'baton' ),
 								itemValue
-						  )
+							)
 						: sprintf(
 								/* translators: %s: field dot path */
 								__( 'Select %s', 'baton' ),
 								itemValue
-						  );
+							);
 
 					return (
 						<li
@@ -500,7 +506,7 @@ export default function FieldPathPicker( {
 			? __(
 					'No schema paths detected yet — enter a custom path below.',
 					'baton'
-			  )
+				)
 			: __( 'No fields available.', 'baton' ) );
 
 	const resolvedSearchAriaLabel =
@@ -593,7 +599,7 @@ export default function FieldPathPicker( {
 										) }
 									</div>
 								);
-						  } )
+							} )
 						: null ) }
 
 				{ ! isInsert &&
@@ -777,7 +783,7 @@ export default function FieldPathPicker( {
 				__( '%1$s: %2$s', 'baton' ),
 				label,
 				value || placeholder
-		  )
+			)
 		: value || placeholder;
 
 	return (
@@ -848,7 +854,7 @@ export default function FieldPathPicker( {
 										/* translators: %s: field label */
 										__( 'Clear %s', 'baton' ),
 										label
-								  )
+									)
 								: __( 'Clear selected field', 'baton' )
 						}
 						title={ __( 'Clear', 'baton' ) }

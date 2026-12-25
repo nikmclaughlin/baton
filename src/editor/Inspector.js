@@ -55,6 +55,8 @@ import {
 	applyAbilityChange,
 	getAbility,
 	handleScopedSelectAllKeyDown,
+	isSafeAdminUrl,
+	safeJsonParse,
 	sanitizeMappingsForSave,
 	stringifyJson,
 } from './utils';
@@ -284,7 +286,7 @@ function WorkflowTab( {
 
 			<WorkflowInspectorSlot fillProps={ workflowContext } />
 
-			{ postId > 0 && deleteUrl && (
+			{ postId > 0 && isSafeAdminUrl( deleteUrl ) && (
 				<PanelBody
 					title={ __( 'Danger Zone', 'baton' ) }
 					initialOpen={ false }
@@ -358,7 +360,7 @@ function WorkflowInputTab( {
 			return;
 		}
 		try {
-			const parsed = JSON.parse( text );
+			const parsed = safeJsonParse( text );
 			if (
 				parsed &&
 				typeof parsed === 'object' &&
@@ -514,7 +516,7 @@ function StepTab( {
 					/* translators: %d: number of missing required input fields */
 					__( 'Static Input · %d missing', 'baton' ),
 					stepValidation.missing.length
-			  )
+				)
 			: __( 'Static Input', 'baton' );
 
 	return (
@@ -871,7 +873,7 @@ function DataFilterTab( {
 			? scopedSavedMappings.map( ( row ) => ( {
 					...row,
 					source: mappingSource,
-			  } ) )
+				} ) )
 			: [ blankRow() ]
 	);
 
@@ -895,7 +897,7 @@ function DataFilterTab( {
 				? scopedSavedMappings.map( ( row ) => ( {
 						...row,
 						source: mappingSource,
-				  } ) )
+					} ) )
 				: [ blankRow() ]
 		);
 	}, [
@@ -998,7 +1000,7 @@ function DataFilterTab( {
 											row.path,
 											upstreamLoops,
 											upstreamAbility
-									  )
+										)
 									: null;
 
 								return (
@@ -1054,7 +1056,7 @@ function DataFilterTab( {
 														? __(
 																'No initial input fields defined yet — enter a custom path below or add JSON to Workflow Input.',
 																'baton'
-														  )
+															)
 														: undefined
 												}
 												popoverPlacement="bottom-end"

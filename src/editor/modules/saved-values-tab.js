@@ -3,17 +3,19 @@
  *
  * Registered through the Studio ConsoleTabs registry rather than hardcoded
  * into ConsoleDrawer.js so persistence/observability stays cleanly detachable
- * for future Free/Pro boundaries. Reuses Baton's existing server-escaped
- * GET /baton/v1/workflows/{id}/viewer endpoint.
+ * for future Free/Pro boundaries. Renders structured JSON returned by
+ * GET /baton/v1/workflows/{id}/viewer natively in React (zero
+ * dangerouslySetInnerHTML, zero inline onclick handlers, strict-CSP safe).
  */
 
 import { useCallback, useEffect, useRef, useState } from '@wordpress/element';
 import { Button, Spinner } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import { registerConsoleTab } from '../extensions';
+import { isSafeAdminUrl } from '../utils';
 
 function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
-	const [ html, setHtml ] = useState( '' );
+	const [ runs, setRuns ] = useState( null );
 	const [ loading, setLoading ] = useState( false );
 	const [ error, setError ] = useState( '' );
 	const [ allExpanded, setAllExpanded ] = useState( false );
@@ -56,7 +58,7 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 				if ( requestId !== requestIdRef.current ) {
 					return;
 				}
-				setHtml( typeof data?.html === 'string' ? data.html : '' );
+				setRuns( Array.isArray( data?.runs ) ? data.runs : [] );
 				setAllExpanded( false );
 			} )
 			.catch( ( err ) => {
@@ -90,15 +92,26 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 		if ( ! container ) {
 			return;
 		}
-		const runs = container.querySelectorAll( 'details.baton-run' );
+		const runElements = container.querySelectorAll( 'details.baton-run' );
 		const nextOpen = ! allExpanded;
-		runs.forEach( ( el ) => {
+		runElements.forEach( ( el ) => {
 			el.open = nextOpen;
 		} );
 		setAllExpanded( nextOpen );
 	};
 
-	const hasRuns = html.includes( 'class="baton-run"' );
+	const handleConfirmDelete = ( event, message, stopPropagation = false ) => {
+		if ( stopPropagation ) {
+			event.stopPropagation();
+		}
+		// eslint-disable-next-line no-alert -- Native confirmation matches Baton's delete-link contract.
+		if ( ! window.confirm( message ) ) {
+			event.preventDefault();
+		}
+	};
+
+	const runList = Array.isArray( runs ) ? runs : [];
+	const hasRuns = runList.length > 0;
 
 	if ( ! postId ) {
 		return (
@@ -153,18 +166,189 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 				</div>
 			) }
 
-			{ loading && ! html ? (
+			{ loading && runs === null ? (
 				<div className="baton-console__loading">
 					<Spinner />
 					<span>{ __( 'Loading run history…', 'baton' ) }</span>
 				</div>
 			) : (
-				<div
-					ref={ viewerRef }
-					className="baton-console__viewer-markup"
-					// Server-escaped HTML produced by Baton_Run_Viewer::viewer_markup().
-					dangerouslySetInnerHTML={ { __html: html } }
-				/>
+				<div ref={ viewerRef } className="baton-console__viewer-markup">
+					<div id="baton-saved-values" className="baton-runs-panel">
+						<h2>{ __( 'Saved values & logs', 'baton' ) }</h2>
+						<p className="description">
+							{ __(
+								'Values written by save-output and save-state steps, plus log entries, grouped by run (newest first). Deleting is permanent and removes only what you choose here.',
+								'baton'
+							) }
+						</p>
+
+						{ ! hasRuns ? (
+							<p className="description baton-runs-panel__empty">
+								{ __(
+									'No saved values or logs yet. Run a workflow that includes save-output, save-state, or log steps and its output will appear here.',
+									'baton'
+								) }
+							</p>
+						) : (
+							runList.map( ( run, runIndex ) => {
+								const rowCount = Number( run.row_count ) || 0;
+								const rows = Array.isArray( run.rows )
+									? run.rows
+									: [];
+								const safeDeleteRunUrl = isSafeAdminUrl(
+									run.delete_run_url
+								)
+									? run.delete_run_url
+									: '';
+
+								return (
+									<details
+										key={
+											run.run_id || `run-${ runIndex }`
+										}
+										className="baton-run"
+									>
+										<summary className="baton-run__header">
+											<span className="baton-run__id">
+												<code>
+													{ run.display_id ||
+														__(
+															'unknown run',
+															'baton'
+														) }
+												</code>
+											</span>
+											<span className="baton-run__meta">
+												{ sprintf(
+													/* translators: %d: number of stored rows for this run. */
+													_n(
+														'%d row',
+														'%d rows',
+														rowCount,
+														'baton'
+													),
+													rowCount
+												) }
+												{ run.latest_label
+													? ` · ${ run.latest_label }`
+													: '' }
+											</span>
+											{ safeDeleteRunUrl && (
+												<a
+													className="baton-run__delete"
+													href={ safeDeleteRunUrl }
+													onClick={ ( event ) =>
+														handleConfirmDelete(
+															event,
+															__(
+																'Delete every row from this run?',
+																'baton'
+															),
+															true
+														)
+													}
+												>
+													{ __(
+														'Delete run',
+														'baton'
+													) }
+												</a>
+											) }
+										</summary>
+
+										<ul className="baton-run__timeline">
+											{ rows.map( ( row ) => {
+												const kind =
+													typeof row.kind === 'string'
+														? row.kind
+														: '';
+												const safeDeleteUrl =
+													isSafeAdminUrl(
+														row.delete_url
+													)
+														? row.delete_url
+														: '';
+
+												return (
+													<li
+														key={ row.id }
+														className={ `baton-run__row baton-run__row--${ kind }` }
+													>
+														<span
+															className={ `baton-run__chip baton-run__chip--${ kind }` }
+														>
+															{ row.kind_label ||
+																kind }
+														</span>
+														<span className="baton-run__label">
+															{ row.label || '' }
+														</span>
+														<span className="baton-run__meta">
+															{ row.time_label ||
+																'' }
+															{ row.step_id
+																? ` · ${ sprintf(
+																		/* translators: %s: editor node ID of the writing step. */
+																		__(
+																			'step %s',
+																			'baton'
+																		),
+																		row.step_id
+																	) }`
+																: '' }
+														</span>
+														{ safeDeleteUrl && (
+															<a
+																className="baton-run__delete"
+																href={
+																	safeDeleteUrl
+																}
+																onClick={ (
+																	event
+																) =>
+																	handleConfirmDelete(
+																		event,
+																		__(
+																			'Delete this saved value?',
+																			'baton'
+																		),
+																		false
+																	)
+																}
+															>
+																{ __(
+																	'Delete',
+																	'baton'
+																) }
+															</a>
+														) }
+														{ row.is_inline ? (
+															<code className="baton-run__value-inline">
+																{ row.value_full ||
+																	'' }
+															</code>
+														) : (
+															<details className="baton-run__value">
+																<summary>
+																	{ row.value_preview ||
+																		'' }
+																</summary>
+																<pre>
+																	{ row.value_full ||
+																		'' }
+																</pre>
+															</details>
+														) }
+													</li>
+												);
+											} ) }
+										</ul>
+									</details>
+								);
+							} )
+						) }
+					</div>
+				</div>
 			) }
 		</div>
 	);
@@ -183,8 +367,8 @@ export function registerSavedValuesTab() {
 
 	registerConsoleTab( {
 		id: 'saved-values',
-		order: 20,
 		label: __( 'Saved Values & Logs', 'baton' ),
-		render: SavedValuesTab,
+		order: 20,
+		render: ( props ) => <SavedValuesTab { ...props } />,
 	} );
 }

@@ -1,6 +1,53 @@
 import { resolveStepNodeIds, sanitizeStepId } from './graph.js';
 
 /**
+ * Keys forbidden on plain JS objects to prevent local prototype-chain
+ * corruption or prototype-property collisions.
+ */
+export const DANGEROUS_KEYS = new Set( [
+	'__proto__',
+	'constructor',
+	'prototype',
+] );
+
+/**
+ * Parse JSON while stripping prototype-hazard object keys (`__proto__`,
+ * `constructor`, `prototype`).
+ *
+ * @param {string} text Raw JSON text.
+ * @return {*} Parsed JSON value.
+ */
+export function safeJsonParse( text ) {
+	return JSON.parse( text, ( key, value ) =>
+		DANGEROUS_KEYS.has( key ) ? undefined : value
+	);
+}
+
+/**
+ * Verify a URL is same-origin http(s) before binding to admin `href` links.
+ *
+ * @param {string} rawUrl Candidate URL.
+ * @return {boolean}
+ */
+export function isSafeAdminUrl( rawUrl ) {
+	if ( typeof rawUrl !== 'string' || ! rawUrl.trim() ) {
+		return false;
+	}
+	if ( typeof window === 'undefined' || ! window.location?.origin ) {
+		return false;
+	}
+	try {
+		const parsed = new URL( rawUrl, window.location.origin );
+		return (
+			( parsed.protocol === 'http:' || parsed.protocol === 'https:' ) &&
+			parsed.origin === window.location.origin
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * @param {Array}  abilities
  * @param {string} slug
  */
@@ -10,29 +57,31 @@ export function getAbility( abilities, slug ) {
 
 /**
  * Group abilities by category label for <optgroup> rendering.
+ * Uses Map so prototype property names (e.g. `toString`, `constructor`)
+ * never collide with bucket lookups.
  *
  * @param {Array}  abilities  Catalog from PHP.
  * @param {string} otherLabel Label for uncategorized abilities.
  * @return {Array<{ label: string, abilities: Array }>} Grouped abilities for optgroups.
  */
 export function groupAbilitiesByCategory( abilities, otherLabel = 'Other' ) {
-	const grouped = {};
+	const grouped = new Map();
 
 	abilities.forEach( ( ability ) => {
 		const cat = ability.category || otherLabel;
-		if ( ! grouped[ cat ] ) {
-			grouped[ cat ] = [];
+		if ( ! grouped.has( cat ) ) {
+			grouped.set( cat, [] );
 		}
-		grouped[ cat ].push( ability );
+		grouped.get( cat ).push( ability );
 	} );
 
-	return Object.keys( grouped )
+	return Array.from( grouped.keys() )
 		.sort( ( a, b ) => a.localeCompare( b ) )
 		.map( ( label ) => ( {
 			label,
-			abilities: grouped[ label ].sort( ( a, b ) =>
-				a.label.localeCompare( b.label )
-			),
+			abilities: grouped
+				.get( label )
+				.sort( ( a, b ) => a.label.localeCompare( b.label ) ),
 		} ) );
 }
 
@@ -154,7 +203,7 @@ export function parseStepInput( text, ability ) {
 		return ability?.input_is_scalar ? '' : {};
 	}
 	try {
-		const parsed = JSON.parse( text );
+		const parsed = safeJsonParse( text );
 		if ( ability?.input_is_scalar ) {
 			if ( parsed === null || parsed === '' ) {
 				return '';

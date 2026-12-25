@@ -5,6 +5,9 @@
 /.wordpress-org
 /.git
 /.github
+/.semgrep
+/.vscode
+/.idea
 /node_modules
 /vendor
 /tests
@@ -38,4 +41,10 @@
 /.gitignore
 /.distignore
 /.phpunit.result.cache
+/.env
+/.env.*
+*.map
+*.log
+*.bak
+*.tmp
 /.DS_Store

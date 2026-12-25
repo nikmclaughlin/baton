@@ -106,7 +106,7 @@ function StepLoopActionRow( { diagnostics, onNavigateLoopMismatch } ) {
 										'baton'
 									),
 									diag.upstreamStepNumber
-							  )
+								)
 							: __( 'Update data filter →', 'baton' );
 				} else {
 					label = __( 'Update step input →', 'baton' );
@@ -345,7 +345,7 @@ function RunConsoleTab( {
 										? __(
 												'Workflow completed successfully.',
 												'baton'
-										  )
+											)
 										: __( 'Workflow failed.', 'baton' ) }
 								</strong>
 								{ runReport.run_id && (
@@ -380,7 +380,7 @@ function RunConsoleTab( {
 												( step?.step_id &&
 													d.targetNodeId ===
 														step.step_id )
-									  )
+										)
 									: [];
 								return (
 									<details
@@ -453,7 +453,7 @@ function RunConsoleTab( {
 																		'baton'
 																	),
 																	stepIdx + 1
-															  )
+																)
 															: sprintf(
 																	/* translators: %d: 1-based step number */
 																	__(
@@ -461,7 +461,7 @@ function RunConsoleTab( {
 																		'baton'
 																	),
 																	stepIdx + 1
-															  )
+																)
 													}
 													onClick={ ( event ) => {
 														event.preventDefault();
@@ -476,11 +476,11 @@ function RunConsoleTab( {
 														? __(
 																'Copied',
 																'baton'
-														  )
+															)
 														: __(
 																'Copy step',
 																'baton'
-														  ) }
+															) }
 												</button>
 												<button
 													type="button"

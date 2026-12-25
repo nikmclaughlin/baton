@@ -48,12 +48,12 @@ function formatSourceLabel( sourceNodeId, stepNodeIds, steps, abilities ) {
 				__( 'Step %1$d (%2$s)', 'baton' ),
 				idx + 1,
 				ability.label
-		  )
+			)
 		: sprintf(
 				/* translators: %d: 1-based step number */
 				__( 'Step %d', 'baton' ),
 				idx + 1
-		  );
+			);
 }
 
 function DataFilterSlot( {
@@ -152,7 +152,7 @@ function DataFilterNode( {
 							upstreamAbility
 						)
 					)
-			  ).length;
+				).length;
 
 	const fromLabel =
 		'input' === sourceNodeId
@@ -162,15 +162,15 @@ function DataFilterNode( {
 					stepNodeIds,
 					steps,
 					abilities
-			  ) }`;
+				) }`;
 
 	const toLabel = downstreamAbility
 		? `${ __( 'Into', 'baton' ) } ${ __( 'Step', 'baton' ) } ${
 				downstreamIndex + 1
-		  }: ${ downstreamAbility.label }`
+			}: ${ downstreamAbility.label }`
 		: `${ __( 'Into', 'baton' ) } ${ __( 'Step', 'baton' ) } ${
 				downstreamIndex + 1
-		  }`;
+			}`;
 
 	return (
 		<Card className="baton-filter-node baton-filter-node--configured">
@@ -236,11 +236,11 @@ function DataFilterNode( {
 							? __(
 									'The previous step loops — edit this filter to choose the first item or each iteration.',
 									'baton'
-							  )
+								)
 							: __(
 									'The previous step no longer loops — edit this filter to use its single result.',
 									'baton'
-							  ) }
+								) }
 					</div>
 				) }
 			</CardBody>
@@ -452,12 +452,12 @@ function StepCard( {
 								__( 'Step %1$d (%2$s)', 'baton' ),
 								item.upstreamStepNumber,
 								item.upstreamAbilityLabel
-						  )
+							)
 						: sprintf(
 								/* translators: %d: 1-based step number */
 								__( 'Step %d', 'baton' ),
 								item.upstreamStepNumber
-						  );
+							);
 					const isMissing = item.reason === 'missing_loop_prefix';
 
 					return (
@@ -475,7 +475,7 @@ function StepCard( {
 												'baton'
 											),
 											upstreamLabel
-									  )
+										)
 									: sprintf(
 											/* translators: %s: upstream step label */
 											__(
@@ -483,7 +483,7 @@ function StepCard( {
 												'baton'
 											),
 											upstreamLabel
-									  ) }
+										) }
 							</p>
 							<div className="baton-mapping-warning__actions">
 								<Button
@@ -596,7 +596,7 @@ export default function WorkflowEditor( {
 						source: lastId,
 						target: nextStep.id,
 					},
-			  ];
+				];
 		setSteps( nextSteps );
 		setEdges( nextEdges );
 	};
@@ -708,7 +708,7 @@ export default function WorkflowEditor( {
 							/* translators: %d: 1-based step number */
 							__( 'Step %d', 'baton' ),
 							parentIdx + 1
-					  )
+						)
 					: parentId;
 			const tooltip = parentAbility
 				? sprintf(
@@ -720,7 +720,7 @@ export default function WorkflowEditor( {
 						stepLabel,
 						parentAbility.label,
 						parentAbility.slug
-				  )
+					)
 				: sprintf(
 						/* translators: %s: step label */
 						__(
@@ -728,7 +728,7 @@ export default function WorkflowEditor( {
 							'baton'
 						),
 						stepLabel
-				  );
+					);
 			const count = mappingsForEdge(
 				steps[ stepIdx ]?.input_mappings,
 				parentId,
