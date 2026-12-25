@@ -38,11 +38,37 @@ final class Baton_Saved_Values {
 	public const MAX_LABEL_CHARS = 190;
 
 	/**
-	 * Cached table-existence result (one SHOW TABLES per request).
-	 *
-	 * @var bool|null Null until the first check in this request.
+	 * Cap for run_id and step_id columns (VARCHAR(64)).
 	 */
-	private static $table_exists_cache = null;
+	public const MAX_ID_CHARS = 64;
+
+	/**
+	 * Default maximum rows returned by rows_for_workflow() to prevent OOM.
+	 */
+	public const DEFAULT_WORKFLOW_ROW_LIMIT = 200;
+
+	/**
+	 * Default maximum append-only (save + log) rows retained per workflow.
+	 */
+	public const MAX_ROWS_PER_WORKFLOW = 500;
+
+	/**
+	 * Current custom-table schema version (triggers dbDelta on plugin upgrades).
+	 */
+	public const DB_VERSION = '2';
+
+	/**
+	 * Option name storing the installed custom-table schema version.
+	 */
+	public const OPTION_DB_VERSION = 'baton_db_version';
+
+	/**
+	 * Cached table-existence results keyed by full table name (multisite-safe
+	 * across switch_to_blog()).
+	 *
+	 * @var array<string, bool>
+	 */
+	private static $table_exists_cache = array();
 
 	/**
 	 * Full table name for the current site prefix.
@@ -77,13 +103,15 @@ final class Baton_Saved_Values {
 	created_at DATETIME NOT NULL,
 	PRIMARY KEY  (id),
 	KEY workflow_id (workflow_id),
-	KEY run_id (run_id)
+	KEY run_id (run_id),
+	KEY wf_kind_label (workflow_id,kind,label,id),
+	KEY wf_run (workflow_id,run_id)
 	) {$charset_collate};";
 	}
 
 	/**
-	 * Create/migrate the table (dbDelta) — plugin activation path, and the
-	 * admin "Run database migration" repair action.
+	 * Create/migrate the table (dbDelta) — plugin activation path, schema
+	 * upgrades, and the admin "Run database migration" repair action.
 	 */
 	public static function install(): void {
 		if ( ! function_exists( 'dbDelta' ) ) {
@@ -91,8 +119,25 @@ final class Baton_Saved_Values {
 		}
 
 		dbDelta( self::schema() );
+		update_option( self::OPTION_DB_VERSION, self::DB_VERSION, false );
 
-		self::$table_exists_cache = null;
+		unset( self::$table_exists_cache[ self::table_name() ] );
+	}
+
+	/**
+	 * Apply schema upgrades (e.g. new composite indexes) when the plugin is
+	 * updated without running the activation hook.
+	 */
+	public static function maybe_upgrade(): void {
+		if ( self::DB_VERSION === (string) get_option( self::OPTION_DB_VERSION, '' ) ) {
+			return;
+		}
+
+		if ( ! self::table_exists() ) {
+			return;
+		}
+
+		self::install();
 	}
 
 	/**
@@ -101,37 +146,33 @@ final class Baton_Saved_Values {
 	public static function uninstall(): void {
 		global $wpdb;
 
+		$table = self::table_name();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- DDL cannot be prepared; identifier built from $wpdb->prefix.
-		$wpdb->query( 'DROP TABLE IF EXISTS ' . self::table_name() );
+		$wpdb->query( 'DROP TABLE IF EXISTS ' . $table );
 
-		self::$table_exists_cache = null;
+		unset( self::$table_exists_cache[ $table ] );
 	}
 
 	/**
-	 * Whether the storage table exists (static-cached: one check per request).
-	 *
-	 * Creation runs on activation only (dbDelta), so a replaced/restored
-	 * database can leave an active plugin without its table. This powers the
-	 * admin migration notice; install() and uninstall() keep the cache
-	 * truthful after DDL. Direct DDL bypassing these methods will see stale
-	 * results for the remainder of the request.
+	 * Whether the storage table exists (static-cached per table name so
+	 * multisite switch_to_blog() stays accurate).
 	 *
 	 * @return bool
 	 */
 	public static function table_exists(): bool {
-		if ( null !== self::$table_exists_cache ) {
-			return self::$table_exists_cache;
+		$table = self::table_name();
+		if ( array_key_exists( $table, self::$table_exists_cache ) ) {
+			return self::$table_exists_cache[ $table ];
 		}
 
 		global $wpdb;
 
-		$table = self::table_name();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Introspection query; identifier built from $wpdb->prefix, value is prepared.
 		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 
-		self::$table_exists_cache = is_string( $found ) && $found === $table;
+		self::$table_exists_cache[ $table ] = is_string( $found ) && $found === $table;
 
-		return self::$table_exists_cache;
+		return self::$table_exists_cache[ $table ];
 	}
 
 	/**
@@ -157,12 +198,20 @@ final class Baton_Saved_Values {
 			);
 		}
 
-		return self::insert_row( $kind, $workflow_id, $run_id, $label, $value, $step_id );
+		$result = self::insert_row( $kind, $workflow_id, $run_id, $label, $value, $step_id );
+
+		if ( null !== $result['id'] && $workflow_id > 0 ) {
+			self::prune_workflow_rows( $workflow_id );
+		}
+
+		return $result;
 	}
 
 	/**
 	 * Upsert a state row keyed by (workflow_id, label, kind='state') — one row
-	 * per label, newest values win. App-level upsert; no unique DB constraint.
+	 * per label, newest values win. Uses a short MySQL advisory lock keyed on
+	 * (table, workflow_id, label) so concurrent external runs do not create
+	 * duplicate state rows.
 	 *
 	 * @param int    $workflow_id Workflow post ID.
 	 * @param string $run_id      Runner-generated execution ID.
@@ -174,42 +223,65 @@ final class Baton_Saved_Values {
 	public static function upsert_state( int $workflow_id, string $run_id, string $label, $value, string $step_id = '' ): array {
 		global $wpdb;
 
-		$label = self::truncate_label( $label );
-		$sql   = 'SELECT id FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind = %s AND label = %s ORDER BY id DESC LIMIT 1';
+		$label   = self::truncate_label( $label );
+		$run_id  = self::truncate_id( $run_id );
+		$step_id = self::truncate_id( $step_id );
 
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
-		$existing_id = (int) $wpdb->get_var( $wpdb->prepare( $sql, $workflow_id, self::KIND_STATE, $label ) );
+		$lock_name     = 'baton_st_' . md5( self::table_name() . '|' . $workflow_id . '|' . $label );
+		$lock_acquired = false;
 
-		if ( $existing_id > 0 ) {
-			$encoded = self::encode_value( $value );
-			if ( null === $encoded['json'] ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory lock serializes concurrent state upserts.
+		$lock_result   = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 2 )', $lock_name ) );
+		$lock_acquired = ( '1' === (string) $lock_result );
+
+		try {
+			$sql = 'SELECT id FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind = %s AND label = %s ORDER BY id DESC LIMIT 1';
+
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+			$existing_id = (int) $wpdb->get_var( $wpdb->prepare( $sql, $workflow_id, self::KIND_STATE, $label ) );
+
+			if ( $existing_id > 0 ) {
+				$encoded = self::encode_value( $value );
+				if ( null === $encoded['json'] ) {
+					return array(
+						'id'        => null,
+						'truncated' => false,
+					);
+				}
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
+				$updated = $wpdb->update(
+					self::table_name(),
+					array(
+						'run_id'     => $run_id,
+						'value'      => $encoded['json'],
+						'step_id'    => $step_id,
+						'created_at' => current_time( 'mysql', true ),
+					),
+					array( 'id' => $existing_id ),
+					array( '%s', '%s', '%s', '%s' ),
+					array( '%d' )
+				);
+
 				return array(
-					'id'        => null,
-					'truncated' => false,
+					'id'        => ( false !== $updated ) ? $existing_id : null,
+					'truncated' => $encoded['truncated'],
 				);
 			}
 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage CRUD; no cache API for this table.
-			$updated = $wpdb->update(
-				self::table_name(),
-				array(
-					'run_id'     => $run_id,
-					'value'      => $encoded['json'],
-					'step_id'    => $step_id,
-					'created_at' => current_time( 'mysql', true ),
-				),
-				array( 'id' => $existing_id ),
-				array( '%s', '%s', '%s', '%s' ),
-				array( '%d' )
-			);
-
-			return array(
-				'id'        => ( false !== $updated ) ? $existing_id : null,
-				'truncated' => $encoded['truncated'],
-			);
+			return self::insert_row( self::KIND_STATE, $workflow_id, $run_id, $label, $value, $step_id );
+		} finally {
+			if ( $lock_acquired ) {
+				// Preserve any storage error from the write above so
+				// RELEASE_LOCK()'s successful query does not clear $wpdb->last_error.
+				$prior_error = (string) $wpdb->last_error;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release advisory lock acquired above.
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock_name ) );
+				if ( '' !== $prior_error ) {
+					$wpdb->last_error = $prior_error;
+				}
+			}
 		}
-
-		return self::insert_row( self::KIND_STATE, $workflow_id, $run_id, $label, $value, $step_id );
 	}
 
 	/**
@@ -245,27 +317,106 @@ final class Baton_Saved_Values {
 	}
 
 	/**
-	 * Every stored row for one workflow, newest-first.
-	 *
-	 * Read method for the admin viewer (save/state/log rows share the table,
-	 * so no kind filter here — the viewer renders one unified timeline).
+	 * Stored rows for one workflow, newest-first, bounded to avoid OOM on
+	 * long-running workflows with large histories.
 	 *
 	 * @param int $workflow_id Workflow post ID.
+	 * @param int $limit       Max rows to fetch (0 = filterable DEFAULT_WORKFLOW_ROW_LIMIT).
+	 * @param int $offset      Optional row offset for pagination.
 	 * @return array<int, array<string, mixed>> Rows (newest-first, decoded `value`).
 	 */
-	public static function rows_for_workflow( int $workflow_id ): array {
+	public static function rows_for_workflow( int $workflow_id, int $limit = 0, int $offset = 0 ): array {
 		global $wpdb;
 
-		$sql = 'SELECT * FROM ' . self::table_name() . ' WHERE workflow_id = %d ORDER BY id DESC';
+		if ( $limit <= 0 ) {
+			$limit = max( 1, (int) apply_filters( 'baton_saved_values_workflow_row_limit', self::DEFAULT_WORKFLOW_ROW_LIMIT ) );
+		}
+		$offset = max( 0, $offset );
+
+		$sql = 'SELECT * FROM ' . self::table_name() . ' WHERE workflow_id = %d ORDER BY id DESC LIMIT %d OFFSET %d';
 
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
-		$results = $wpdb->get_results( $wpdb->prepare( $sql, $workflow_id ), ARRAY_A );
+		$results = $wpdb->get_results( $wpdb->prepare( $sql, $workflow_id, $limit, $offset ), ARRAY_A );
 
 		if ( ! is_array( $results ) ) {
 			return array();
 		}
 
 		return array_map( array( self::class, 'format_row' ), $results );
+	}
+
+	/**
+	 * Newest stored row with a non-empty run_id for one workflow (O(1) LIMIT 1
+	 * query for `wp baton info`, avoiding loading the workflow's full history).
+	 *
+	 * @param int $workflow_id Workflow post ID.
+	 * @return array<string, mixed>|null Formatted row or null when none exists.
+	 */
+	public static function newest_run_row( int $workflow_id ): ?array {
+		global $wpdb;
+
+		$sql = 'SELECT * FROM ' . self::table_name() . " WHERE workflow_id = %d AND run_id <> '' ORDER BY id DESC LIMIT 1";
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+		$row = $wpdb->get_row( $wpdb->prepare( $sql, $workflow_id ), ARRAY_A );
+
+		if ( ! is_array( $row ) ) {
+			return null;
+		}
+
+		return self::format_row( $row );
+	}
+
+	/**
+	 * Delete every stored row belonging to a workflow (called on workflow post
+	 * permanent deletion so orphaned data does not accumulate in the table).
+	 *
+	 * @param int $workflow_id Workflow post ID.
+	 * @return int Number of rows deleted.
+	 */
+	public static function delete_for_workflow( int $workflow_id ): int {
+		global $wpdb;
+
+		if ( $workflow_id <= 0 || ! self::table_exists() ) {
+			return 0;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value storage cleanup; no cache API for this table.
+		$deleted = $wpdb->delete( self::table_name(), array( 'workflow_id' => $workflow_id ), array( '%d' ) );
+
+		return is_int( $deleted ) ? $deleted : 0;
+	}
+
+	/**
+	 * Enforce per-workflow retention cap on append-only (`save` and `log`)
+	 * rows while keeping `state` rows intact.
+	 *
+	 * @param int $workflow_id Workflow post ID.
+	 * @return int Number of older rows pruned.
+	 */
+	public static function prune_workflow_rows( int $workflow_id ): int {
+		global $wpdb;
+
+		$max_rows = (int) apply_filters( 'baton_saved_values_max_rows_per_workflow', self::MAX_ROWS_PER_WORKFLOW, $workflow_id );
+		if ( $max_rows <= 0 || $workflow_id <= 0 ) {
+			return 0;
+		}
+
+		$cutoff_sql = 'SELECT id FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind IN ( %s, %s ) ORDER BY id DESC LIMIT 1 OFFSET %d';
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+		$cutoff_id = $wpdb->get_var( $wpdb->prepare( $cutoff_sql, $workflow_id, self::KIND_SAVE, self::KIND_LOG, $max_rows ) );
+
+		if ( null === $cutoff_id || false === $cutoff_id ) {
+			return 0;
+		}
+
+		$delete_sql = 'DELETE FROM ' . self::table_name() . ' WHERE workflow_id = %d AND kind IN ( %s, %s ) AND id <= %d';
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Table identifier built from $wpdb->prefix; values are prepared.
+		$deleted = $wpdb->query( $wpdb->prepare( $delete_sql, $workflow_id, self::KIND_SAVE, self::KIND_LOG, (int) $cutoff_id ) );
+
+		return is_int( $deleted ) ? $deleted : 0;
 	}
 
 	/**
@@ -406,10 +557,10 @@ final class Baton_Saved_Values {
 			array(
 				'kind'        => $kind,
 				'workflow_id' => $workflow_id,
-				'run_id'      => $run_id,
+				'run_id'      => self::truncate_id( $run_id ),
 				'label'       => self::truncate_label( $label ),
 				'value'       => $encoded['json'],
-				'step_id'     => $step_id,
+				'step_id'     => self::truncate_id( $step_id ),
 				'created_at'  => current_time( 'mysql', true ),
 			),
 			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s' )
@@ -488,21 +639,38 @@ final class Baton_Saved_Values {
 	}
 
 	/**
-	 * Cap a label to the column width (first ~190 characters).
-	 *
-	 * Applied on write AND lookup so a stored long label is still findable by
-	 * its original form; invalid UTF-8 falls back to a byte cut.
+	 * Cap a label to the column width (first ~190 characters), stripping any
+	 * invalid UTF-8 bytes first so interior corrupt bytes cannot defeat regex
+	 * character slicing.
 	 *
 	 * @param string $label Raw label.
 	 * @return string
 	 */
 	private static function truncate_label( string $label ): string {
-		if ( strlen( $label ) <= self::MAX_LABEL_CHARS ) {
-			return $label;
+		$clean = wp_check_invalid_utf8( $label, true );
+
+		if ( strlen( $clean ) <= self::MAX_LABEL_CHARS ) {
+			return $clean;
 		}
 
-		$cut = preg_replace( '/^(.{190}).+/su', '$1', $label );
+		$cut = preg_replace( '/^(.{190}).+/su', '$1', $clean );
 
-		return is_string( $cut ) ? $cut : self::utf8_cut( $label, self::MAX_LABEL_CHARS );
+		return is_string( $cut ) ? $cut : self::utf8_cut( $clean, self::MAX_LABEL_CHARS );
+	}
+
+	/**
+	 * Cap a run_id or step_id to the VARCHAR(64) column width.
+	 *
+	 * @param string $id Raw identifier.
+	 * @return string
+	 */
+	private static function truncate_id( string $id ): string {
+		$clean = wp_check_invalid_utf8( $id, true );
+
+		if ( strlen( $clean ) <= self::MAX_ID_CHARS ) {
+			return $clean;
+		}
+
+		return self::utf8_cut( $clean, self::MAX_ID_CHARS );
 	}
 }

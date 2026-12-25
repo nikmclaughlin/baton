@@ -80,19 +80,20 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A valid consent nonce for the current user.
+	 * A valid consent nonce for the current user and action.
 	 *
+	 * @param string $action 'opt_in' | 'opt_out'.
 	 * @return string
 	 */
-	private function valid_nonce(): string {
-		return wp_create_nonce( Baton_Telemetry_Notice::NONCE_ACTION );
+	private function valid_nonce( string $action = 'opt_in' ): string {
+		return wp_create_nonce( Baton_Telemetry_Notice::nonce_action_for( $action ) );
 	}
 
 	/**
 	 * The opt_in action stores 'opted_in' via Baton_Telemetry::set_consent().
 	 */
 	public function test_handle_action_opt_in_stores_opted_in(): void {
-		$this->assertTrue( Baton_Telemetry_Notice::handle_action( 'opt_in', $this->valid_nonce() ) );
+		$this->assertTrue( Baton_Telemetry_Notice::handle_action( 'opt_in', $this->valid_nonce( 'opt_in' ) ) );
 
 		$this->assertSame( Baton_Telemetry::CONSENT_OPTED_IN, Baton_Telemetry::get_consent() );
 	}
@@ -104,7 +105,7 @@ class Test_Telemetry_Notice extends WP_UnitTestCase {
 		Baton_Telemetry::set_consent( Baton_Telemetry::CONSENT_OPTED_IN );
 		$this->assertSame( Baton_Telemetry::CONSENT_OPTED_IN, Baton_Telemetry::get_consent() );
 
-		$this->assertTrue( Baton_Telemetry_Notice::handle_action( 'opt_out', $this->valid_nonce() ) );
+		$this->assertTrue( Baton_Telemetry_Notice::handle_action( 'opt_out', $this->valid_nonce( 'opt_out' ) ) );
 
 		$this->assertSame( Baton_Telemetry::CONSENT_OPTED_OUT, Baton_Telemetry::get_consent() );
 	}

@@ -145,13 +145,44 @@ final class Baton_External_Execution {
 	}
 
 	/**
+	 * Default case-insensitive key substrings redacted before persisting caller
+	 * inputs in external-run log rows.
+	 *
+	 * @var array<int, string>
+	 */
+	private const DEFAULT_REDACTED_KEYS = array(
+		'password',
+		'passwd',
+		'secret',
+		'token',
+		'api_key',
+		'apikey',
+		'access_key',
+		'private_key',
+		'authorization',
+		'cookie',
+		'credential',
+		'bearer',
+		'jwt',
+		'ssn',
+		'credit_card',
+		'card_number',
+		'cvv',
+	);
+
+	/**
+	 * Maximum recursion depth when redacting sensitive keys from logged inputs.
+	 */
+	private const MAX_REDACT_DEPTH = 10;
+
+	/**
 	 * Log a channel-triggered run as a saved-values log row and record
 	 * external-channel telemetry when applicable.
 	 *
 	 * Palette runs record their own telemetry in Baton_Rest_Controller::handle_run()
 	 * alongside admin runs, so telemetry is skipped for 'palette' here.
 	 *
-	 * @param string               $trigger Channel/trigger slug ('rest', 'cli', 'mcp', 'palette').
+	 * @param string               $trigger Channel/trigger slug ('rest', 'cli', 'mcp', 'palette', 'rest_admin').
 	 * @param int                  $post_id Workflow post ID.
 	 * @param mixed                $input   Caller input.
 	 * @param array<string, mixed> $report  Runner report (run_id, success, error…).
@@ -162,14 +193,22 @@ final class Baton_External_Execution {
 			Baton_Workflow_CPT::SURFACE_CLI  => __( 'External run', 'baton' ),
 			Baton_Workflow_CPT::SURFACE_MCP  => __( 'MCP run', 'baton' ),
 			'palette'                        => __( 'Palette run', 'baton' ),
+			'rest_admin'                     => __( 'External run', 'baton' ),
 		);
 
 		$label = $labels[ $trigger ] ?? __( 'External run', 'baton' );
 
+		if ( $input instanceof stdClass ) {
+			$input = get_object_vars( $input );
+		}
+
+		$sanitized_input = is_array( $input ) ? Baton_Input_Sanitizer::sanitize_input_array( $input ) : $input;
+		$redacted_input  = self::redact_sensitive_data( $sanitized_input );
+
 		$value = array(
 			'trigger' => $trigger,
 			'success' => ! empty( $report['success'] ),
-			'input'   => is_array( $input ) ? Baton_Input_Sanitizer::sanitize_input_array( $input ) : $input,
+			'input'   => $redacted_input,
 		);
 
 		if ( empty( $report['success'] ) && isset( $report['error'] ) ) {
@@ -187,5 +226,67 @@ final class Baton_External_Execution {
 		if ( in_array( $trigger, Baton_Workflow_CPT::AVAILABLE_SURFACES, true ) ) {
 			Baton_Telemetry::on_workflow_run( $trigger, $report );
 		}
+	}
+
+	/**
+	 * Recursively replace values whose key matches a sensitive pattern with
+	 * `[REDACTED]` before persisting run inputs in the database.
+	 *
+	 * @param mixed $value Input payload.
+	 * @param int   $depth Current recursion depth.
+	 * @return mixed Redacted payload.
+	 */
+	public static function redact_sensitive_data( $value, int $depth = 0 ) {
+		if ( ! is_array( $value ) || $depth >= self::MAX_REDACT_DEPTH ) {
+			return $value;
+		}
+
+		$patterns = apply_filters( 'baton_log_redacted_keys', self::DEFAULT_REDACTED_KEYS );
+		if ( ! is_array( $patterns ) || empty( $patterns ) ) {
+			return $value;
+		}
+
+		$normalized = array();
+		foreach ( $patterns as $pattern ) {
+			if ( is_string( $pattern ) && '' !== trim( $pattern ) ) {
+				$normalized[] = strtolower( trim( $pattern ) );
+			}
+		}
+
+		if ( empty( $normalized ) ) {
+			return $value;
+		}
+
+		$redacted = array();
+		foreach ( $value as $key => $item ) {
+			if ( is_string( $key ) && self::is_sensitive_key( $key, $normalized ) ) {
+				$redacted[ $key ] = '[REDACTED]';
+				continue;
+			}
+
+			$redacted[ $key ] = is_array( $item )
+				? self::redact_sensitive_data( $item, $depth + 1 )
+				: $item;
+		}
+
+		return $redacted;
+	}
+
+	/**
+	 * Whether an input key name matches any configured sensitive substring.
+	 *
+	 * @param string             $key      Input key name.
+	 * @param array<int, string> $patterns Lowercased sensitive key substrings.
+	 * @return bool
+	 */
+	private static function is_sensitive_key( string $key, array $patterns ): bool {
+		$lower = strtolower( $key );
+		foreach ( $patterns as $pattern ) {
+			if ( false !== strpos( $lower, $pattern ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

@@ -338,9 +338,28 @@ final class Baton_Rest_Controller {
 
 		$initial_param = $request->get_param( 'initial_input' );
 
+		if ( $initial_param instanceof stdClass ) {
+			$initial_param = get_object_vars( $initial_param );
+		}
+
 		if ( is_array( $initial_param ) ) {
+			if ( ! empty( $initial_param ) && array_keys( $initial_param ) === range( 0, count( $initial_param ) - 1 ) ) {
+				return new WP_Error(
+					'baton_rest_invalid_input',
+					__( 'Invalid workflow input JSON: expected an object.', 'baton' ),
+					array( 'status' => 400 )
+				);
+			}
 			$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $initial_param );
 		} elseif ( is_string( $initial_param ) && '' !== $initial_param ) {
+			$trimmed_initial = ltrim( $initial_param );
+			if ( '' === $trimmed_initial || '{' !== $trimmed_initial[0] ) {
+				return new WP_Error(
+					'baton_rest_invalid_input',
+					__( 'Invalid workflow input JSON: expected an object.', 'baton' ),
+					array( 'status' => 400 )
+				);
+			}
 			$initial = json_decode( $initial_param, true );
 			if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $initial ) ) {
 				return new WP_Error(
@@ -358,18 +377,30 @@ final class Baton_Rest_Controller {
 			);
 		}
 
+		global $wp_rest_auth_cookie;
+		$is_cookie_auth = ( true === $wp_rest_auth_cookie );
+		$has_auth_hdr   = '' !== trim( (string) $request->get_header( 'authorization' ) );
+
 		$trigger_param = $request->get_param( 'trigger' );
 		$trigger       = is_string( $trigger_param ) ? sanitize_key( $trigger_param ) : '';
 
+		// Only cookie-authenticated browser sessions (never external Authorization
+		// header callers) may claim the 'palette' trigger.
+		$effective_trigger = ( ! $has_auth_hdr && 'palette' === $trigger ) ? 'palette' : '';
+
 		$report = Baton_Workflow_Runner::run( $definition, $workflow_id );
 
-		if ( 'palette' === $trigger ) {
+		if ( 'palette' === $effective_trigger ) {
 			Baton_External_Execution::log_run( 'palette', $workflow_id, $definition['initial_input'] ?? array(), $report );
+		} elseif ( ! $is_cookie_auth && $has_auth_hdr ) {
+			// Audit-log external Authorization-header REST runs (e.g. Application
+			// Passwords) on baton/v1 so remote API runs are never invisible.
+			Baton_External_Execution::log_run( 'rest_admin', $workflow_id, $definition['initial_input'] ?? array(), $report );
 		}
 
 		// Telemetry: palette auto-runs count as their own channel; every
 		// other run through this endpoint is an admin run.
-		Baton_Telemetry::on_workflow_run( 'palette' === $trigger ? 'palette' : 'admin', $report );
+		Baton_Telemetry::on_workflow_run( 'palette' === $effective_trigger ? 'palette' : 'admin', $report );
 
 		return rest_ensure_response( $report );
 	}
@@ -408,7 +439,7 @@ final class Baton_Rest_Controller {
 		$workflow_id = absint( $request['id'] );
 		$post        = get_post( $workflow_id );
 
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
+		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'trash' === $post->post_status ) {
 			return new WP_Error(
 				'baton_rest_workflow_not_found',
 				__( 'Workflow not found.', 'baton' ),

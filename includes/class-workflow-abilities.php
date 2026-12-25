@@ -159,7 +159,10 @@ final class Baton_Workflow_Abilities {
 			'meta'                => array(
 				'annotations'  => array(
 					'readonly'    => false,
-					'destructive' => false,
+					// Fail-safe default (mirrors MCP destructiveHint): workflows
+					// can chain arbitrary mutating/deleting abilities; keeping
+					// idempotent=false keeps core's REST run route POST-only.
+					'destructive' => true,
 					'idempotent'  => false,
 				),
 				// Per-workflow opt-in (B2): core's abilities REST routes
@@ -374,6 +377,10 @@ final class Baton_Workflow_Abilities {
 	 */
 	public static function run_workflow( int $post_id, $input = null ): array {
 		$definition = Baton_Workflow_CPT::get_definition( $post_id );
+
+		if ( $input instanceof stdClass ) {
+			$input = get_object_vars( $input );
+		}
 
 		if ( is_array( $input ) && ! empty( $input ) ) {
 			$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $input );

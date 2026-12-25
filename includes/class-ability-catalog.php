@@ -19,6 +19,10 @@ final class Baton_Ability_Catalog {
 	/**
 	 * Get all abilities formatted for admin.
 	 *
+	 * On WP 7.2+, filters via `has_required_capabilities => true` so abilities
+	 * requiring capabilities the current user lacks (e.g. Multisite Super Admin
+	 * abilities for a subsite Administrator) are excluded from the editor.
+	 *
 	 * @return array<int, array<string, mixed>>
 	 */
 	public static function get_all(): array {
@@ -26,7 +30,32 @@ final class Baton_Ability_Catalog {
 		$formatted = array();
 
 		foreach ( $abilities as $ability ) {
-			$formatted[] = self::format_ability( $ability );
+			if ( ! $ability instanceof WP_Ability ) {
+				continue;
+			}
+			if ( method_exists( $ability, 'get_required_capabilities' ) ) {
+				$required_caps = $ability->get_required_capabilities();
+				if ( is_array( $required_caps ) ) {
+					$allowed = true;
+					foreach ( $required_caps as $cap ) {
+						if ( is_string( $cap ) && '' !== $cap && ! current_user_can( $cap ) ) {
+							$allowed = false;
+							break;
+						}
+					}
+					if ( ! $allowed ) {
+						continue;
+					}
+				}
+			}
+			try {
+				$formatted[] = self::format_ability( $ability );
+			} catch ( Throwable $e ) {
+				if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+					// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- server-side diagnostic only when WP_DEBUG_LOG is enabled.
+					error_log( sprintf( 'Baton: failed to format ability "%s": %s', $ability->get_name(), $e->getMessage() ) );
+				}
+			}
 		}
 
 		usort(

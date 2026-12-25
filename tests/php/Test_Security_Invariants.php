@@ -628,4 +628,193 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 			remove_filter( 'baton_max_interpolated_bytes', $cap_filter );
 		}
 	}
+
+	// ──────────────────────────────────────────────────────────────
+	// Phase 2: Storage bounds, redaction, channels, CLI, telemetry, nonces
+	// ──────────────────────────────────────────────────────────────
+
+	/**
+	 * SEC-07, SEC-08, SEC-10, SEC-21: Sensitive keys are redacted in run logs,
+	 * row reads and retention caps are enforced, state rows survive pruning,
+	 * and deleting a workflow cleans up its saved-value rows.
+	 */
+	public function test_storage_redaction_pruning_limits_and_delete_cleanup(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id = $this->create_workflow_fixture( 'Storage guard', array( 'rest' ) );
+
+		// Sensitive keys are recursively redacted in log_run().
+		Baton_External_Execution::log_run(
+			'rest',
+			$post_id,
+			array(
+				'user'        => 'alice',
+				'api_key'     => 'sk-live-secret',
+				'credentials' => array(
+					'password' => 'hunter2',
+					'nested'   => array( 'bearer_token' => 'tok-123' ),
+				),
+			),
+			array(
+				'success' => true,
+				'run_id'  => 'run-redact-1',
+			)
+		);
+
+		$rows = Baton_Saved_Values::rows_for_workflow( $post_id );
+		$this->assertCount( 1, $rows );
+		$logged_input = $rows[0]['value']['input'];
+		$this->assertSame( 'alice', $logged_input['user'] );
+		$this->assertSame( '[REDACTED]', $logged_input['api_key'] );
+		$this->assertSame( '[REDACTED]', $logged_input['credentials'] );
+
+		// Retention pruning caps save/log rows while keeping state rows intact.
+		Baton_Saved_Values::upsert_state( $post_id, 'run-state', 'cursor', 'pos-99' );
+		$prune_filter = static function (): int {
+			return 2;
+		};
+		add_filter( 'baton_saved_values_max_rows_per_workflow', $prune_filter );
+		try {
+			for ( $i = 1; $i <= 4; $i++ ) {
+				Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $post_id, 'run-' . $i, 'item-' . $i, $i );
+			}
+		} finally {
+			remove_filter( 'baton_saved_values_max_rows_per_workflow', $prune_filter );
+		}
+
+		// Only 2 append-only rows + 1 state row survive.
+		$remaining = Baton_Saved_Values::rows_for_workflow( $post_id );
+		$this->assertCount( 3, $remaining );
+		$this->assertNotNull( Baton_Saved_Values::find( 'cursor', $post_id ) );
+
+		// Explicit limit parameter bounds rows_for_workflow(), and newest_run_row() returns newest non-empty run_id.
+		$this->assertCount( 1, Baton_Saved_Values::rows_for_workflow( $post_id, 1 ) );
+		$newest = Baton_Saved_Values::newest_run_row( $post_id );
+		$this->assertIsArray( $newest );
+		$this->assertSame( 'run-4', $newest['run_id'] );
+
+		// Permanent workflow deletion removes all saved-value rows (no orphans).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		wp_delete_post( $post_id, true );
+		$this->assertSame( array(), Baton_Saved_Values::rows_for_workflow( $post_id ) );
+	}
+
+	/**
+	 * SEC-15, SEC-19, SEC-24: Trashed workflows are rejected on baton/v1,
+	 * list JSON arrays are rejected as initial_input, Authorization-header
+	 * runs on baton/v1 are logged as rest_admin and cannot spoof palette, and
+	 * storage_error_suffix() never leaks raw SQL/table details.
+	 */
+	public function test_rest_trash_auth_logging_and_no_raw_sql_leak(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id = $this->create_workflow_fixture( 'REST hardening' );
+
+		// Sequential list array rejected as initial_input.
+		$this->set_rest_cookie_auth( true );
+		$bad_req = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$bad_req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+		$bad_req->set_param( 'initial_input', array( 1, 2, 3 ) );
+		$this->assertSame( 400, rest_do_request( $bad_req )->get_status() );
+
+		// External Authorization header run logs rest_admin and ignores spoofed trigger=palette.
+		$this->set_rest_cookie_auth( null );
+		$auth_req = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$auth_req->set_header( 'Authorization', 'Basic ' . base64_encode( 'admin:app-pass' ) );
+		$auth_req->set_param( 'trigger', 'palette' );
+		$auth_res = rest_do_request( $auth_req );
+		$this->assertSame( 200, $auth_res->get_status() );
+
+		$rows = Baton_Saved_Values::rows_for_workflow( $post_id );
+		$this->assertCount( 1, $rows );
+		$this->assertSame( 'rest_admin', $rows[0]['value']['trigger'] );
+
+		// Trashed workflow rejected (404) by run, viewer, and save endpoints.
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		wp_trash_post( $post_id );
+		$this->set_rest_cookie_auth( true );
+		$trash_run = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );
+		$trash_run->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+		$this->assertSame( 404, rest_do_request( $trash_run )->get_status() );
+
+		// Raw $wpdb->last_error is never echoed by storage_error_suffix().
+		global $wpdb;
+		$wpdb->last_error = "Table 'secret_db.wp_99_baton_saved_values' doesn't exist";
+		try {
+			$suffix = Baton_Utility_Abilities::storage_error_suffix();
+			$this->assertStringContainsString( 'Storage error:', $suffix );
+			$this->assertStringNotContainsString( 'secret_db', $suffix );
+			$this->assertStringNotContainsString( 'wp_99_', $suffix );
+		} finally {
+			$wpdb->last_error = '';
+		}
+	}
+
+	/**
+	 * SEC-20, SEC-23, SEC-25: CLI blocks low-priv --user, stream wrappers,
+	 * and CSV formulas; telemetry/viewer nonces are strictly scoped; MCP
+	 * tools_list filter runs at PHP_INT_MAX and fails closed on unknown shapes.
+	 */
+	public function test_cli_mcp_and_nonce_scoping_hardening(): void {
+		$this->expect_save_time_ability_notices();
+		$post_id = $this->create_workflow_fixture( '=CMD|formula', array( 'cli' ) );
+
+		// CSV formula neutralization on `wp baton list --format=csv`.
+		WP_CLI::reset();
+		$cli = new Baton_CLI();
+		$cli->list( array(), array( 'format' => 'csv' ) );
+		$csv = implode( "\n", WP_CLI::messages( 'line' ) );
+		$this->assertStringContainsString( "'=CMD|formula", $csv );
+
+		// Low-privileged --user rejected on `wp baton list`.
+		WP_CLI::reset();
+		$subscriber = $this->create_user_with_role( 'subscriber' );
+		wp_set_current_user( $subscriber );
+		try {
+			$cli->list( array(), array() );
+			$this->fail( 'Expected WP_CLI\\ExitException for non-admin --user.' );
+		} catch ( \WP_CLI\ExitException $e ) {
+			$this->assertSame( array( 'Insufficient permissions.' ), WP_CLI::messages( 'error' ) );
+		} finally {
+			wp_set_current_user( 1 );
+		}
+
+		// Stream wrapper (--input-file=phar://...) rejected.
+		WP_CLI::reset();
+		try {
+			$cli->run( array( (string) $post_id ), array( 'input-file' => 'phar:///tmp/evil.phar/input.json' ) );
+			$this->fail( 'Expected WP_CLI\\ExitException for stream wrapper path.' );
+		} catch ( \WP_CLI\ExitException $e ) {
+			$this->assertStringContainsString( 'not readable', implode( ' ', WP_CLI::messages( 'error' ) ) );
+		}
+
+		// Viewer run nonce is workflow-scoped (nonce from workflow A fails on workflow B).
+		$wf_a_nonce = wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-shared', $post_id ) );
+		$res        = Baton_Run_Viewer::handle_action(
+			Baton_Run_Viewer::ACTION_DELETE_RUN,
+			$post_id,
+			0,
+			'run-shared',
+			wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-shared', $post_id + 100 ) )
+		);
+		$this->assertInstanceOf( WP_Error::class, $res );
+		$this->assertSame( 'baton_viewer_invalid_nonce', $res->get_error_code() );
+		$this->assertNotSame( '', $wf_a_nonce );
+
+		// Telemetry opt_in nonce cannot be reused for opt_out.
+		$opt_in_nonce = wp_create_nonce( Baton_Telemetry_Notice::nonce_action_for( 'opt_in' ) );
+		$cross_action = Baton_Telemetry_Notice::handle_action( 'opt_out', $opt_in_nonce );
+		$this->assertInstanceOf( WP_Error::class, $cross_action );
+		$this->assertSame( 'baton_telemetry_invalid_nonce', $cross_action->get_error_code() );
+
+		// MCP filter_tools_list fails closed for unrecognized tool shapes for non-admins.
+		wp_set_current_user( $subscriber );
+		$filtered = Baton_Mcp_Integration::filter_tools_list(
+			array(
+				array( 'name' => 'other_tool' ),
+				array( 'unexpected_key' => 'mystery' ),
+				array( 'name' => 'baton_run_workflow_1' ),
+			)
+		);
+		$this->assertSame( array( array( 'name' => 'other_tool' ) ), $filtered );
+		wp_set_current_user( 1 );
+	}
 }

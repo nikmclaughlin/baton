@@ -27,6 +27,54 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Baton_CLI {
 
 	/**
+	 * Maximum byte size accepted for `--input-file` (1 MiB).
+	 */
+	public const MAX_INPUT_FILE_BYTES = 1048576;
+
+	/**
+	 * Enforce manage_options whenever WP-CLI was invoked with an explicit
+	 * `--user` context (anonymous CLI user 0 remains admin-context by WP-CLI
+	 * convention).
+	 *
+	 * @return bool True when allowed; false after WP_CLI::error().
+	 */
+	private function ensure_cli_permissions(): bool {
+		if ( get_current_user_id() > 0 && ! current_user_can( 'manage_options' ) ) {
+			WP_CLI::error( __( 'Insufficient permissions.', 'baton' ) );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Strip ASCII/ANSI control characters from human-readable CLI output.
+	 *
+	 * @param string $text Raw text.
+	 * @return string
+	 */
+	private function sanitize_cli_text( string $text ): string {
+		$stripped = preg_replace( '/\x1B\[[0-9;?]*[ -\/]*[@-~]/', '', $text );
+		$stripped = preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', is_string( $stripped ) ? $stripped : $text );
+
+		return is_string( $stripped ) ? $stripped : $text;
+	}
+
+	/**
+	 * Neutralize spreadsheet formula prefixes (=, +, -, @, tab, CR) on CSV export.
+	 *
+	 * @param string $value Raw cell value.
+	 * @return string
+	 */
+	private function sanitize_csv_cell( string $value ): string {
+		if ( '' !== $value && in_array( $value[0], array( '=', '+', '-', '@', "\t", "\r" ), true ) ) {
+			return "'" . $value;
+		}
+
+		return $value;
+	}
+
+	/**
 	 * Register the command group with WP-CLI.
 	 *
 	 * Hooked at cli_init; no-op outside WP-CLI, where the WP_CLI constant
@@ -67,11 +115,22 @@ class Baton_CLI {
 	 * @return void
 	 */
 	public function list( array $args, array $assoc_args ): void {
+		if ( ! $this->ensure_cli_permissions() ) {
+			return;
+		}
+
 		$format = $this->format_from_args( $assoc_args, array( 'table', 'json', 'csv' ), 'table' );
 
 		$items = array();
 		foreach ( Baton_Workflow_CPT::get_exposed_workflows( Baton_Workflow_CPT::SURFACE_CLI ) as $post ) {
-			$items[] = $this->list_row( $post );
+			$row = $this->list_row( $post );
+			if ( 'csv' === $format ) {
+				$row['title']    = $this->sanitize_csv_cell( $row['title'] );
+				$row['surfaces'] = $this->sanitize_csv_cell( $row['surfaces'] );
+			} elseif ( 'table' === $format ) {
+				$row['title'] = $this->sanitize_cli_text( $row['title'] );
+			}
+			$items[] = $row;
 		}
 
 		if ( empty( $items ) && 'json' !== $format ) {
@@ -107,6 +166,10 @@ class Baton_CLI {
 	 * @return void
 	 */
 	public function info( array $args, array $assoc_args ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- WP-CLI dispatch always passes both arrays.
+		if ( ! $this->ensure_cli_permissions() ) {
+			return;
+		}
+
 		$post_id = $this->positional_id( $args );
 
 		if ( ! Baton_Workflow_CPT::is_exposed_on_surface( $post_id, Baton_Workflow_CPT::SURFACE_CLI ) ) {
@@ -126,7 +189,7 @@ class Baton_CLI {
 			sprintf(
 				/* translators: %s: workflow title */
 				__( 'Title: %s', 'baton' ),
-				$data['title']
+				$this->sanitize_cli_text( $data['title'] )
 			)
 		);
 		WP_CLI::line(
@@ -202,6 +265,10 @@ class Baton_CLI {
 	 * @return void
 	 */
 	public function run( array $args, array $assoc_args ): void {
+		if ( ! $this->ensure_cli_permissions() ) {
+			return;
+		}
+
 		$post_id = $this->positional_id( $args );
 
 		// Validate the request shape before running (mirrors the admin REST
@@ -307,36 +374,33 @@ class Baton_CLI {
 	 * @return array<string, mixed>|null Run summary keys: run_id, kind, label, success, trigger, error; null when nothing was saved.
 	 */
 	private function newest_run_summary( int $post_id ): ?array {
-		foreach ( Baton_Saved_Values::rows_for_workflow( $post_id ) as $row ) {
-			if ( '' === $row['run_id'] ) {
-				continue;
-			}
-
-			$summary = array(
-				'run_id'  => $row['run_id'],
-				'kind'    => $row['kind'],
-				'label'   => $row['label'],
-				'success' => null,
-				'trigger' => null,
-				'error'   => null,
-			);
-
-			if ( is_array( $row['value'] ) ) {
-				if ( isset( $row['value']['trigger'] ) && is_string( $row['value']['trigger'] ) ) {
-					$summary['trigger'] = $row['value']['trigger'];
-				}
-				if ( isset( $row['value']['success'] ) && is_bool( $row['value']['success'] ) ) {
-					$summary['success'] = $row['value']['success'];
-				}
-				if ( isset( $row['value']['error'] ) ) {
-					$summary['error'] = (string) $row['value']['error'];
-				}
-			}
-
-			return $summary;
+		$row = Baton_Saved_Values::newest_run_row( $post_id );
+		if ( null === $row || '' === $row['run_id'] ) {
+			return null;
 		}
 
-		return null;
+		$summary = array(
+			'run_id'  => $row['run_id'],
+			'kind'    => $row['kind'],
+			'label'   => $row['label'],
+			'success' => null,
+			'trigger' => null,
+			'error'   => null,
+		);
+
+		if ( is_array( $row['value'] ) ) {
+			if ( isset( $row['value']['trigger'] ) && is_string( $row['value']['trigger'] ) ) {
+				$summary['trigger'] = $row['value']['trigger'];
+			}
+			if ( isset( $row['value']['success'] ) && is_bool( $row['value']['success'] ) ) {
+				$summary['success'] = $row['value']['success'];
+			}
+			if ( isset( $row['value']['error'] ) ) {
+				$summary['error'] = (string) $row['value']['error'];
+			}
+		}
+
+		return $summary;
 	}
 
 	/**
@@ -367,7 +431,13 @@ class Baton_CLI {
 
 		if ( $has_file ) {
 			$raw_file = is_string( $assoc_args['input-file'] ) ? trim( $assoc_args['input-file'] ) : '';
-			if ( '' === $raw_file || ! is_file( $raw_file ) || ! is_readable( $raw_file ) ) {
+			if (
+				'' === $raw_file
+				|| false !== strpos( $raw_file, '://' )
+				|| is_link( $raw_file )
+				|| ! is_file( $raw_file )
+				|| ! is_readable( $raw_file )
+			) {
 				WP_CLI::error(
 					sprintf(
 					/* translators: %s: file path */
@@ -378,37 +448,58 @@ class Baton_CLI {
 				return null;
 			}
 
-			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- CLI passes an arbitrary local file path; wp_remote_get() targets URLs, not local files.
-			$raw_input = (string) file_get_contents( $raw_file );
+			$file_size = filesize( $raw_file );
+			if ( false !== $file_size && $file_size > self::MAX_INPUT_FILE_BYTES ) {
+				WP_CLI::error(
+					sprintf(
+					/* translators: %d: maximum byte size */
+						__( 'Input file exceeds the maximum allowed size (%d bytes).', 'baton' ),
+						self::MAX_INPUT_FILE_BYTES
+					)
+				);
+				return null;
+			}
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- CLI passes a validated local file path with bounded read; wp_remote_get() targets URLs, not local files.
+			$raw_input = (string) file_get_contents( $raw_file, false, null, 0, self::MAX_INPUT_FILE_BYTES + 1 );
+			if ( strlen( $raw_input ) > self::MAX_INPUT_FILE_BYTES ) {
+				WP_CLI::error(
+					sprintf(
+					/* translators: %d: maximum byte size */
+						__( 'Input file exceeds the maximum allowed size (%d bytes).', 'baton' ),
+						self::MAX_INPUT_FILE_BYTES
+					)
+				);
+				return null;
+			}
 		} else {
 			$raw_input = is_string( $assoc_args['input'] ) ? $assoc_args['input'] : '';
 		}
 
-		if ( '' === trim( $raw_input ) ) {
+		$trimmed = ltrim( $raw_input );
+		if ( '' === $trimmed ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
 			return null;
 		}
 
-		$root = json_decode( $raw_input, false );
+		$decoded = json_decode( $raw_input, true, 32 );
 		if ( JSON_ERROR_NONE !== json_last_error() ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
 			return null;
 		}
 
-		if ( is_array( $root ) ) {
+		if ( '[' === $trimmed[0] ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object, not a JSON array.', 'baton' ) );
 			return null;
 		}
 
-		if ( ! ( $root instanceof stdClass ) ) {
+		if ( '{' !== $trimmed[0] || ! is_array( $decoded ) ) {
 			WP_CLI::error( __( 'Invalid input JSON: expected an object.', 'baton' ) );
 			return null;
 		}
 
-		$decoded = json_decode( $raw_input, true );
-
 		return array(
-			'input'    => is_array( $decoded ) ? $decoded : array(),
+			'input'    => $decoded,
 			'provided' => true,
 		);
 	}

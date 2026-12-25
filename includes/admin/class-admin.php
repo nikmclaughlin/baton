@@ -95,6 +95,14 @@ final class Baton_Admin {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html__( 'Workflow deleted.', 'baton' ) . '</p></div>';
 		}
 
+		if ( isset( $_GET['error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$error_code = sanitize_key( wp_unslash( $_GET['error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$error      = self::error_message_for_code( $error_code );
+			if ( '' !== $error ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
+			}
+		}
+
 		/**
 		 * Fires on the Tools → Baton list screen, before the workflow table.
 		 *
@@ -237,10 +245,19 @@ final class Baton_Admin {
 	 */
 	private static function error_message_for_code( string $code ): string {
 		$messages = array(
-			'invalid_json'        => __( 'Invalid workflow definition JSON.', 'baton' ),
-			'baton_title_missing' => __( 'Workflow title is required.', 'baton' ),
-			'baton_not_found'     => __( 'Workflow not found.', 'baton' ),
-			'baton_save_failed'   => __( 'Could not save workflow.', 'baton' ),
+			'invalid_json'                    => __( 'Invalid workflow definition JSON.', 'baton' ),
+			'baton_title_missing'             => __( 'Workflow title is required.', 'baton' ),
+			'baton_not_found'                 => __( 'Workflow not found.', 'baton' ),
+			'baton_save_failed'               => __( 'Could not save workflow.', 'baton' ),
+			'baton_viewer_forbidden'          => __( 'Insufficient permissions.', 'baton' ),
+			'baton_viewer_workflow_not_found' => __( 'Workflow not found.', 'baton' ),
+			'baton_viewer_unknown_action'     => __( 'Unknown saved-values action.', 'baton' ),
+			'baton_viewer_invalid_row'        => __( 'No saved value selected.', 'baton' ),
+			'baton_viewer_invalid_run'        => __( 'No run selected.', 'baton' ),
+			'baton_viewer_invalid_nonce'      => __( 'This link is no longer valid. Reload the page and try again.', 'baton' ),
+			'baton_viewer_row_not_found'      => __( 'Saved value not found.', 'baton' ),
+			'baton_viewer_run_not_found'      => __( 'Run not found for this workflow.', 'baton' ),
+			'baton_viewer_delete_failed'      => __( 'The selected item could not be deleted.', 'baton' ),
 		);
 
 		return $messages[ $code ] ?? '';
@@ -467,7 +484,7 @@ final class Baton_Admin {
 
 		if ( $workflow_id > 0 ) {
 			$post = get_post( $workflow_id );
-			if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
+			if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'trash' === $post->post_status ) {
 				return new WP_Error(
 					'baton_save_workflow_not_found',
 					__( 'Workflow not found.', 'baton' )

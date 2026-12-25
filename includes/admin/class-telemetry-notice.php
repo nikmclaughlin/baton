@@ -45,9 +45,21 @@ final class Baton_Telemetry_Notice {
 	public const ACTION_OPT_OUT = 'opt_out';
 
 	/**
-	 * Nonce action shared by both consent link targets.
+	 * Nonce action prefix; each action (opt_in / opt_out) receives its own
+	 * distinct nonce via nonce_action_for().
 	 */
 	public const NONCE_ACTION = 'baton_telemetry_consent';
+
+	/**
+	 * Action-scoped nonce identifier so opt_in and opt_out links cannot reuse
+	 * each other's nonce.
+	 *
+	 * @param string $action 'opt_in' | 'opt_out'.
+	 * @return string
+	 */
+	public static function nonce_action_for( string $action ): string {
+		return self::NONCE_ACTION . '_' . sanitize_key( $action );
+	}
 
 	/**
 	 * Register hooks.
@@ -110,13 +122,6 @@ final class Baton_Telemetry_Notice {
 			);
 		}
 
-		if ( ! wp_verify_nonce( $nonce, self::NONCE_ACTION ) ) {
-			return new WP_Error(
-				'baton_telemetry_invalid_nonce',
-				__( 'This link is no longer valid. Reload the page and try again.', 'baton' )
-			);
-		}
-
 		switch ( $action ) {
 			case self::ACTION_OPT_IN:
 				$consent = Baton_Telemetry::CONSENT_OPTED_IN;
@@ -129,6 +134,13 @@ final class Baton_Telemetry_Notice {
 					'baton_telemetry_unknown_action',
 					__( 'Unknown telemetry action.', 'baton' )
 				);
+		}
+
+		if ( ! wp_verify_nonce( $nonce, self::nonce_action_for( $action ) ) ) {
+			return new WP_Error(
+				'baton_telemetry_invalid_nonce',
+				__( 'This link is no longer valid. Reload the page and try again.', 'baton' )
+			);
 		}
 
 		Baton_Telemetry::set_consent( $consent );
@@ -266,7 +278,7 @@ final class Baton_Telemetry_Notice {
 				array( self::ACTION_PARAM => $action ),
 				$base
 			),
-			self::NONCE_ACTION
+			self::nonce_action_for( $action )
 		);
 	}
 

@@ -182,7 +182,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 			$this->workflow_id,
 			$value_id,
 			'',
-			wp_create_nonce( Baton_Run_Viewer::value_nonce_action( $value_id ) )
+			wp_create_nonce( Baton_Run_Viewer::value_nonce_action( $value_id, $this->workflow_id ) )
 		);
 
 		$this->assertTrue( $result );
@@ -204,7 +204,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 				$this->workflow_id,
 				0,
 				'run-latest',
-				wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-latest' ) )
+				wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-latest', $this->workflow_id ) )
 			)
 		);
 
@@ -223,7 +223,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$saved = Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-a', 'stay', 'v', '' );
 		$value_id = (int) $saved['id'];
 
-		$row_nonce = wp_create_nonce( Baton_Run_Viewer::value_nonce_action( $value_id ) );
+		$row_nonce = wp_create_nonce( Baton_Run_Viewer::value_nonce_action( $value_id, $this->workflow_id ) );
 
 		// Wrong user.
 		wp_set_current_user( 0 );
@@ -259,7 +259,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 			$this->workflow_id,
 			(int) $other['id'],
 			'',
-			wp_create_nonce( Baton_Run_Viewer::value_nonce_action( (int) $other['id'] ) )
+			wp_create_nonce( Baton_Run_Viewer::value_nonce_action( (int) $other['id'], $this->workflow_id ) )
 		);
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 'baton_viewer_row_not_found', $result->get_error_code() );
@@ -276,7 +276,7 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 			$this->workflow_id,
 			0,
 			'run-not-here',
-			wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-not-here' ) )
+			wp_create_nonce( Baton_Run_Viewer::run_nonce_action( 'run-not-here', $this->workflow_id ) )
 		);
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 'baton_viewer_run_not_found', $result->get_error_code() );
