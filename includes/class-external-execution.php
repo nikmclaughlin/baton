@@ -35,9 +35,10 @@ final class Baton_External_Execution {
 
 	/**
 	 * Core REST route for the Abilities run endpoint. The ability name may
-	 * itself contain slashes (baton/workflow-{post_id}).
+	 * itself contain slashes (baton/workflow-{post_id}). Case-insensitive to
+	 * match WP_REST_Server::match_request_to_handler().
 	 */
-	private const RUN_ROUTE_PATTERN = '#^wp-abilities/v1/abilities/(?P<name>[a-zA-Z0-9\-\/]+?)/run$#';
+	private const RUN_ROUTE_PATTERN = '#^wp-abilities/v1/abilities/(?P<name>[a-zA-Z0-9\-\/]+?)/run$#i';
 
 	/**
 	 * Reference counts of workflow abilities currently executing under core's

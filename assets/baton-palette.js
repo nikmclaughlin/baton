@@ -13,12 +13,15 @@
 	'use strict';
 
 	const cfg = window.BatonPalette || {};
-	const REST_PATH = cfg.restPath || '';
-	const EDIT_URL = cfg.editUrl || '';
+	const REST_PATH = typeof cfg.restPath === 'string' ? cfg.restPath : '';
+	const EDIT_URL = typeof cfg.editUrl === 'string' ? cfg.editUrl : '';
+	const RUN_NONCE = typeof cfg.runNonce === 'string' ? cfg.runNonce : '';
 	const RUN_LABEL = ( cfg.strings && cfg.strings.run ) || 'Run workflow: %s';
+	const PALETTE_INTENT_KEY = 'baton_palette_run_intent';
+	const PALETTE_INTENT_TTL_MS = 15000;
 
 	function registerFor( items ) {
-		if ( ! Array.isArray( items ) || ! items.length ) {
+		if ( ! Array.isArray( items ) || ! items.length || ! EDIT_URL ) {
 			return;
 		}
 
@@ -28,13 +31,15 @@
 			const id = parseInt( item && item.id, 10 );
 			const title = item && typeof item.title === 'string' ? item.title : '';
 
-			if ( ! id ) {
+			if ( ! Number.isSafeInteger( id ) || id <= 0 ) {
 				return;
 			}
 
 			dispatch.registerCommand( {
 				name: 'baton/run-workflow-' + id,
-				label: RUN_LABEL.replace( '%s', title ),
+				label: RUN_LABEL.replace( '%s', function () {
+					return title;
+				} ),
 				keywords: [ title.toLowerCase(), 'baton', 'workflow' ],
 				category: 'action',
 				callback: function ( options ) {
@@ -42,14 +47,51 @@
 						options.close();
 					}
 
+					if ( ! RUN_NONCE ) {
+						return;
+					}
+
+					// Two-layer CSRF guard for auto-run handoff:
+					// 1) short-lived same-origin sessionStorage intent token,
+					// 2) server-verified _baton_palette_nonce query parameter.
+					try {
+						window.sessionStorage.setItem(
+							PALETTE_INTENT_KEY,
+							JSON.stringify( {
+								workflowId: id,
+								expiresAt: Date.now() + PALETTE_INTENT_TTL_MS,
+							} )
+						);
+					} catch ( e ) {
+						// Ignore storage errors; server nonce still gates navigation.
+					}
+
+					const rawTarget =
+						EDIT_URL.replace( '%d', String( id ) ) +
+						'&baton_run=palette&_baton_palette_nonce=' +
+						encodeURIComponent( RUN_NONCE );
+
+					let resolvedUrl;
+					try {
+						resolvedUrl = new URL( rawTarget, window.location.origin );
+					} catch ( e ) {
+						return;
+					}
+
+					if (
+						resolvedUrl.origin !== window.location.origin ||
+						( resolvedUrl.protocol !== 'http:' &&
+							resolvedUrl.protocol !== 'https:' )
+					) {
+						return;
+					}
+
 					// The workflow CPT has no core post.php screen, so
 					// commands open Baton's own edit screen
 					// (tools.php?page=baton&action=edit&workflow_id={id});
-					// its run panel picks up ?baton_run=palette and
-					// auto-triggers the run (trigger "palette").
-					window.location.href =
-						EDIT_URL.replace( '%d', String( id ) ) +
-						'&baton_run=palette';
+					// its run panel verifies both the server nonce and
+					// sessionStorage intent before auto-triggering the run.
+					window.location.href = resolvedUrl.href;
 				},
 			} );
 		} );

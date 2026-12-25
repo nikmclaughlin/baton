@@ -29,6 +29,21 @@ final class Baton_Input_Mapper {
 	private const MAX_INTERPOLATE_DEPTH = 10;
 
 	/**
+	 * Default maximum byte length of an interpolated template string (256 KiB).
+	 */
+	public const MAX_INTERPOLATED_BYTES = 262144;
+
+	/**
+	 * Maximum number of dot-path segments permitted in read/write operations.
+	 */
+	public const MAX_PATH_SEGMENTS = 16;
+
+	/**
+	 * Maximum nested wildcard `*` recursion depth in get_value_at_path().
+	 */
+	public const MAX_WILDCARD_DEPTH = 5;
+
+	/**
 	 * Matches prefix-scoped Baton template tokens (`{{previous.<path>}}`,
 	 * `{{initial.<path>}}`, `{{steps.<step_id>.<path>}}`, or `{{steps.<step_id>}}`)
 	 * with an optional leading backslash escape (`\{{...}}`).
@@ -56,12 +71,17 @@ final class Baton_Input_Mapper {
 		$type = $schema['type'] ?? null;
 
 		if ( is_array( $type ) ) {
+			$has_scalar = false;
 			foreach ( $type as $t ) {
-				if ( in_array( $t, self::$scalar_types, true ) ) {
-					return true;
+				if ( 'null' === $t ) {
+					continue;
 				}
+				if ( ! is_string( $t ) || ! in_array( $t, self::$scalar_types, true ) ) {
+					return false;
+				}
+				$has_scalar = true;
 			}
-			return false;
+			return $has_scalar;
 		}
 
 		return is_string( $type ) && in_array( $type, self::$scalar_types, true );
@@ -147,13 +167,20 @@ final class Baton_Input_Mapper {
 			);
 		}
 
-		$warnings = array();
+		$warnings  = array();
+		$max_bytes = max( 1024, (int) apply_filters( 'baton_max_interpolated_bytes', self::MAX_INTERPOLATED_BYTES ) );
+		$exceeded  = false;
+		$accum     = strlen( $template );
 
 		$resolved = preg_replace_callback(
 			self::TEMPLATE_TOKEN_PATTERN,
-			static function ( array $matches ) use ( $previous_output, $initial_input, $outputs_by_step, &$warnings ): string {
+			static function ( array $matches ) use ( $previous_output, $initial_input, $outputs_by_step, &$warnings, $max_bytes, &$exceeded, &$accum ): string {
 				if ( '' !== $matches[1] ) {
 					return substr( $matches[0], 1 );
+				}
+
+				if ( $exceeded ) {
+					return '';
 				}
 
 				$full_token = $matches[0];
@@ -197,13 +224,35 @@ final class Baton_Input_Mapper {
 					return '';
 				}
 
-				return self::stringify_value( $value );
+				$replacement = self::stringify_value( $value );
+				$next_size   = $accum - strlen( $full_token ) + strlen( $replacement );
+
+				if ( $next_size > $max_bytes ) {
+					$exceeded   = true;
+					$remaining  = max( 0, $max_bytes - ( $accum - strlen( $full_token ) ) );
+					$accum      = $max_bytes;
+					$warnings[] = sprintf(
+						/* translators: %d: maximum byte length */
+						__( 'Template interpolation truncated: output exceeded the %d-byte safety limit.', 'baton' ),
+						$max_bytes
+					);
+					return substr( $replacement, 0, $remaining );
+				}
+
+				$accum = $next_size;
+
+				return $replacement;
 			},
 			$template
 		);
 
+		$final_value = is_string( $resolved ) ? $resolved : $template;
+		if ( strlen( $final_value ) > $max_bytes ) {
+			$final_value = substr( $final_value, 0, $max_bytes );
+		}
+
 		return array(
-			'value'    => is_string( $resolved ) ? $resolved : $template,
+			'value'    => $final_value,
 			'warnings' => $warnings,
 		);
 	}
@@ -355,34 +404,47 @@ final class Baton_Input_Mapper {
 	 * When a segment is the wildcard "*", the value from every element of the
 	 * current array is collected and returned as a sequential array.
 	 *
-	 * @param mixed  $data Source data.
-	 * @param string $path Dot-separated path.
+	 * Object traversal inspects own public properties via get_object_vars() so
+	 * magic __isset() / __get() handlers (e.g. WP_Post meta lookups or WP_User
+	 * internal properties) are never invoked.
+	 *
+	 * @param mixed  $data           Source data.
+	 * @param string $path           Dot-separated path.
+	 * @param int    $wildcard_depth Internal recursion depth for nested `*` wildcards.
 	 * @return mixed|null Value or null when path cannot be resolved.
 	 */
-	public static function get_value_at_path( $data, string $path ) {
+	public static function get_value_at_path( $data, string $path, int $wildcard_depth = 0 ) {
 		$path = trim( $path );
 		if ( '' === $path || '$' === $path ) {
 			return $data;
 		}
 
-		$segments = explode( '.', $path );
-		$current  = $data;
+		$segments = array_values(
+			array_filter(
+				explode( '.', $path ),
+				static function ( string $segment ): bool {
+					return '' !== $segment;
+				}
+			)
+		);
 
-		foreach ( $segments as $segment ) {
-			if ( '' === $segment ) {
-				continue;
-			}
+		if ( empty( $segments ) || count( $segments ) > self::MAX_PATH_SEGMENTS ) {
+			return null;
+		}
 
+		$current = $data;
+
+		foreach ( $segments as $index => $segment ) {
 			/*
 			 * Wildcard: collect the remaining path from every element of the
 			 * current array and return the aggregated result.
 			 */
 			if ( '*' === $segment ) {
-				if ( ! is_array( $current ) ) {
+				if ( ! is_array( $current ) || $wildcard_depth >= self::MAX_WILDCARD_DEPTH ) {
 					return null;
 				}
 
-				$remaining = implode( '.', array_slice( $segments, array_search( '*', $segments, true ) + 1 ) );
+				$remaining = implode( '.', array_slice( $segments, $index + 1 ) );
 				$collected = array();
 
 				foreach ( $current as $item ) {
@@ -391,7 +453,7 @@ final class Baton_Input_Mapper {
 						continue;
 					}
 
-					$value = self::get_value_at_path( $item, $remaining );
+					$value = self::get_value_at_path( $item, $remaining, $wildcard_depth + 1 );
 					if ( null !== $value ) {
 						$collected[] = $value;
 					}
@@ -409,10 +471,11 @@ final class Baton_Input_Mapper {
 			}
 
 			if ( is_object( $current ) ) {
-				if ( ! isset( $current->$segment ) ) {
+				$vars = get_object_vars( $current );
+				if ( ! array_key_exists( $segment, $vars ) ) {
 					return null;
 				}
-				$current = $current->$segment;
+				$current = $vars[ $segment ];
 				continue;
 			}
 
@@ -566,7 +629,7 @@ final class Baton_Input_Mapper {
 			)
 		);
 
-		if ( empty( $segments ) ) {
+		if ( empty( $segments ) || count( $segments ) > self::MAX_PATH_SEGMENTS ) {
 			return;
 		}
 
@@ -591,19 +654,31 @@ final class Baton_Input_Mapper {
 	 * Sanitize a mapping list from stored/POST data.
 	 *
 	 * Accepts `'initial'`, `'previous'`, or any valid upstream step ID listed
-	 * in `$valid_step_ids`. Unknown sources fall back to `'previous'`.
+	 * in `$valid_step_ids` (or pre-indexed `$allowed_step_ids_map`). Unknown
+	 * sources fall back to `'previous'`.
 	 *
-	 * @param mixed              $raw            Raw mappings.
-	 * @param array<int, string> $valid_step_ids Optional valid step IDs allowed as mapping sources.
+	 * @param mixed                    $raw                  Raw mappings.
+	 * @param array<int, string>       $valid_step_ids       Optional valid step IDs allowed as mapping sources.
+	 * @param array<string, bool>|null $allowed_step_ids_map Optional pre-indexed map of valid step IDs.
+	 * @param string                   $exclude_step_id      Optional step ID disallowed as its own source.
 	 * @return array<int, array<string, string>>
 	 */
-	public static function sanitize_mappings( $raw, array $valid_step_ids = array() ): array {
+	public static function sanitize_mappings(
+		$raw,
+		array $valid_step_ids = array(),
+		?array $allowed_step_ids_map = null,
+		string $exclude_step_id = ''
+	): array {
 		if ( ! is_array( $raw ) ) {
 			return array();
 		}
 
-		$allowed_step_ids = ! empty( $valid_step_ids ) ? array_fill_keys( $valid_step_ids, true ) : array();
-		$sanitized        = array();
+		if ( null !== $allowed_step_ids_map ) {
+			$allowed_step_ids = $allowed_step_ids_map;
+		} else {
+			$allowed_step_ids = ! empty( $valid_step_ids ) ? array_fill_keys( $valid_step_ids, true ) : array();
+		}
+		$sanitized = array();
 
 		foreach ( $raw as $mapping ) {
 			if ( ! is_array( $mapping ) ) {
@@ -620,7 +695,11 @@ final class Baton_Input_Mapper {
 
 			if ( ! in_array( $source, array( 'previous', 'initial' ), true ) ) {
 				$clean_step_source = substr( sanitize_key( $source ), 0, 40 );
-				if ( '' !== $clean_step_source && isset( $allowed_step_ids[ $clean_step_source ] ) ) {
+				if (
+					'' !== $clean_step_source
+					&& $clean_step_source !== $exclude_step_id
+					&& isset( $allowed_step_ids[ $clean_step_source ] )
+				) {
 					$source = $clean_step_source;
 				} else {
 					$source = 'previous';
@@ -676,6 +755,9 @@ final class Baton_Input_Mapper {
 
 		$clean = array();
 		foreach ( explode( '.', $value ) as $segment ) {
+			if ( count( $clean ) >= self::MAX_PATH_SEGMENTS ) {
+				break;
+			}
 			if ( $allow_wildcard && '*' === $segment ) {
 				$clean[] = '*';
 				continue;
@@ -701,11 +783,23 @@ final class Baton_Input_Mapper {
 		}
 
 		if ( 1 === preg_match( '/^-?(?:0|[1-9]\d*)$/', $value ) ) {
-			return (int) $value;
+			$int_val = (int) $value;
+			// Preserve strings that overflow PHP_INT_MAX / PHP_INT_MIN (e.g.
+			// 20-digit external/Snowflake IDs) instead of clamping.
+			if ( (string) $int_val === $value ) {
+				return $int_val;
+			}
+			return $value;
+		}
+
+		// Do not collapse magic-hash-shaped strings (e.g. "0e83040045...") to 0.0.
+		if ( 1 === preg_match( '/^-?0[eE][+-]?\d+$/', $value ) ) {
+			return $value;
 		}
 
 		if ( 1 === preg_match( '/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/', $value ) ) {
-			return (float) $value;
+			$float_val = (float) $value;
+			return is_finite( $float_val ) ? $float_val : $value;
 		}
 
 		return $value;

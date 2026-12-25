@@ -19,6 +19,11 @@ final class Baton_Admin {
 	public const PAGE_SLUG = 'baton';
 
 	/**
+	 * Nonce action for Command Palette auto-run navigation.
+	 */
+	public const PALETTE_RUN_NONCE_ACTION = 'baton_palette_run';
+
+	/**
 	 * Register hooks.
 	 */
 	public static function register(): void {
@@ -173,6 +178,17 @@ final class Baton_Admin {
 		echo '<script type="application/json" id="baton-surfaces-data">';
 		echo self::encode_inline_json( Baton_Workflow_CPT::get_surfaces( (int) $post_id ), '[]' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
+		$auto_run_palette = false;
+		if (
+			$post instanceof WP_Post
+			&& 'publish' === $post->post_status
+			&& isset( $_GET['baton_run'], $_GET['_baton_palette_nonce'] ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified immediately below.
+			&& 'palette' === sanitize_key( wp_unslash( $_GET['baton_run'] ) ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified immediately below.
+		) {
+			$palette_nonce    = sanitize_text_field( wp_unslash( $_GET['_baton_palette_nonce'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- nonce being verified.
+			$auto_run_palette = (bool) wp_verify_nonce( $palette_nonce, self::PALETTE_RUN_NONCE_ACTION );
+		}
+
 		$editor_config = array(
 			'editorMode'             => 'stack' === apply_filters( 'baton_editor_mode', 'node' ) ? 'stack' : 'node',
 			'restRoot'               => Baton_Rest_Controller::save_url(),
@@ -180,6 +196,7 @@ final class Baton_Admin {
 			'viewerUrl'              => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
 			'abilitiesRestBase'      => rest_url( 'wp-abilities/v1/abilities/' ),
 			'restNonce'              => wp_create_nonce( 'wp_rest' ),
+			'autoRunPalette'         => $auto_run_palette,
 			'telemetryEditorModeUrl' => Baton_Rest_Controller::editor_mode_url(),
 			'postId'                 => (int) $post_id,
 			'isNew'                  => (bool) ( $is_new || $post_id <= 0 ),
@@ -327,6 +344,7 @@ final class Baton_Admin {
 			array(
 				'restPath' => '/' . Baton_Rest_Controller::ROUTE_NAMESPACE . '/' . Baton_Rest_Controller::ROUTE_BASE,
 				'editUrl'  => self::get_palette_edit_url(),
+				'runNonce' => wp_create_nonce( self::PALETTE_RUN_NONCE_ACTION ),
 				'strings'  => array(
 					// translators: %s: workflow title.
 					'run' => __( 'Run workflow: %s', 'baton' ),

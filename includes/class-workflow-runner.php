@@ -17,6 +17,62 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Baton_Workflow_Runner {
 
 	/**
+	 * Default maximum iterations permitted for a single looped step.
+	 */
+	public const MAX_LOOP_ITERATIONS = 500;
+
+	/**
+	 * Default maximum nested workflow depth.
+	 */
+	public const MAX_NESTING_DEPTH = 10;
+
+	/**
+	 * Default maximum total step executions across a root run (including loops
+	 * and nested workflows).
+	 */
+	public const MAX_TOTAL_STEP_EXECUTIONS = 1000;
+
+	/**
+	 * Process-level active workflow stack for re-entrant cycle detection
+	 * (catches cycles through third-party abilities that invoke a workflow
+	 * ability internally).
+	 *
+	 * @var array<int, int>
+	 */
+	private static $active_workflow_stack = array();
+
+	/**
+	 * Active run nesting depth in the current PHP request.
+	 *
+	 * @var int
+	 */
+	private static $active_run_depth = 0;
+
+	/**
+	 * Cumulative step/iteration executions in the active root run.
+	 *
+	 * @var int
+	 */
+	private static $active_step_executions = 0;
+
+	/**
+	 * Register lifecycle guards.
+	 */
+	public static function register(): void {
+		add_action( 'shutdown', array( self::class, 'reset_runtime_state' ) );
+	}
+
+	/**
+	 * Reset process-level runtime execution guards (belt-and-braces shutdown
+	 * cleanup and test seam).
+	 */
+	public static function reset_runtime_state(): void {
+		self::$active_workflow_stack  = array();
+		self::$active_run_depth       = 0;
+		self::$active_step_executions = 0;
+	}
+
+	/**
 	 * Run a workflow definition.
 	 *
 	 * @param array<string, mixed> $definition      Workflow definition.
@@ -29,7 +85,13 @@ final class Baton_Workflow_Runner {
 
 		$run_id = wp_generate_uuid4();
 
-		if ( $workflow_id > 0 && in_array( $workflow_id, $workflow_stack, true ) ) {
+		if (
+			$workflow_id > 0
+			&& (
+				in_array( $workflow_id, $workflow_stack, true )
+				|| in_array( $workflow_id, self::$active_workflow_stack, true )
+			)
+		) {
 			return array(
 				'success' => false,
 				'error'   => __( 'Workflow cycle detected: a workflow cannot call itself directly or indirectly.', 'baton' ),
@@ -38,10 +100,53 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		if ( $workflow_id > 0 ) {
-			$workflow_stack[] = $workflow_id;
+		$max_depth     = max( 1, (int) apply_filters( 'baton_max_nesting_depth', self::MAX_NESTING_DEPTH ) );
+		$current_depth = max( count( $workflow_stack ), self::$active_run_depth );
+		if ( $current_depth >= $max_depth ) {
+			return array(
+				'success' => false,
+				'error'   => sprintf(
+					/* translators: %d: maximum nesting depth */
+					__( 'Workflow nesting depth limit exceeded (max %d).', 'baton' ),
+					$max_depth
+				),
+				'steps'   => array(),
+				'run_id'  => $run_id,
+			);
 		}
 
+		$pushed_active = false;
+		if ( $workflow_id > 0 ) {
+			$workflow_stack[]              = $workflow_id;
+			self::$active_workflow_stack[] = $workflow_id;
+			$pushed_active                 = true;
+		}
+
+		++self::$active_run_depth;
+
+		try {
+			return self::run_internal( $definition, $workflow_id, $workflow_stack, $run_id );
+		} finally {
+			if ( $pushed_active ) {
+				array_pop( self::$active_workflow_stack );
+			}
+			--self::$active_run_depth;
+			if ( self::$active_run_depth <= 0 ) {
+				self::reset_runtime_state();
+			}
+		}
+	}
+
+	/**
+	 * Internal runner implementation executed inside run()'s try/finally guard.
+	 *
+	 * @param array<string, mixed> $definition     Normalized workflow definition.
+	 * @param int                  $workflow_id    Workflow post ID.
+	 * @param array<int, int>      $workflow_stack Active workflow stack.
+	 * @param string               $run_id         Generated run UUID.
+	 * @return array<string, mixed>
+	 */
+	private static function run_internal( array $definition, int $workflow_id, array $workflow_stack, string $run_id ): array {
 		$steps         = $definition['steps'] ?? array();
 		$initial_input = is_array( $definition['initial_input'] ?? null ) ? $definition['initial_input'] : array();
 
@@ -51,7 +156,7 @@ final class Baton_Workflow_Runner {
 			'run_id'  => $run_id,
 		);
 
-		if ( empty( $steps ) ) {
+		if ( ! is_array( $steps ) || empty( $steps ) ) {
 			$report['success'] = false;
 			$report['error']   = __( 'Workflow has no steps.', 'baton' );
 			return $report;
@@ -142,8 +247,11 @@ final class Baton_Workflow_Runner {
 			);
 
 			// Runner-filled execution context (run_id, workflow_id, step_id)
-			// for abilities whose input schema declares the fields.
-			$resolved['input'] = self::inject_step_context( $ability, $resolved['input'], $run_id, $workflow_id, $step_id );
+			// for abilities whose input schema declares the fields. Only
+			// explicitly authored static step.input keys may override them —
+			// runtime initial_input / previous_output / mappings cannot.
+			$author_static_input = is_array( $static_input ) ? $static_input : array();
+			$resolved['input']   = self::inject_step_context( $ability, $resolved['input'], $run_id, $workflow_id, $step_id, $author_static_input );
 
 			$step_report['input']    = $resolved['input'];
 			$step_report['warnings'] = $resolved['warnings'];
@@ -196,8 +304,24 @@ final class Baton_Workflow_Runner {
 				$loop_array = Baton_Input_Mapper::get_value_at_path( $resolved['input'], $loop_field );
 			}
 
-			if ( '' !== $loop_field && is_array( $loop_array ) ) {
+			$max_iterations       = max( 1, (int) apply_filters( 'baton_max_loop_iterations', self::MAX_LOOP_ITERATIONS ) );
+			$max_total_executions = max( 1, (int) apply_filters( 'baton_max_total_step_executions', self::MAX_TOTAL_STEP_EXECUTIONS ) );
+
+			if ( '' !== $loop_field && is_array( $loop_array ) && self::is_sequential_list( $loop_array ) ) {
 				$looped_step_ids[ $step_id ] = true;
+
+				if ( count( $loop_array ) > $max_iterations ) {
+					$step_report['error'] = sprintf(
+						/* translators: 1: loop field name, 2: maximum allowed iterations */
+						__( 'Loop field "%1$s" exceeds the maximum allowed iterations (%2$d).', 'baton' ),
+						$loop_field,
+						$max_iterations
+					);
+					$report['steps'][] = $step_report;
+					$report['success'] = false;
+					$report['error']   = $step_report['error'];
+					break;
+				}
 
 				if ( empty( $loop_array ) ) {
 					$step_report['warnings'][] = sprintf(
@@ -221,6 +345,24 @@ final class Baton_Workflow_Runner {
 				$failed  = false;
 
 				foreach ( $loop_array as $element ) {
+					if ( self::$active_step_executions >= $max_total_executions ) {
+						$step_report['error'] = sprintf(
+							/* translators: %d: maximum total step executions */
+							__( 'Workflow execution limit exceeded (max %d total step executions).', 'baton' ),
+							$max_total_executions
+						);
+						$step_report['loop'] = array(
+							'field'      => $loop_field,
+							'iterations' => count( $outputs ),
+						);
+						$report['steps'][]   = $step_report;
+						$report['success']   = false;
+						$report['error']     = $step_report['error'];
+						$failed              = true;
+						break;
+					}
+					++self::$active_step_executions;
+
 					$iteration_input = $resolved['input'];
 					Baton_Input_Mapper::set_value_at_path( $iteration_input, $loop_field, $element );
 
@@ -277,7 +419,7 @@ final class Baton_Workflow_Runner {
 				$outputs_by_step[ $step_id ] = $outputs;
 				continue;
 			} elseif ( '' !== $loop_field ) {
-				// Loop configured but field is not an array — fall back to single execution.
+				// Loop configured but field is not a sequential list — fall back to single execution.
 				$step_report['warnings'][] = sprintf(
 					/* translators: %s: field name */
 					__( 'Loop field "%s" is not an array; executing step once.', 'baton' ),
@@ -286,6 +428,18 @@ final class Baton_Workflow_Runner {
 			}
 
 			// --- Single execution (no loop) --------------------------------
+			if ( self::$active_step_executions >= $max_total_executions ) {
+				$step_report['error'] = sprintf(
+					/* translators: %d: maximum total step executions */
+					__( 'Workflow execution limit exceeded (max %d total step executions).', 'baton' ),
+					$max_total_executions
+				);
+				$report['steps'][] = $step_report;
+				$report['success'] = false;
+				$report['error']   = $step_report['error'];
+				break;
+			}
+			++self::$active_step_executions;
 			do_action( 'baton_before_step', $workflow_id, (int) $index, $resolved['input'], $step );
 
 			$result = self::execute_step( $ability_slug, $ability, $resolved['input'], $workflow_stack );
@@ -417,17 +571,28 @@ final class Baton_Workflow_Runner {
 
 	/**
 	 * Fill runner-known execution context into a step's input when the
-	 * ability's input schema declares the field (never overwriting values
-	 * resolved from mappings or static input).
+	 * ability's input schema declares the field (`x-baton: context`).
 	 *
-	 * @param WP_Ability|null $ability     Ability for the step.
-	 * @param mixed           $input       Resolved step input.
-	 * @param string          $run_id      Execution run ID.
-	 * @param int             $workflow_id Workflow post ID.
-	 * @param string          $step_id     Editor node id.
+	 * Runtime initial_input, previous_output, and input_mappings are never
+	 * allowed to override context keys; only keys explicitly present in the
+	 * workflow author's static step input (`$author_static_input`) are preserved.
+	 *
+	 * @param WP_Ability|null           $ability             Ability for the step.
+	 * @param mixed                     $input               Resolved step input.
+	 * @param string                    $run_id              Execution run ID.
+	 * @param int                       $workflow_id         Workflow post ID.
+	 * @param string                    $step_id             Editor node id.
+	 * @param array<string, mixed>|null $author_static_input Author-written static step input (null = legacy preserve-existing behavior).
 	 * @return mixed
 	 */
-	private static function inject_step_context( ?WP_Ability $ability, $input, string $run_id, int $workflow_id, string $step_id ) {
+	private static function inject_step_context(
+		?WP_Ability $ability,
+		$input,
+		string $run_id,
+		int $workflow_id,
+		string $step_id,
+		?array $author_static_input = null
+	) {
 		if ( ! $ability instanceof WP_Ability || ! is_array( $input ) ) {
 			return $input;
 		}
@@ -447,11 +612,18 @@ final class Baton_Workflow_Runner {
 
 		foreach ( $context as $key => $value ) {
 			if (
-				isset( $props[ $key ] ) &&
-				is_array( $props[ $key ] ) &&
-				Baton_Schema_Paths::is_context_property( $props[ $key ] ) &&
-				! array_key_exists( $key, $input )
+				! isset( $props[ $key ] ) ||
+				! is_array( $props[ $key ] ) ||
+				! Baton_Schema_Paths::is_context_property( $props[ $key ] )
 			) {
+				continue;
+			}
+
+			$author_set = null !== $author_static_input
+				? array_key_exists( $key, $author_static_input )
+				: array_key_exists( $key, $input );
+
+			if ( ! $author_set ) {
 				$input[ $key ] = $value;
 			}
 		}
@@ -573,7 +745,7 @@ final class Baton_Workflow_Runner {
 	private static function execute_step( string $ability_slug, ?WP_Ability $ability, $input, array $workflow_stack ) {
 		$nested_id = Baton_Workflow_Abilities::parse_workflow_ability_id( $ability_slug );
 		if ( null !== $nested_id ) {
-			return self::execute_nested_workflow( $nested_id, $input, $workflow_stack );
+			return self::execute_nested_workflow( $nested_id, $ability, $input, $workflow_stack );
 		}
 
 		if ( ! $ability ) {
@@ -594,22 +766,43 @@ final class Baton_Workflow_Runner {
 	 * Run a nested workflow registered as baton/workflow-{id}.
 	 *
 	 * @param int             $nested_id      Nested workflow post ID.
+	 * @param WP_Ability|null $ability        Nested workflow ability instance.
 	 * @param mixed           $input          Caller input (workflow initial_input).
 	 * @param array<int, int> $workflow_stack Parent workflow stack.
 	 * @return mixed|WP_Error
 	 */
-	private static function execute_nested_workflow( int $nested_id, $input, array $workflow_stack ) {
+	private static function execute_nested_workflow( int $nested_id, ?WP_Ability $ability, $input, array $workflow_stack ) {
 		$post = get_post( $nested_id );
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type ) {
+		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'publish' !== $post->post_status ) {
 			return new WP_Error(
 				'baton_workflow_not_found',
 				__( 'Nested workflow not found.', 'baton' )
 			);
 		}
 
+		$sanitized_input = is_array( $input ) ? Baton_Input_Sanitizer::sanitize_input_array( $input ) : array();
+
+		if ( $ability instanceof WP_Ability ) {
+			$perm = $ability->check_permissions( empty( $sanitized_input ) ? new stdClass() : $sanitized_input );
+			if ( is_wp_error( $perm ) ) {
+				return $perm;
+			}
+			if ( true !== $perm ) {
+				return new WP_Error(
+					'baton_nested_workflow_forbidden',
+					__( 'Insufficient permissions to execute nested workflow.', 'baton' )
+				);
+			}
+		} elseif ( ! current_user_can( 'manage_options' ) ) {
+			return new WP_Error(
+				'baton_nested_workflow_forbidden',
+				__( 'Insufficient permissions to execute nested workflow.', 'baton' )
+			);
+		}
+
 		$definition = Baton_Workflow_CPT::get_definition( $nested_id );
-		if ( is_array( $input ) && ! empty( $input ) ) {
-			$definition['initial_input'] = $input;
+		if ( ! empty( $sanitized_input ) ) {
+			$definition['initial_input'] = $sanitized_input;
 		}
 
 		$report = self::run( $definition, $nested_id, $workflow_stack );
@@ -631,6 +824,10 @@ final class Baton_Workflow_Runner {
 	/**
 	 * Execute an ability with appropriate input.
 	 *
+	 * Wraps WP_Ability::execute() in try/catch (Throwable) so unexpected
+	 * exceptions on WP 6.9–7.0 degrade into a structured step failure rather
+	 * than crashing the workflow mid-run.
+	 *
 	 * @param WP_Ability $ability Ability instance.
 	 * @param mixed      $input   Resolved input.
 	 * @return mixed|WP_Error
@@ -638,27 +835,39 @@ final class Baton_Workflow_Runner {
 	private static function execute_ability( WP_Ability $ability, $input ) {
 		$input_schema = $ability->get_input_schema();
 
-		if ( empty( $input_schema ) ) {
-			return $ability->execute();
-		}
-
-		if ( null === $input ) {
-			return $ability->execute( null );
-		}
-
-		if ( is_array( $input ) && array() === $input ) {
-			// If the schema expects an object, pass an empty object so the
-			// Abilities API validation does not reject null. For scalar
-			// schemas, null is the correct "no value" sentinel.
-			if ( ! Baton_Input_Mapper::is_scalar_input_schema( $input_schema ) ) {
-				return $ability->execute( new stdClass() );
+		try {
+			if ( empty( $input_schema ) ) {
+				return $ability->execute();
 			}
-			return $ability->execute( null );
+
+			if ( null === $input ) {
+				return $ability->execute( null );
+			}
+
+			if ( is_array( $input ) && array() === $input ) {
+				// If the schema expects an object, pass an empty object so the
+				// Abilities API validation does not reject null. For scalar
+				// schemas, null is the correct "no value" sentinel.
+				if ( ! Baton_Input_Mapper::is_scalar_input_schema( $input_schema ) ) {
+					return $ability->execute( new stdClass() );
+				}
+				return $ability->execute( null );
+			}
+
+			$input = self::coerce_input_for_schema( $input, $input_schema );
+
+			return $ability->execute( $input );
+		} catch ( Throwable $e ) {
+			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- server-side diagnostic only when WP_DEBUG_LOG is enabled.
+				error_log( sprintf( 'Baton: ability "%s" threw %s: %s', $ability->get_name(), get_class( $e ), $e->getMessage() ) );
+			}
+
+			return new WP_Error(
+				'baton_ability_exception',
+				__( 'Ability execution failed with an unexpected error.', 'baton' )
+			);
 		}
-
-		$input = self::coerce_input_for_schema( $input, $input_schema );
-
-		return $ability->execute( $input );
 	}
 
 	/**

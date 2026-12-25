@@ -283,6 +283,11 @@ final class Baton_Schema_Paths {
 	private const MAX_PATH_DEPTH = 5;
 
 	/**
+	 * Maximum total paths emitted for a single schema.
+	 */
+	private const MAX_PATHS = 500;
+
+	/**
 	 * Recursive helper for get_paths().
 	 *
 	 * @param array<string, mixed>                            $schema            Schema fragment.
@@ -292,7 +297,7 @@ final class Baton_Schema_Paths {
 	 * @param bool                                            $include_wildcards Whether to emit `*` array-item wildcard paths.
 	 */
 	private static function collect_paths( array $schema, string $prefix, array &$paths, int $depth, bool $include_wildcards = true ): void {
-		if ( $depth >= self::MAX_PATH_DEPTH ) {
+		if ( $depth >= self::MAX_PATH_DEPTH || count( $paths ) >= self::MAX_PATHS ) {
 			return;
 		}
 
@@ -321,6 +326,9 @@ final class Baton_Schema_Paths {
 		}
 
 		foreach ( $schema['properties'] as $key => $prop_schema ) {
+			if ( count( $paths ) >= self::MAX_PATHS ) {
+				break;
+			}
 			if ( ! is_array( $prop_schema ) ) {
 				continue;
 			}

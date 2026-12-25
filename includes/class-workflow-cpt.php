@@ -46,11 +46,40 @@ final class Baton_Workflow_CPT {
 	public const AVAILABLE_SURFACES = array( self::SURFACE_REST, self::SURFACE_CLI, self::SURFACE_MCP );
 
 	/**
+	 * Maximum number of steps allowed in a single workflow definition.
+	 */
+	public const MAX_STEPS = 200;
+
+	/**
+	 * Maximum number of edges allowed in a single workflow definition.
+	 */
+	public const MAX_EDGES = 1000;
+
+	/**
+	 * Maximum number of input mappings allowed per step.
+	 */
+	public const MAX_MAPPINGS_PER_STEP = 200;
+
+	/**
+	 * Maximum byte length accepted for a raw JSON surfaces payload.
+	 */
+	private const MAX_SURFACES_JSON_BYTES = 512;
+
+	/**
 	 * Register post type.
 	 */
 	public static function register(): void {
 		add_action( 'init', array( self::class, 'register_post_type' ) );
 		add_action( 'init', array( self::class, 'register_editor_meta' ), 20 );
+	}
+
+	/**
+	 * Meta authorization callback: only administrators may read/write Baton meta.
+	 *
+	 * @return bool
+	 */
+	public static function meta_auth_callback(): bool {
+		return current_user_can( 'manage_options' );
 	}
 
 	/**
@@ -64,6 +93,7 @@ final class Baton_Workflow_CPT {
 				'type'              => 'object',
 				'single'            => true,
 				'show_in_rest'      => false,
+				'auth_callback'     => array( self::class, 'meta_auth_callback' ),
 				'sanitize_callback' => array( self::class, 'sanitize_definition' ),
 			)
 		);
@@ -74,6 +104,7 @@ final class Baton_Workflow_CPT {
 				'type'              => 'object',
 				'single'            => true,
 				'show_in_rest'      => false,
+				'auth_callback'     => array( self::class, 'meta_auth_callback' ),
 				'sanitize_callback' => array( self::class, 'sanitize_layout' ),
 			)
 		);
@@ -84,6 +115,7 @@ final class Baton_Workflow_CPT {
 				'type'              => 'array',
 				'single'            => true,
 				'show_in_rest'      => false,
+				'auth_callback'     => array( self::class, 'meta_auth_callback' ),
 				'sanitize_callback' => array( self::class, 'sanitize_surfaces' ),
 			)
 		);
@@ -109,9 +141,25 @@ final class Baton_Workflow_CPT {
 				'public'           => false,
 				'show_ui'          => false,
 				'show_in_menu'     => false,
+				'show_in_rest'     => false,
 				'supports'         => array( 'title', 'excerpt' ),
-				'capability_type'  => 'post',
-				'map_meta_cap'     => true,
+				'map_meta_cap'     => false,
+				'capabilities'     => array(
+					'edit_post'              => 'manage_options',
+					'read_post'              => 'manage_options',
+					'delete_post'            => 'manage_options',
+					'edit_posts'             => 'manage_options',
+					'edit_others_posts'      => 'manage_options',
+					'edit_published_posts'   => 'manage_options',
+					'edit_private_posts'     => 'manage_options',
+					'publish_posts'          => 'manage_options',
+					'read_private_posts'     => 'manage_options',
+					'delete_posts'           => 'manage_options',
+					'delete_private_posts'   => 'manage_options',
+					'delete_published_posts' => 'manage_options',
+					'delete_others_posts'    => 'manage_options',
+					'create_posts'           => 'manage_options',
+				),
 				'delete_with_user' => false,
 			)
 		);
@@ -250,6 +298,13 @@ final class Baton_Workflow_CPT {
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
 				'update_post_term_cache' => false,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Narrow EXIST check avoids loading unexposed workflow definitions into memory.
+				'meta_query'             => array(
+					array(
+						'key'     => self::META_SURFACES,
+						'compare' => 'EXISTS',
+					),
+				),
 			)
 		);
 
@@ -298,7 +353,10 @@ final class Baton_Workflow_CPT {
 	 */
 	public static function sanitize_surfaces( $raw ): array {
 		if ( is_string( $raw ) ) {
-			$decoded = json_decode( $raw, true );
+			if ( strlen( $raw ) > self::MAX_SURFACES_JSON_BYTES ) {
+				return array();
+			}
+			$decoded = json_decode( $raw, true, 4 );
 			$raw     = is_array( $decoded ) ? $decoded : array();
 		}
 
@@ -336,7 +394,11 @@ final class Baton_Workflow_CPT {
 		}
 
 		$clean = array();
+		$limit = self::MAX_STEPS + 1;
 		foreach ( $raw as $node_id => $pos ) {
+			if ( count( $clean ) >= $limit ) {
+				break;
+			}
 			$id = is_string( $node_id ) ? Baton_Workflow_Graph::sanitize_node_id( $node_id ) : '';
 			if ( '' === $id ) {
 				continue;
@@ -344,9 +406,14 @@ final class Baton_Workflow_CPT {
 			if ( ! is_array( $pos ) || ! isset( $pos['x'], $pos['y'] ) ) {
 				continue;
 			}
+			$x = (float) $pos['x'];
+			$y = (float) $pos['y'];
+			if ( ! is_finite( $x ) || ! is_finite( $y ) ) {
+				continue;
+			}
 			$clean[ $id ] = array(
-				'x' => (float) $pos['x'],
-				'y' => (float) $pos['y'],
+				'x' => $x,
+				'y' => $y,
 			);
 		}
 
@@ -398,8 +465,12 @@ final class Baton_Workflow_CPT {
 			return $definition;
 		}
 
+		$max_steps      = max( 1, (int) apply_filters( 'baton_max_workflow_steps', self::MAX_STEPS ) );
 		$kept_raw_steps = array();
 		foreach ( $raw['steps'] as $step ) {
+			if ( count( $kept_raw_steps ) >= $max_steps ) {
+				break;
+			}
 			if ( ! is_array( $step ) ) {
 				continue;
 			}
@@ -412,27 +483,27 @@ final class Baton_Workflow_CPT {
 			$kept_raw_steps[] = $step;
 		}
 
-		$resolved_ids = Baton_Workflow_Graph::resolve_step_ids( $kept_raw_steps );
-		$all_step_ids = array_values( $resolved_ids['ids_by_index'] );
+		$resolved_ids     = Baton_Workflow_Graph::resolve_step_ids( $kept_raw_steps );
+		$all_step_ids     = array_values( $resolved_ids['ids_by_index'] );
+		$all_step_ids_map = array_fill_keys( $all_step_ids, true );
 
 		foreach ( $kept_raw_steps as $idx => $step ) {
 			$ability     = sanitize_text_field( (string) $step['ability'] );
 			$input       = Baton_Input_Sanitizer::sanitize_json_value( $step['input'] ?? array() );
 			$own_step_id = $resolved_ids['ids_by_index'][ $idx ];
-			$other_ids   = array_values(
-				array_filter(
-					$all_step_ids,
-					static function ( string $candidate ) use ( $own_step_id ): bool {
-						return $candidate !== $own_step_id;
-					}
-				)
-			);
+
+			$raw_mappings = $step['input_mappings'] ?? array();
+			if ( is_array( $raw_mappings ) && count( $raw_mappings ) > self::MAX_MAPPINGS_PER_STEP ) {
+				$raw_mappings = array_slice( $raw_mappings, 0, self::MAX_MAPPINGS_PER_STEP );
+			}
+
+			$sanitized_mappings = Baton_Input_Mapper::sanitize_mappings( $raw_mappings, $all_step_ids, $all_step_ids_map, $own_step_id );
 
 			$clean_step = array(
 				'ability'             => $ability,
 				'input'               => $input,
 				'use_previous_output' => ! empty( $step['use_previous_output'] ),
-				'input_mappings'      => Baton_Input_Mapper::sanitize_mappings( $step['input_mappings'] ?? array(), $other_ids ),
+				'input_mappings'      => $sanitized_mappings,
 			);
 
 			// Stable editor/graph node id (optional on legacy definitions).
@@ -464,7 +535,10 @@ final class Baton_Workflow_CPT {
 		// Optional persisted DAG edges. Omit when absent so legacy linear
 		// definitions stay untouched and infer linear edges at runtime.
 		if ( array_key_exists( 'edges', $raw ) && is_array( $raw['edges'] ) ) {
-			$definition['edges'] = Baton_Workflow_Graph::sanitize_edges( $raw['edges'], $all_step_ids );
+			$raw_edges           = count( $raw['edges'] ) > self::MAX_EDGES
+				? array_slice( $raw['edges'], 0, self::MAX_EDGES )
+				: $raw['edges'];
+			$definition['edges'] = Baton_Workflow_Graph::sanitize_edges( $raw_edges, $all_step_ids );
 		}
 
 		return $definition;
