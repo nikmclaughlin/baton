@@ -185,7 +185,14 @@ function installPerfFixtures() {
 	runContainerCmd( [ 'mkdir', '-p', '/var/www/html/wp-content/mu-plugins' ] );
 	runContainerCmd( [ 'cp', CONTAINER_MU_SRC, CONTAINER_MU_DST ] );
 	wpCli( [ 'plugin', 'activate', 'baton' ] );
-	wpCli( [ 'theme', 'activate', 'twentytwentyfive' ], { allowFailure: true } );
+	const ipsumRes = wpCli( [ 'theme', 'activate', 'ipsum' ], {
+		allowFailure: true,
+	} );
+	if ( ipsumRes.status !== 0 ) {
+		wpCli( [ 'theme', 'activate', 'twentytwentyfive' ], {
+			allowFailure: true,
+		} );
+	}
 	wpCli( [ 'option', 'delete', 'baton_perf_synthetic_abilities' ], {
 		allowFailure: true,
 	} );
@@ -1106,6 +1113,12 @@ async function main() {
 		const journey6 = await measureSavedValuesHistory( browser );
 
 		const wpVer = wpCli( [ 'core', 'version' ] ).stdout.trim().split( /\s+/ ).pop();
+		const activeTheme = wpCli( [ 'option', 'get', 'stylesheet' ], {
+			allowFailure: true,
+		} )
+			.stdout.trim()
+			.split( /\s+/ )
+			.pop();
 		const phpVer = runContainerCmd( [ 'php', '-r', 'echo PHP_VERSION;' ] )
 			.stdout.trim()
 			.split( /\s+/ )
@@ -1118,6 +1131,7 @@ async function main() {
 			git: getGitMeta(),
 			environment: {
 				wordpress: wpVer,
+				theme: activeTheme || null,
 				php: phpVer,
 				node: process.version,
 				platform: `${ process.platform }-${ process.arch }`,
