@@ -899,11 +899,20 @@ function DataFilterTab( {
 	};
 
 	const updateRow = ( rowIndex, field, value ) => {
-		const next = rows.map( ( row, i ) =>
-			i === rowIndex
-				? { ...row, [ field ]: value, source: mappingSource }
-				: { ...row, source: mappingSource }
-		);
+		const next = rows.map( ( row, i ) => {
+			if ( i !== rowIndex ) {
+				return { ...row, source: mappingSource };
+			}
+			const updated = {
+				...row,
+				[ field ]: value,
+				source: mappingSource,
+			};
+			if ( isReadonlyScalarSource && ! updated.path ) {
+				updated.path = '$';
+			}
+			return updated;
+		} );
 		commitRows( next );
 	};
 
@@ -1267,6 +1276,10 @@ export default function Inspector( {
 
 				{ 'selection' === resolvedTab && 'step' === selection?.type && (
 					<StepTab
+						key={
+							steps[ selection.stepIndex ]?.id ||
+							`step-${ selection.stepIndex }`
+						}
 						stepIndex={ selection.stepIndex }
 						step={ steps[ selection.stepIndex ] }
 						steps={ steps }
@@ -1283,6 +1296,10 @@ export default function Inspector( {
 
 				{ 'selection' === resolvedTab && 'edge' === selection?.type && (
 					<DataFilterTab
+						key={
+							selection.edgeId ||
+							`${ selection.source }->${ selection.targetStepIndex }`
+						}
 						edgeId={ selection.edgeId }
 						sourceNodeId={ selection.source }
 						targetStepIndex={ selection.targetStepIndex }

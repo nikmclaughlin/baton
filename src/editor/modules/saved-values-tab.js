@@ -18,11 +18,21 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 	const [ error, setError ] = useState( '' );
 	const [ allExpanded, setAllExpanded ] = useState( false );
 	const viewerRef = useRef( null );
+	const abortControllerRef = useRef( null );
+	const requestIdRef = useRef( 0 );
 
 	const fetchViewer = useCallback( () => {
 		if ( ! postId || ! viewerUrl || ! restNonce ) {
 			return;
 		}
+		abortControllerRef.current?.abort();
+		const controller =
+			typeof window.AbortController === 'function'
+				? new window.AbortController()
+				: null;
+		abortControllerRef.current = controller;
+		const requestId = ++requestIdRef.current;
+
 		setLoading( true );
 		setError( '' );
 		window
@@ -32,6 +42,7 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 					'X-WP-Nonce': restNonce,
 				},
 				credentials: 'same-origin',
+				signal: controller?.signal,
 			} )
 			.then( ( response ) => {
 				if ( ! response.ok ) {
@@ -42,22 +53,36 @@ function SavedValuesTab( { postId, viewerUrl, restNonce, runVersion } ) {
 				return response.json();
 			} )
 			.then( ( data ) => {
+				if ( requestId !== requestIdRef.current ) {
+					return;
+				}
 				setHtml( typeof data?.html === 'string' ? data.html : '' );
 				setAllExpanded( false );
 			} )
 			.catch( ( err ) => {
+				if (
+					err?.name === 'AbortError' ||
+					requestId !== requestIdRef.current
+				) {
+					return;
+				}
 				setError(
 					err?.message ||
 						__( 'Could not load saved values & logs.', 'baton' )
 				);
 			} )
 			.finally( () => {
-				setLoading( false );
+				if ( requestId === requestIdRef.current ) {
+					setLoading( false );
+				}
 			} );
 	}, [ postId, viewerUrl, restNonce ] );
 
 	useEffect( () => {
 		fetchViewer();
+		return () => {
+			abortControllerRef.current?.abort();
+		};
 	}, [ fetchViewer, runVersion ] );
 
 	const handleToggleAll = () => {

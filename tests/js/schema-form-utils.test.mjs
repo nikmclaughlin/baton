@@ -1035,3 +1035,49 @@ test( 'sanitizeCustomFieldPath trims dots, strips unsafe characters, and honors 
 	);
 	assert.equal( sanitizeCustomFieldPath( '   ' ), '' );
 } );
+
+test( 'validateStepInputs records wired status recursively for grandchildren under a wired object', () => {
+	const ability = {
+		slug: 'test/query',
+		input_is_scalar: false,
+		input_schema: {
+			type: 'object',
+			properties: {
+				where: {
+					type: 'object',
+					properties: {
+						meta: {
+							type: 'object',
+							properties: {
+								key: { type: 'string' },
+							},
+						},
+					},
+				},
+			},
+		},
+	};
+	const step = {
+		id: 's-2',
+		ability: 'test/query',
+		input: { where: { meta: { key: 'static-val' } } },
+		input_mappings: [
+			{ source: 's-1', path: 'filter', target: 'where' },
+		],
+	};
+	const steps = [ { id: 's-1', ability: 'test/src', input: {} }, step ];
+	const edges = [
+		{ source: 'input', target: 's-1' },
+		{ source: 's-1', target: 's-2' },
+	];
+
+	const validation = validateStepInputs( step, ability, 1, {
+		steps,
+		edges,
+		abilities: [ { slug: 'test/src', label: 'Source' }, ability ],
+	} );
+
+	assert.ok( validation.wired.where );
+	assert.ok( validation.wired[ 'where.meta' ] );
+	assert.ok( validation.wired[ 'where.meta.key' ] );
+} );

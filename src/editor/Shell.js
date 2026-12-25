@@ -259,14 +259,17 @@ export default function EditorShell( {
 		);
 		const bootInitialInput =
 			initialDefinition?.initial_input &&
-			typeof initialDefinition.initial_input === 'object'
+			typeof initialDefinition.initial_input === 'object' &&
+			! Array.isArray( initialDefinition.initial_input )
 				? initialDefinition.initial_input
 				: {};
 		const bootSurfaces = Array.isArray( initialSurfaces )
 			? initialSurfaces.filter( ( slug ) => typeof slug === 'string' )
 			: [];
 		const bootLayout =
-			initialLayout && typeof initialLayout === 'object'
+			initialLayout &&
+			typeof initialLayout === 'object' &&
+			! Array.isArray( initialLayout )
 				? initialLayout
 				: {};
 		return {
@@ -805,14 +808,17 @@ export default function EditorShell( {
 			}
 			const nextSteps = curSteps.filter( ( _, i ) => i !== index );
 			const nextIds = resolveStepNodeIds( nextSteps );
-			const nextEdges = curEdges.filter(
-				( edge ) =>
-					edge.source !== removedId && edge.target !== removedId
-			);
+			const nextEdges = graphInfo.isLinear
+				? defaultLinearEdges( nextIds )
+				: curEdges.filter(
+						( edge ) =>
+							edge.source !== removedId &&
+							edge.target !== removedId
+				  );
 			setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
 			setEdges( nextEdges );
 		},
-		[ view ]
+		[ view, graphInfo.isLinear ]
 	);
 
 	const handleDuplicateStep = useCallback(
@@ -1332,6 +1338,7 @@ export default function EditorShell( {
 									saving={ saving }
 									onSave={ handleModalSave }
 									onInitialInputChange={ setInitialInput }
+									onSelectionChange={ handleSelectionChange }
 								/>
 							</div>
 						) }

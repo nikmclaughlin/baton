@@ -1090,7 +1090,7 @@ function ObjectFieldsGroup( {
 		if ( fieldSpec.kind === 'object' ) {
 			return (
 				<NestedObjectFieldset
-					key={ fullPath }
+					key={ `${ idPrefix }::${ fullPath }` }
 					fullPath={ fullPath }
 					propKey={ prop.key }
 					label={ label }
@@ -1112,7 +1112,7 @@ function ObjectFieldsGroup( {
 
 		return (
 			<LeafField
-				key={ fullPath }
+				key={ `${ idPrefix }::${ fullPath }` }
 				fieldId={ fieldId }
 				propKey={ prop.key }
 				label={ label }
@@ -1146,6 +1146,7 @@ function ObjectFieldsGroup( {
 			{ requiredProps.map( renderProperty ) }
 			{ activeOptionalProps.map( renderProperty ) }
 			<OptionalFieldPicker
+				key={ `${ idPrefix }::${ prefix || 'root' }::opt` }
 				optionalProps={ inactiveOptionalProps }
 				defaultOpen={ defaultOpenOptional }
 				onAddField={ handleAddOptional }
