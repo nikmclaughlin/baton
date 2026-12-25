@@ -283,7 +283,7 @@ final class Baton_Telemetry {
 			return false;
 		}
 
-		update_option( self::OPTION_CONSENT, $consent );
+		update_option( self::OPTION_CONSENT, $consent, false );
 
 		if ( self::CONSENT_OPTED_OUT === $consent ) {
 			self::$queued_payload      = null;
@@ -410,6 +410,19 @@ final class Baton_Telemetry {
 
 		$namespaces = array_keys( $namespaces );
 		sort( $namespaces, SORT_STRING );
+
+		/**
+		 * Optional allowlist of ability namespaces permitted in telemetry
+		 * snapshots. Returning a non-empty array restricts reported namespaces
+		 * to that allowlist (reducing private/agency plugin exposure).
+		 *
+		 * @param array<int, string>|null $allowed Null to keep all prefixes, or allowlist array.
+		 */
+		$allowed_namespaces = apply_filters( 'baton_telemetry_allowed_namespaces', null );
+		if ( is_array( $allowed_namespaces ) ) {
+			$namespaces = array_values( array_intersect( $namespaces, $allowed_namespaces ) );
+		}
+
 		$namespaces = array_slice( $namespaces, 0, self::MAX_NAMESPACES );
 
 		$counters = self::get_counters();
@@ -481,7 +494,7 @@ final class Baton_Telemetry {
 		}
 
 		$seen[ $milestone ] = 1;
-		update_option( self::OPTION_MILESTONES, $seen );
+		update_option( self::OPTION_MILESTONES, $seen, false );
 
 		self::queue( self::build_snapshot( $milestone, $event_meta ), true );
 
@@ -637,7 +650,7 @@ final class Baton_Telemetry {
 			return;
 		}
 
-		update_option( self::OPTION_COUNTERS, array( 'editor_mode' => $mode ) + $counters );
+		update_option( self::OPTION_COUNTERS, array( 'editor_mode' => $mode ) + $counters, false );
 
 		self::record_milestone( 'editor_mode_switched', array( 'to' => $mode ) );
 	}
@@ -672,7 +685,7 @@ final class Baton_Telemetry {
 			return;
 		}
 
-		wp_remote_post(
+		wp_safe_remote_post(
 			$endpoint,
 			array(
 				'timeout'     => 1,
@@ -767,7 +780,7 @@ final class Baton_Telemetry {
 		$counters = self::get_counters();
 		++$counters['runs_by_channel'][ $channel ];
 
-		update_option( self::OPTION_COUNTERS, $counters );
+		update_option( self::OPTION_COUNTERS, $counters, false );
 	}
 
 	/**
@@ -802,7 +815,7 @@ final class Baton_Telemetry {
 			array(
 				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
 				'post_status'            => array( 'publish', 'draft' ),
-				'posts_per_page'         => -1,
+				'posts_per_page'         => 100,
 				'no_found_rows'          => true,
 				'suppress_filters'       => true,
 				'update_post_term_cache' => false,

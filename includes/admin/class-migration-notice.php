@@ -53,6 +53,10 @@ final class Baton_Migration_Notice {
 			return;
 		}
 
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Insufficient permissions.', 'baton' ), '', array( 'response' => 403 ) );
+		}
+
 		$nonce = isset( $_GET['_wpnonce'] ) ? sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 		$result = self::handle_action( $nonce );
@@ -177,9 +181,10 @@ final class Baton_Migration_Notice {
 	 * @return never
 	 */
 	private static function redirect_back( array $extra ): void {
-		$target = wp_get_referer();
+		$target     = wp_get_referer();
+		$admin_base = admin_url();
 
-		if ( ! $target ) {
+		if ( ! is_string( $target ) || '' === $target || 0 !== strpos( $target, $admin_base ) ) {
 			$target = admin_url( 'index.php' );
 		}
 

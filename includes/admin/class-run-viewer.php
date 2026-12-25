@@ -55,6 +55,11 @@ final class Baton_Run_Viewer {
 	 * Handle viewer delete actions from row links (redirects on completion).
 	 */
 	public static function maybe_handle_action(): void {
+		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( Baton_Admin::PAGE_SLUG !== $page ) {
+			return;
+		}
+
 		$action = isset( $_GET['action'] ) ? sanitize_text_field( wp_unslash( $_GET['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
 		if ( ! in_array( $action, array( self::ACTION_DELETE_VALUE, self::ACTION_DELETE_RUN ), true ) ) {
@@ -140,7 +145,7 @@ final class Baton_Run_Viewer {
 			);
 		}
 
-		if ( ! wp_verify_nonce( $nonce, self::value_nonce_action( $value_id ) ) ) {
+		if ( ! wp_verify_nonce( $nonce, self::value_nonce_action( $value_id, $workflow_id ) ) ) {
 			return new WP_Error(
 				'baton_viewer_invalid_nonce',
 				__( 'This link is no longer valid. Reload the page and try again.', 'baton' )
@@ -181,7 +186,7 @@ final class Baton_Run_Viewer {
 			);
 		}
 
-		if ( ! wp_verify_nonce( $nonce, self::run_nonce_action( $run_id ) ) ) {
+		if ( ! wp_verify_nonce( $nonce, self::run_nonce_action( $run_id, $workflow_id ) ) ) {
 			return new WP_Error(
 				'baton_viewer_invalid_nonce',
 				__( 'This link is no longer valid. Reload the page and try again.', 'baton' )
@@ -206,23 +211,25 @@ final class Baton_Run_Viewer {
 	}
 
 	/**
-	 * Nonce action for a delete-row link.
+	 * Nonce action for a delete-row link (scoped to both workflow and row ID).
 	 *
-	 * @param int $value_id Row id.
+	 * @param int $value_id    Row id.
+	 * @param int $workflow_id Workflow post ID.
 	 * @return string
 	 */
-	public static function value_nonce_action( int $value_id ): string {
-		return self::ACTION_DELETE_VALUE . '_' . $value_id;
+	public static function value_nonce_action( int $value_id, int $workflow_id = 0 ): string {
+		return self::ACTION_DELETE_VALUE . '_' . $workflow_id . '_' . $value_id;
 	}
 
 	/**
-	 * Nonce action for a delete-run link.
+	 * Nonce action for a delete-run link (scoped to both workflow and run ID).
 	 *
-	 * @param string $run_id Run id.
+	 * @param string $run_id      Run id.
+	 * @param int    $workflow_id Workflow post ID.
 	 * @return string
 	 */
-	public static function run_nonce_action( string $run_id ): string {
-		return self::ACTION_DELETE_RUN . '_' . $run_id;
+	public static function run_nonce_action( string $run_id, int $workflow_id = 0 ): string {
+		return self::ACTION_DELETE_RUN . '_' . $workflow_id . '_' . $run_id;
 	}
 
 	/**
@@ -286,7 +293,7 @@ final class Baton_Run_Viewer {
 				self::ACTION_DELETE_RUN,
 				'run_id',
 				$run_id,
-				self::run_nonce_action( $run_id )
+				self::run_nonce_action( $run_id, $workflow_id )
 			);
 			echo '<a class="baton-run__delete" href="' . esc_url( $delete_run_url ) . '" onclick="event.stopPropagation(); return confirm(\'' . esc_js( __( 'Delete every row from this run?', 'baton' ) ) . '\');">' . esc_html__( 'Delete run', 'baton' ) . '</a>';
 		}
@@ -324,7 +331,7 @@ final class Baton_Run_Viewer {
 			self::ACTION_DELETE_VALUE,
 			'value_id',
 			(string) $value_id,
-			self::value_nonce_action( $value_id )
+			self::value_nonce_action( $value_id, $workflow_id )
 		);
 		echo '<a class="baton-run__delete" href="' . esc_url( $delete_value_url ) . '" onclick="return confirm(\'' . esc_js( __( 'Delete this saved value?', 'baton' ) ) . '\');">' . esc_html__( 'Delete', 'baton' ) . '</a>';
 		self::render_value( $row['value'] ?? null );

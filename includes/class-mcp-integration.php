@@ -47,8 +47,9 @@ final class Baton_Mcp_Integration {
 
 		// Upstream ToolsHandler::list_tools() does not run per-tool permission
 		// callbacks and HttpTransport defaults to `read`, so hide Baton's
-		// workflow tools from non-admins on tools/list responses.
-		add_filter( 'mcp_adapter_tools_list', array( self::class, 'filter_tools_list' ) );
+		// workflow tools from non-admins on tools/list responses (late priority
+		// so downstream filters cannot re-introduce them).
+		add_filter( 'mcp_adapter_tools_list', array( self::class, 'filter_tools_list' ), PHP_INT_MAX );
 	}
 
 	/**
@@ -157,7 +158,9 @@ final class Baton_Mcp_Integration {
 		$filtered = array();
 		foreach ( $tools as $tool ) {
 			$name = self::extract_tool_name( $tool );
-			if ( '' !== $name && 0 === strpos( $name, self::TOOL_PREFIX ) ) {
+			// Fail closed for non-admins: hide Baton tools and any unrecognized
+			// tool record shape whose name cannot be verified.
+			if ( '' === $name || 0 === strpos( $name, self::TOOL_PREFIX ) ) {
 				continue;
 			}
 			$filtered[] = $tool;
@@ -214,6 +217,41 @@ final class Baton_Mcp_Integration {
 	}
 
 	/**
+	 * Maximum length of MCP tool title / description text emitted to LLM clients.
+	 */
+	private const MAX_TOOL_TITLE_CHARS = 128;
+
+	/**
+	 * Maximum length of MCP tool description text emitted to LLM clients.
+	 */
+	private const MAX_TOOL_DESCRIPTION_CHARS = 500;
+
+	/**
+	 * Collapse control characters/newlines and cap length for MCP metadata strings.
+	 *
+	 * @param string $text      Raw text.
+	 * @param int    $max_chars Maximum character length.
+	 * @return string
+	 */
+	private static function normalize_tool_text( string $text, int $max_chars ): string {
+		$clean = preg_replace( '/[\x00-\x1F\x7F]+/', ' ', $text );
+		$clean = trim( is_string( $clean ) ? $clean : $text );
+
+		if ( function_exists( 'mb_strlen' ) && function_exists( 'mb_substr' ) ) {
+			if ( mb_strlen( $clean, 'UTF-8' ) > $max_chars ) {
+				return rtrim( mb_substr( $clean, 0, $max_chars - 1, 'UTF-8' ) ) . '…';
+			}
+			return $clean;
+		}
+
+		if ( strlen( $clean ) > $max_chars ) {
+			return rtrim( substr( $clean, 0, $max_chars - 1 ) ) . '…';
+		}
+
+		return $clean;
+	}
+
+	/**
 	 * Tool description for one workflow, cross-referencing the ability name.
 	 *
 	 * The MCP tool name is composed (not ability-derived), so the backing
@@ -224,13 +262,14 @@ final class Baton_Mcp_Integration {
 	 * @return string
 	 */
 	private static function get_tool_description( WP_Post $post ): string {
-		$summary = '' !== $post->post_excerpt
+		$raw_summary = '' !== $post->post_excerpt
 			? $post->post_excerpt
 			: sprintf(
 				/* translators: %s: workflow title */
 				__( 'Run the Baton workflow "%s".', 'baton' ),
 				$post->post_title
 			);
+		$summary = self::normalize_tool_text( $raw_summary, self::MAX_TOOL_DESCRIPTION_CHARS );
 
 		return sprintf(
 			/* translators: 1: workflow summary, 2: WordPress ability name */
@@ -262,7 +301,7 @@ final class Baton_Mcp_Integration {
 		$tool = WP\MCP\Domain\Tools\McpTool::fromArray(
 			array(
 				'name'        => self::get_tool_name( $post_id ),
-				'title'       => $post->post_title,
+				'title'       => self::normalize_tool_text( (string) $post->post_title, self::MAX_TOOL_TITLE_CHARS ),
 				'description' => self::get_tool_description( $post ),
 				'inputSchema' => Baton_Workflow_Abilities::get_input_schema()
 					+ array( 'properties' => new stdClass() ),

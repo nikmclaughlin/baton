@@ -354,12 +354,10 @@ final class Baton_Utility_Abilities {
 	/**
 	 * Storage-failure context appended to a utility ability's error message.
 	 *
-	 * `$wpdb->last_error` holds the MySQL error from the most recent query
-	 * (empty when that query succeeded), so appending it to a failed write or
-	 * read makes the failure diagnosable from the run report — e.g.
-	 * "Table … doesn't exist" when the saved-values table was never migrated.
-	 * Error codes and schemas are unchanged; only the message gains context,
-	 * and only when the storage layer actually reported an error.
+	 * Logs raw `$wpdb->last_error` server-side (when WP_DEBUG_LOG is enabled)
+	 * and returns a sanitized, non-sensitive diagnostic hint so MySQL table
+	 * names, prefixes, and SQL fragments are never disclosed to external
+	 * REST/MCP callers.
 	 *
 	 * @return string Suffix ('' when the last storage query was clean).
 	 */
@@ -372,7 +370,15 @@ final class Baton_Utility_Abilities {
 			return '';
 		}
 
-		/* translators: %s: MySQL error reported by the last storage query. */
-		return ' ' . sprintf( __( 'Storage error: %s', 'baton' ), $last_error );
+		if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- server-side diagnostic only when WP_DEBUG_LOG is enabled.
+			error_log( 'Baton storage error: ' . $last_error );
+		}
+
+		if ( ! Baton_Saved_Values::table_exists() ) {
+			return ' ' . __( 'Storage error: the Baton saved-values table is missing; run the Baton database migration.', 'baton' );
+		}
+
+		return ' ' . __( 'Storage error: database operation failed.', 'baton' );
 	}
 }

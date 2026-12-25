@@ -74,29 +74,106 @@ final class Baton_Plugin {
 		Baton_External_Execution::register();
 		Baton_Telemetry::register();
 		add_action( 'cli_init', array( 'Baton_CLI', 'register' ) );
+		add_action( 'admin_init', array( 'Baton_Saved_Values', 'maybe_upgrade' ) );
+		add_action( 'wp_initialize_site', array( self::class, 'on_initialize_site' ), 20 );
 	}
 
 	/**
-	 * Plugin deactivation.
+	 * Plugin deactivation (supports single-site and network-wide deactivation).
+	 *
+	 * @param bool $network_wide Whether deactivated across the Multisite network.
 	 */
-	public static function deactivate(): void {
+	public static function deactivate( bool $network_wide = false ): void {
+		if ( is_multisite() && $network_wide ) {
+			self::for_each_site(
+				static function (): void {
+					Baton_Telemetry::on_deactivate();
+				}
+			);
+			return;
+		}
+
 		Baton_Telemetry::on_deactivate();
 	}
 
 	/**
-	 * Plugin activation.
+	 * Plugin activation (supports single-site and network-wide activation).
+	 *
+	 * @param bool $network_wide Whether activated across the Multisite network.
 	 */
-	public static function activate(): void {
+	public static function activate( bool $network_wide = false ): void {
 		if ( ! function_exists( 'wp_get_abilities' ) ) {
 			return;
 		}
 
+		if ( is_multisite() && $network_wide ) {
+			self::for_each_site(
+				static function (): void {
+					self::activate_single_site();
+				}
+			);
+			return;
+		}
+
+		self::activate_single_site();
+	}
+
+	/**
+	 * Initialize Baton storage when a new site is created on a network where
+	 * Baton is network-activated.
+	 *
+	 * @param WP_Site $new_site Newly initialized site.
+	 */
+	public static function on_initialize_site( WP_Site $new_site ): void {
+		if ( ! function_exists( 'is_plugin_active_for_network' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+
+		if ( ! is_plugin_active_for_network( plugin_basename( BATON_FILE ) ) ) {
+			return;
+		}
+
+		switch_to_blog( (int) $new_site->blog_id );
+		try {
+			self::activate_single_site();
+		} finally {
+			restore_current_blog();
+		}
+	}
+
+	/**
+	 * Run per-site activation setup (dbDelta table + telemetry activation).
+	 */
+	private static function activate_single_site(): void {
 		// Saved-value storage (dbDelta creates/migrates the custom table).
 		Baton_Saved_Values::install();
 
 		// Telemetry activation: weekly heartbeat cron + 'activated' milestone
 		// (no-ops while telemetry is disabled).
 		Baton_Telemetry::on_activate();
+	}
+
+	/**
+	 * Execute a callback once for every site in a Multisite network.
+	 *
+	 * @param callable $callback Per-site callback.
+	 */
+	private static function for_each_site( callable $callback ): void {
+		$site_ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
+
+		foreach ( $site_ids as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			try {
+				$callback();
+			} finally {
+				restore_current_blog();
+			}
+		}
 	}
 
 	/**

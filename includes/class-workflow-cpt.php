@@ -71,6 +71,24 @@ final class Baton_Workflow_CPT {
 	public static function register(): void {
 		add_action( 'init', array( self::class, 'register_post_type' ) );
 		add_action( 'init', array( self::class, 'register_editor_meta' ), 20 );
+		add_action( 'deleted_post', array( self::class, 'on_workflow_permanently_deleted' ), 10, 2 );
+	}
+
+	/**
+	 * Remove saved-value rows when a workflow post is permanently deleted so
+	 * orphaned rows do not accumulate in `{prefix}baton_saved_values`.
+	 *
+	 * @param int          $post_id Deleted post ID.
+	 * @param WP_Post|null $post    Deleted post object.
+	 */
+	public static function on_workflow_permanently_deleted( int $post_id, $post = null ): void {
+		if ( $post instanceof WP_Post && self::POST_TYPE !== $post->post_type ) {
+			return;
+		}
+
+		if ( $post_id > 0 && class_exists( 'Baton_Saved_Values' ) ) {
+			Baton_Saved_Values::delete_for_workflow( $post_id );
+		}
 	}
 
 	/**

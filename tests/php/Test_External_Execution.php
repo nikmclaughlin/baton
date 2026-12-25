@@ -218,11 +218,11 @@ class Test_External_Execution extends WP_UnitTestCase {
 		$ability = wp_get_ability( Baton_Workflow_Abilities::get_ability_name( $post_id ) );
 		$this->assertInstanceOf( WP_Ability::class, $ability );
 		$this->assertFalse( $ability->get_meta_item( 'show_in_rest' ) );
-		// Annotations are unchanged by exposure handling.
+		// Annotations fail safe (destructive=true, idempotent=false keeps REST POST-only).
 		$this->assertSame(
 			array(
 				'readonly'    => false,
-				'destructive' => false,
+				'destructive' => true,
 				'idempotent'  => false,
 			),
 			$ability->get_meta_item( 'annotations' )
