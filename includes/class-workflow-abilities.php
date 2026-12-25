@@ -30,7 +30,7 @@ final class Baton_Workflow_Abilities {
 		add_action( 'wp_abilities_api_init', array( self::class, 'register_all_workflows' ) );
 		add_action( 'save_post_' . Baton_Workflow_CPT::POST_TYPE, array( self::class, 'on_workflow_saved' ), 20, 2 );
 		add_action( 'trashed_post', array( self::class, 'on_workflow_deleted' ) );
-		add_action( 'deleted_post', array( self::class, 'on_workflow_deleted' ) );
+		add_action( 'before_delete_post', array( self::class, 'on_workflow_deleted' ) );
 	}
 
 	/**
@@ -312,28 +312,46 @@ final class Baton_Workflow_Abilities {
 			return $fallback;
 		}
 
-		$nested_id = self::parse_workflow_ability_id( $slug );
+		$step_schema = $fallback;
+		$resolved    = false;
+		$nested_id   = self::parse_workflow_ability_id( $slug );
 		if ( null !== $nested_id ) {
 			if ( in_array( $nested_id, $visited_ids, true ) ) {
-				return $fallback;
-			}
-			$nested_def    = Baton_Workflow_CPT::get_definition( $nested_id );
-			$visited_ids[] = $nested_id;
-			$nested_out    = self::infer_output_schema( $nested_def, $visited_ids );
-			if ( ! empty( $nested_out ) ) {
-				return $nested_out;
-			}
-		}
-
-		$ability = wp_get_ability( $slug );
-		if ( $ability ) {
-			$schema = $ability->get_output_schema();
-			if ( ! empty( $schema ) ) {
-				return $schema;
+				$resolved = true;
+			} else {
+				$nested_def    = Baton_Workflow_CPT::get_definition( $nested_id );
+				$visited_ids[] = $nested_id;
+				$nested_out    = self::infer_output_schema( $nested_def, $visited_ids );
+				if ( ! empty( $nested_out ) ) {
+					$step_schema = $nested_out;
+					$resolved    = true;
+				}
 			}
 		}
 
-		return $fallback;
+		if ( ! $resolved ) {
+			$ability = wp_get_ability( $slug );
+			if ( $ability ) {
+				$schema = $ability->get_output_schema();
+				if ( ! empty( $schema ) ) {
+					$step_schema = $schema;
+				}
+			}
+		}
+
+		$loop_field = '';
+		if ( is_array( $step ) && isset( $step['loop'] ) && is_array( $step['loop'] ) && isset( $step['loop']['field'] ) ) {
+			$loop_field = Baton_Input_Mapper::sanitize_field_name( (string) $step['loop']['field'] );
+		}
+
+		if ( '' !== $loop_field ) {
+			return array(
+				'type'  => 'array',
+				'items' => $step_schema,
+			);
+		}
+
+		return $step_schema;
 	}
 
 	/**

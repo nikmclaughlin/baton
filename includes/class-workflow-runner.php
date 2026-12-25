@@ -406,7 +406,12 @@ final class Baton_Workflow_Runner {
 		);
 
 		foreach ( $context as $key => $value ) {
-			if ( isset( $props[ $key ] ) && ! array_key_exists( $key, $input ) ) {
+			if (
+				isset( $props[ $key ] ) &&
+				is_array( $props[ $key ] ) &&
+				Baton_Schema_Paths::is_context_property( $props[ $key ] ) &&
+				! array_key_exists( $key, $input )
+			) {
 				$input[ $key ] = $value;
 			}
 		}
@@ -506,7 +511,7 @@ final class Baton_Workflow_Runner {
 
 		if ( ! $has_mappings && ! empty( $initial_input ) && is_array( $input ) ) {
 			$input = array_merge( $initial_input, $input );
-		} elseif ( ! $has_mappings && ! empty( $initial_input ) && empty( $input ) ) {
+		} elseif ( ! $has_mappings && ! empty( $initial_input ) && null === $input ) {
 			$input = $initial_input;
 		}
 

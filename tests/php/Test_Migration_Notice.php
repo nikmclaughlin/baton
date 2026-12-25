@@ -161,15 +161,22 @@ class Test_Migration_Notice extends WP_UnitTestCase {
 	}
 
 	/**
-	 * A failed migration renders the error confirmation, sanitized.
+	 * Allowlisted migration error codes render localized messages, while
+	 * arbitrary query strings are ignored (no reflected notice spoofing).
 	 */
-	public function test_migration_error_confirmation_renders_sanitized(): void {
-		$_GET['baton_migration_error'] = '<b>boom</b>';
+	public function test_migration_error_confirmation_renders_only_allowlisted_codes(): void {
+		$_GET['baton_migration_error'] = 'baton_migration_failed';
 
 		$out = $this->capture_render();
 
 		$this->assertStringContainsString( 'notice-error', $out );
-		$this->assertStringContainsString( 'boom', $out );
-		$this->assertStringNotContainsString( '<b>', $out );
+		$this->assertStringContainsString( 'The database migration could not be completed.', $out );
+
+		$_GET['baton_migration_error'] = '<b>boom</b>';
+
+		$spoofed = $this->capture_render();
+
+		$this->assertStringNotContainsString( 'notice-error', $spoofed );
+		$this->assertStringNotContainsString( 'boom', $spoofed );
 	}
 }

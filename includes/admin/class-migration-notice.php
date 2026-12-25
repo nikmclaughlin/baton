@@ -58,7 +58,7 @@ final class Baton_Migration_Notice {
 		$result = self::handle_action( $nonce );
 
 		if ( is_wp_error( $result ) ) {
-			self::redirect_back( array( 'baton_migration_error' => rawurlencode( $result->get_error_message() ) ) );
+			self::redirect_back( array( 'baton_migration_error' => sanitize_key( (string) $result->get_error_code() ) ) );
 		}
 
 		self::redirect_back( array( 'baton_migrated' => '1' ) );
@@ -110,9 +110,12 @@ final class Baton_Migration_Notice {
 		}
 
 		if ( isset( $_GET['baton_migration_error'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
-			$error = sanitize_text_field( wp_unslash( $_GET['baton_migration_error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
+			$error_code = sanitize_key( wp_unslash( $_GET['baton_migration_error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
+			$error      = self::error_message_for_code( $error_code );
 
-			echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
+			if ( '' !== $error ) {
+				echo '<div class="notice notice-error is-dismissible"><p>' . esc_html( $error ) . '</p></div>';
+			}
 		}
 
 		if ( isset( $_GET['baton_migrated'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only confirmation.
@@ -124,6 +127,22 @@ final class Baton_Migration_Notice {
 		}
 
 		self::render_missing_table_notice();
+	}
+
+	/**
+	 * Map an allowlisted migration error code to a localized message.
+	 *
+	 * @param string $code Sanitized error code from $_GET['baton_migration_error'].
+	 * @return string Localized message, or empty string for unknown codes.
+	 */
+	private static function error_message_for_code( string $code ): string {
+		$messages = array(
+			'baton_migration_forbidden'     => __( 'Insufficient permissions.', 'baton' ),
+			'baton_migration_invalid_nonce' => __( 'This link is no longer valid. Reload the page and try again.', 'baton' ),
+			'baton_migration_failed'        => __( 'The database migration could not be completed.', 'baton' ),
+		);
+
+		return $messages[ $code ] ?? '';
 	}
 
 	/**

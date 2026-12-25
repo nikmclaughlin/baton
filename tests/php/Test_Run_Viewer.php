@@ -308,4 +308,19 @@ class Test_Run_Viewer extends WP_UnitTestCase {
 		$this->assertNotNull( Baton_Saved_Values::get_row( $value_id ) );
 		$this->assertNotNull( Baton_Saved_Values::get_row( (int) $other['id'] ) );
 	}
+
+	/**
+	 * Values exceeding VALUE_DISPLAY_MAX are actually sliced before output.
+	 */
+	public function test_render_panel_truncates_values_over_display_max(): void {
+		$oversized = str_repeat( 'A', Baton_Run_Viewer::VALUE_DISPLAY_MAX + 2000 );
+		Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, $this->workflow_id, 'run-big', 'big', $oversized, '' );
+
+		ob_start();
+		Baton_Run_Viewer::render( $this->workflow_id );
+		$html = (string) ob_get_clean();
+
+		$this->assertStringContainsString( '(value truncated for display)', $html );
+		$this->assertStringNotContainsString( str_repeat( 'A', Baton_Run_Viewer::VALUE_DISPLAY_MAX + 50 ), $html );
+	}
 }
