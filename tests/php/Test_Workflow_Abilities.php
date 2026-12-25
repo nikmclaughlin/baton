@@ -155,7 +155,6 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		// (same pattern as Test_External_Execution). Re-registering
 		// previously registered abilities emits notices.
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		do_action( 'wp_abilities_api_init' );
 
 		$ability = wp_get_ability( Baton_Workflow_Abilities::get_ability_name( $post_id ) );
@@ -305,7 +304,6 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 	}
 
 	public function test_get_output_schema_wraps_looped_sink_step_in_array(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
@@ -336,5 +334,14 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'processed_id', $schema['items']['properties'] ?? array() );
 
 		wp_delete_post( $post_id, true );
+	}
+
+	public function test_workflow_abilities_hook_runs_after_utility_abilities(): void {
+		$utility_priority  = has_action( 'wp_abilities_api_init', array( 'Baton_Utility_Abilities', 'register_abilities' ) );
+		$workflow_priority = has_action( 'wp_abilities_api_init', array( 'Baton_Workflow_Abilities', 'register_all_workflows' ) );
+
+		$this->assertIsInt( $utility_priority );
+		$this->assertIsInt( $workflow_priority );
+		$this->assertGreaterThan( $utility_priority, $workflow_priority );
 	}
 }

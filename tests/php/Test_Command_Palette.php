@@ -324,10 +324,8 @@ class Test_Command_Palette extends WP_UnitTestCase {
 	 * @return int
 	 */
 	private function create_workflow( string $title = 'Palette workflow', string $status = 'publish' ): int {
-		// Saves always unregister the (potentially stale) ability; only
-		// publishing attempts the wp_register_ability no-op outside
+		// Publishing attempts the wp_register_ability no-op outside
 		// wp_abilities_api_init.
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		if ( 'publish' === $status ) {
 			$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 		}

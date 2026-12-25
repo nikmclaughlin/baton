@@ -315,6 +315,7 @@ final class Baton_Workflow_CPT {
 				'posts_per_page'         => -1,
 				'orderby'                => 'ID',
 				'order'                  => 'ASC',
+				'no_found_rows'          => true,
 				'update_post_term_cache' => false,
 				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Narrow EXIST check avoids loading unexposed workflow definitions into memory.
 				'meta_query'             => array(

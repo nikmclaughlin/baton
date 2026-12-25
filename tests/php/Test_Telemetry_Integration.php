@@ -178,6 +178,7 @@ class Test_Telemetry_Integration extends WP_UnitTestCase {
 	 * @return array<string, int>
 	 */
 	private function stored_run_counters(): array {
+		Baton_Telemetry::flush_counters();
 		$stored = get_option( Baton_Telemetry::OPTION_COUNTERS );
 
 		if ( ! is_array( $stored ) || ! isset( $stored['runs_by_channel'] ) || ! is_array( $stored['runs_by_channel'] ) ) {

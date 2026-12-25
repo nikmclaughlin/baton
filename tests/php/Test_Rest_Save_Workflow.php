@@ -556,7 +556,6 @@ class Test_Rest_Save_Workflow extends WP_UnitTestCase {
 	 * and carry a valid `delete_workflow_{id}` nonce.
 	 */
 	public function test_delete_url_uses_raw_ampersands_and_valid_nonce(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$data = $this->post_save_request(

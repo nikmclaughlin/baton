@@ -22,6 +22,7 @@ $baton_uninstall_site = static function (): void {
 			'post_status'    => array_keys( get_post_stati() ),
 			'posts_per_page' => -1,
 			'fields'         => 'ids',
+			'no_found_rows'  => true,
 		)
 	);
 
@@ -45,10 +46,12 @@ $baton_uninstall_site = static function (): void {
 	delete_option( 'baton_telemetry_id' );
 	delete_option( 'baton_telemetry_milestones' );
 	delete_option( 'baton_telemetry_counters' );
+	delete_option( 'baton_telemetry_pending_event' );
 
 	delete_transient( 'baton_telemetry_last_ping' );
 
 	wp_clear_scheduled_hook( 'baton_telemetry_heartbeat' );
+	wp_clear_scheduled_hook( 'baton_telemetry_dispatch' );
 };
 
 if ( is_multisite() ) {

@@ -80,9 +80,6 @@ class Test_Telemetry extends WP_UnitTestCase {
 	private function create_workflow( string $title, string $status, ?array $definition = null, array $surfaces = array() ): int {
 		if ( 'publish' === $status ) {
 			$this->setExpectedIncorrectUsage( 'wp_register_ability' );
-			$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
-		} else {
-			$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		}
 
 		$post_id = (int) wp_insert_post(
@@ -912,5 +909,87 @@ class Test_Telemetry extends WP_UnitTestCase {
 
 		$this->assertNotSame( '', $first );
 		$this->assertSame( $first, $second );
+	}
+
+	/**
+	 * When dispatch is deferred (interactive/REST/CLI shutdown), flush()
+	 * persists the pending event and schedules CRON_DISPATCH_HOOK without
+	 * making any synchronous HTTP request; dispatch_pending() then builds
+	 * and sends the snapshot off-request.
+	 */
+	public function test_shutdown_defers_dispatch_to_cron_and_dispatch_pending_sends(): void {
+		$this->enable_endpoint();
+		$this->capture_requests();
+
+		Baton_Telemetry::register();
+		$this->assertSame(
+			10,
+			has_action( Baton_Telemetry::CRON_DISPATCH_HOOK, array( 'Baton_Telemetry', 'dispatch_pending' ) )
+		);
+
+		add_filter( 'baton_telemetry_defer_dispatch', '__return_true' );
+
+		Baton_Telemetry::record_milestone( 'first_workflow_saved' );
+		Baton_Telemetry::flush();
+
+		// Interactive shutdown must not send HTTP synchronously.
+		$this->assertSame( 0, $this->request_count() );
+		$this->assertNotFalse( wp_next_scheduled( Baton_Telemetry::CRON_DISPATCH_HOOK ) );
+
+		$pending = get_option( Baton_Telemetry::OPTION_PENDING_EVENT );
+		$this->assertIsArray( $pending );
+		$this->assertSame( 'first_workflow_saved', $pending['event'] );
+
+		// Running the WP-Cron dispatch callback builds & sends the snapshot and clears the pending option.
+		Baton_Telemetry::dispatch_pending();
+
+		$this->assertSame( 1, $this->request_count() );
+		$this->assertSame( 'first_workflow_saved', $this->requests[0]['body']['event'] ?? null );
+		$this->assertFalse( get_option( Baton_Telemetry::OPTION_PENDING_EVENT ) );
+	}
+
+	/**
+	 * Multiple on_workflow_run() calls coalesce in memory and persist to
+	 * OPTION_COUNTERS in a single write on flush_counters()/flush().
+	 */
+	public function test_run_counters_coalesce_in_memory_until_flush(): void {
+		$this->enable_endpoint();
+		$this->capture_requests();
+
+		$writes = 0;
+		$spy    = static function ( $value ) use ( &$writes ) {
+			++$writes;
+			return $value;
+		};
+		add_filter( 'pre_update_option_' . Baton_Telemetry::OPTION_COUNTERS, $spy );
+
+		try {
+			Baton_Telemetry::on_workflow_run( 'admin', $this->run_report( true, 1 ) );
+			Baton_Telemetry::on_workflow_run( 'admin', $this->run_report( true, 1 ) );
+			Baton_Telemetry::on_workflow_run( 'rest', $this->run_report( true, 1 ) );
+
+			// Zero DB writes before flush.
+			$this->assertSame( 0, $writes );
+
+			// Snapshot still reflects coalesced in-memory counts.
+			$snapshot = Baton_Telemetry::build_snapshot( 'heartbeat' );
+			$this->assertSame( 2, $snapshot['runs_by_channel']['admin'] );
+			$this->assertSame( 1, $snapshot['runs_by_channel']['rest'] );
+
+			// Flush persists all buffered increments in exactly one option write.
+			Baton_Telemetry::flush_counters();
+			$this->assertSame( 1, $writes );
+
+			// Subsequent flush_counters() with no new increments is a no-op.
+			Baton_Telemetry::flush_counters();
+			$this->assertSame( 1, $writes );
+
+			$stored = get_option( Baton_Telemetry::OPTION_COUNTERS );
+			$this->assertIsArray( $stored );
+			$this->assertSame( 2, $stored['runs_by_channel']['admin'] );
+			$this->assertSame( 1, $stored['runs_by_channel']['rest'] );
+		} finally {
+			remove_filter( 'pre_update_option_' . Baton_Telemetry::OPTION_COUNTERS, $spy );
+		}
 	}
 }

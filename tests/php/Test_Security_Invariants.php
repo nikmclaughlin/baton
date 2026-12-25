@@ -444,7 +444,6 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		$post_id = $this->create_workflow_fixture( 'Mixed case REST', array( 'rest' ) );
 
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		do_action( 'wp_abilities_api_init' );
 
 		$request = new WP_REST_Request(
@@ -693,7 +692,6 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		$this->assertSame( 'run-4', $newest['run_id'] );
 
 		// Permanent workflow deletion removes all saved-value rows (no orphans).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		wp_delete_post( $post_id, true );
 		$this->assertSame( array(), Baton_Saved_Values::rows_for_workflow( $post_id ) );
 	}
@@ -728,7 +726,6 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		$this->assertSame( 'rest_admin', $rows[0]['value']['trigger'] );
 
 		// Trashed workflow rejected (404) by run, viewer, and save endpoints.
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		wp_trash_post( $post_id );
 		$this->set_rest_cookie_auth( true );
 		$trash_run = new WP_REST_Request( 'POST', '/baton/v1/workflows/' . $post_id . '/run' );

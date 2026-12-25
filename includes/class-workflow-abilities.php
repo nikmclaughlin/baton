@@ -30,7 +30,7 @@ final class Baton_Workflow_Abilities {
 	 */
 	public static function register(): void {
 		add_action( 'wp_abilities_api_categories_init', array( self::class, 'register_category' ) );
-		add_action( 'wp_abilities_api_init', array( self::class, 'register_all_workflows' ) );
+		add_action( 'wp_abilities_api_init', array( self::class, 'register_all_workflows' ), 20 );
 		add_action( 'save_post_' . Baton_Workflow_CPT::POST_TYPE, array( self::class, 'on_workflow_saved' ), 20, 2 );
 		add_action( 'trashed_post', array( self::class, 'on_workflow_deleted' ) );
 		add_action( 'before_delete_post', array( self::class, 'on_workflow_deleted' ) );
@@ -53,17 +53,21 @@ final class Baton_Workflow_Abilities {
 	 * Register abilities for all published workflows.
 	 */
 	public static function register_all_workflows(): void {
-		$ids = get_posts(
+		$posts = get_posts(
 			array(
-				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'fields'         => 'ids',
+				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => -1,
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'update_post_meta_cache' => true,
 			)
 		);
 
-		foreach ( $ids as $post_id ) {
-			self::register_workflow_ability( (int) $post_id );
+		foreach ( $posts as $post ) {
+			if ( $post instanceof WP_Post ) {
+				self::register_workflow_ability_for_post( $post );
+			}
 		}
 	}
 
@@ -79,7 +83,7 @@ final class Baton_Workflow_Abilities {
 			return;
 		}
 
-		self::register_workflow_ability( $post_id );
+		self::register_workflow_ability_for_post( $post );
 	}
 
 	/**
@@ -132,13 +136,29 @@ final class Baton_Workflow_Abilities {
 	 */
 	public static function register_workflow_ability( int $post_id ): void {
 		$post = get_post( $post_id );
-		if ( ! $post || Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'publish' !== $post->post_status ) {
+		if ( ! $post instanceof WP_Post ) {
 			return;
 		}
 
-		$name = self::get_ability_name( $post_id );
+		self::register_workflow_ability_for_post( $post );
+	}
 
-		wp_unregister_ability( $name );
+	/**
+	 * Register one workflow post as an ability without redundant post fetches.
+	 *
+	 * @param WP_Post $post Workflow post object.
+	 */
+	private static function register_workflow_ability_for_post( WP_Post $post ): void {
+		if ( Baton_Workflow_CPT::POST_TYPE !== $post->post_type || 'publish' !== $post->post_status ) {
+			return;
+		}
+
+		$post_id = (int) $post->ID;
+		$name    = self::get_ability_name( $post_id );
+
+		if ( wp_has_ability( $name ) ) {
+			wp_unregister_ability( $name );
+		}
 
 		$args = array(
 			'label'               => $post->post_title,
@@ -193,7 +213,10 @@ final class Baton_Workflow_Abilities {
 	 * @param int $post_id Workflow post ID.
 	 */
 	public static function unregister_workflow_ability( int $post_id ): void {
-		wp_unregister_ability( self::get_ability_name( $post_id ) );
+		$name = self::get_ability_name( $post_id );
+		if ( wp_has_ability( $name ) ) {
+			wp_unregister_ability( $name );
+		}
 	}
 
 	/**

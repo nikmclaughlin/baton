@@ -687,6 +687,51 @@ class Test_External_Execution extends WP_UnitTestCase {
 	}
 
 	// ──────────────────────────────────────────────────────────────
+	/**
+	 * redact_sensitive_data() evaluates the baton_log_redacted_keys filter once
+	 * per top-level call even for deeply nested payloads and redacts case-insensitively.
+	 */
+	public function test_redact_sensitive_data_evaluates_filter_once_for_nested_payload(): void {
+		$filter_calls = 0;
+		$filter       = static function ( array $keys ) use ( &$filter_calls ): array {
+			++$filter_calls;
+			return $keys;
+		};
+		add_filter( 'baton_log_redacted_keys', $filter );
+
+		try {
+			$payload = array(
+				'user'     => array(
+					'name'          => 'Alice',
+					'API_Key'       => 'secret-1',
+					'nested_tokens' => array(
+						'access_token' => 'secret-2',
+						'meta'         => array(
+							'safe'        => 'ok',
+							'clientSecret' => 'secret-3',
+						),
+					),
+				),
+				'items'    => array(
+					array( 'password' => 'pw-1', 'label' => 'a' ),
+					array( 'password' => 'pw-2', 'label' => 'b' ),
+				),
+			);
+
+			$redacted = Baton_External_Execution::redact_sensitive_data( $payload );
+
+			$this->assertSame( 1, $filter_calls, 'baton_log_redacted_keys filter should only fire once per top-level call.' );
+			$this->assertSame( 'Alice', $redacted['user']['name'] );
+			$this->assertSame( '[REDACTED]', $redacted['user']['API_Key'] );
+			$this->assertSame( '[REDACTED]', $redacted['user']['nested_tokens'] );
+			$this->assertSame( '[REDACTED]', $redacted['items'][0]['password'] );
+			$this->assertSame( 'a', $redacted['items'][0]['label'] );
+			$this->assertSame( '[REDACTED]', $redacted['items'][1]['password'] );
+		} finally {
+			remove_filter( 'baton_log_redacted_keys', $filter );
+		}
+	}
+
 	// Helpers
 	// ──────────────────────────────────────────────────────────────
 
@@ -729,6 +774,5 @@ class Test_External_Execution extends WP_UnitTestCase {
 	 */
 	private function expect_reregistration_notices(): void {
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 	}
 }

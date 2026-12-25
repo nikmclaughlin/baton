@@ -348,7 +348,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_save_and_get_definition_round_trip(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 		$post_id = self::factory()->post->create(
 			array(
@@ -394,7 +393,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_get_definition_returns_default_when_no_meta(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 		$post_id = self::factory()->post->create(
 			array(
@@ -413,7 +411,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 
 	public function test_get_definition_returns_default_for_non_array_meta(): void {
 		// Saving a workflow re-registers its ability outside wp_abilities_api_init (WP 6.9 gate).
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
@@ -444,7 +441,6 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 	}
 
 	public function test_get_surfaces_handles_corrupt_entries_and_deduplicates(): void {
-		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(

@@ -65,15 +65,26 @@ final class Baton_Plugin {
 		}
 
 		Baton_Workflow_CPT::register();
-		Baton_Workflow_Abilities::register();
-		Baton_Workflow_Runner::register();
 		Baton_Utility_Abilities::register();
-		Baton_Admin::register();
-		Baton_Rest_Controller::register();
+		Baton_Workflow_Abilities::register();
+		add_action(
+			'shutdown',
+			static function (): void {
+				if ( class_exists( 'Baton_Workflow_Runner', false ) ) {
+					Baton_Workflow_Runner::reset_runtime_state();
+				}
+			}
+		);
+		if ( is_admin() ) {
+			Baton_Admin::register();
+		}
+		add_action( 'rest_api_init', array( 'Baton_Rest_Controller', 'register_routes' ) );
 		add_action( 'plugins_loaded', array( 'Baton_Mcp_Integration', 'register' ), 20 );
 		Baton_External_Execution::register();
 		Baton_Telemetry::register();
-		add_action( 'cli_init', array( 'Baton_CLI', 'register' ) );
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			add_action( 'cli_init', array( 'Baton_CLI', 'register' ) );
+		}
 		add_action( 'admin_init', array( 'Baton_Saved_Values', 'maybe_upgrade' ) );
 		add_action( 'wp_initialize_site', array( self::class, 'on_initialize_site' ), 20 );
 	}
