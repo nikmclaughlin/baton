@@ -6,6 +6,7 @@ const {
 	openWorkflowList,
 	openNewWorkflow,
 	saveWorkflowViaRest,
+	ensureConsoleOpen,
 } = require( '../helpers/wp' );
 
 test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', () => {
@@ -140,16 +141,16 @@ test.describe( '10 · Admin Command Palette execution & Telemetry Consent UI', (
 		).toHaveCount( 0 );
 
 		// Saved Values & Logs tab confirms zero Palette runs were recorded.
-		const toggle = page.locator( '.baton-console__toggle' );
-		if ( ( await toggle.getAttribute( 'aria-expanded' ) ) !== 'true' ) {
-			await toggle.click();
-		}
+		await ensureConsoleOpen( page );
 		await consoleDrawer
 			.getByRole( 'tab', { name: 'Saved Values & Logs' } )
 			.click();
+		const viewer = consoleDrawer.locator( '#baton-saved-values' );
+		await expect( viewer ).toBeVisible();
+		await expect( viewer.locator( 'details.baton-run' ) ).toHaveCount( 0 );
 		await expect(
-			consoleDrawer.locator( '#baton-saved-values .baton-runs-panel__empty' )
-		).toBeVisible();
+			viewer.locator( '.baton-runs-panel__empty' )
+		).toBeAttached();
 	} );
 
 	test( 'displays Telemetry consent card strictly on the list screen and persists On/Off toggle', async ( {
