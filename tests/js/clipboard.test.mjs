@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
 	copyTextToClipboard,
 	handleScopedSelectAllKeyDown,
+	mappingRowLabel,
+	parseStepInput,
 } from '../../src/editor/utils.js';
 
 function withGlobals( overrides, fn ) {
@@ -218,4 +220,24 @@ test( 'handleScopedSelectAllKeyDown selects only currentTarget on Cmd/Ctrl+A', (
 	} );
 	assert.equal( prevented, false );
 	assert.equal( selected.length, 1 );
+} );
+
+test( 'parseStepInput preserves scalar values for empty string and null JSON', () => {
+	const scalarAbility = { input_is_scalar: true };
+	assert.equal( parseStepInput( '""', scalarAbility ), '' );
+	assert.equal( parseStepInput( 'null', scalarAbility ), '' );
+	assert.equal( parseStepInput( '"hello"', scalarAbility ), 'hello' );
+	assert.equal( parseStepInput( '42', scalarAbility ), 42 );
+	assert.equal( parseStepInput( 'false', scalarAbility ), false );
+	assert.equal( parseStepInput( '{"a":1}', scalarAbility ), '{"a":1}' );
+} );
+
+test( 'mappingRowLabel formats root scalar sentinel path as output value', () => {
+	assert.equal(
+		mappingRowLabel(
+			{ path: '$', target: 'message' },
+			{ target_selectable: true }
+		),
+		'output value → message'
+	);
 } );

@@ -912,6 +912,25 @@ class Test_Input_Mapper extends WP_UnitTestCase {
 		$this->assertSame( array(), $result );
 	}
 
+	public function test_root_value_sentinel_maps_scalar_output_to_target_field(): void {
+		$sanitized = Baton_Input_Mapper::sanitize_mappings(
+			array(
+				array(
+					'source' => 'previous',
+					'path'   => '$',
+					'target' => 'message',
+				),
+			)
+		);
+
+		$this->assertCount( 1, $sanitized );
+		$this->assertSame( '$', $sanitized[0]['path'] );
+
+		$applied = Baton_Input_Mapper::apply_mappings( array(), $sanitized, 'HELLO WORLD' );
+		$this->assertSame( array(), $applied['warnings'] );
+		$this->assertSame( array( 'message' => 'HELLO WORLD' ), $applied['input'] );
+	}
+
 	public function test_sanitize_mappings_skips_non_array_entries(): void {
 		$raw = array( 'not-an-array', array( 'path' => 'x', 'target' => 'y' ) );
 

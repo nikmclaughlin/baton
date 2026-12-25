@@ -8,6 +8,7 @@ import {
 	normalizeEdges,
 	pruneOrphanedMappings,
 	replaceMappingsForEdge,
+	resolveLayout,
 	resolveStepNodeIds,
 	runStepForNode,
 	topologicalSortSteps,
@@ -282,4 +283,29 @@ test( 'runStepForNode matches step_id regardless of topological execution order'
 		runStepForNode( report, 'second_in_def', 1 )?.output,
 		'A'
 	);
+} );
+
+test( 'resolveLayout keys fallback positions by stable step IDs without phantom step-N keys', () => {
+	const steps = [ { id: 's-alpha' }, { id: 's-beta' } ];
+	const layout = resolveLayout( steps, {
+		'step-0': { x: 100, y: 150 },
+		's-beta': { x: 250, y: 350 },
+		'deleted-node': { x: 999, y: 999 },
+	} );
+
+	assert.deepEqual( Object.keys( layout ).sort(), [
+		'input',
+		's-alpha',
+		's-beta',
+	] );
+	assert.deepEqual( layout[ 's-alpha' ], { x: 100, y: 150 } );
+	assert.deepEqual( layout[ 's-beta' ], { x: 250, y: 350 } );
+
+	// PHP-encoded empty array [] falls back cleanly.
+	const emptyLayout = resolveLayout( steps, [] );
+	assert.deepEqual( Object.keys( emptyLayout ).sort(), [
+		'input',
+		's-alpha',
+		's-beta',
+	] );
 } );

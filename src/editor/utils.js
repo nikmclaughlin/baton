@@ -154,12 +154,17 @@ export function parseStepInput( text, ability ) {
 	try {
 		const parsed = JSON.parse( text );
 		if ( ability?.input_is_scalar ) {
-			if ( typeof parsed === 'number' || typeof parsed === 'boolean' ) {
+			if ( parsed === null || parsed === '' ) {
+				return '';
+			}
+			if (
+				typeof parsed === 'number' ||
+				typeof parsed === 'boolean' ||
+				typeof parsed === 'string'
+			) {
 				return parsed;
 			}
-			if ( typeof parsed === 'string' && parsed !== '' ) {
-				return parsed;
-			}
+			return String( text ).trim();
 		}
 		return parsed || {};
 	} catch {
@@ -176,7 +181,8 @@ export function parseStepInput( text, ability ) {
  * @param {object|null} downstreamAbility
  */
 export function mappingRowLabel( mapping, downstreamAbility ) {
-	const path = mapping.path || '';
+	const rawPath = mapping.path || '';
+	const path = '$' === rawPath ? 'output value' : rawPath;
 	const target = mapping.target || '';
 	if ( downstreamAbility && ! downstreamAbility.target_selectable ) {
 		return path ? `${ path } → entire input` : '';

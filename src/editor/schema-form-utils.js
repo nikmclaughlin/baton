@@ -1806,19 +1806,42 @@ export function validateStepInputs(
 			if ( isStructuredObject ) {
 				// If the whole object is satisfied by an incoming wire, its
 				// children are supplied at runtime; still record any explicit
-				// child wires for UI visibility.
+				// or inherited descendant wires for UI visibility.
 				if ( wire ) {
-					nestedVisible.forEach( ( child ) => {
-						const childPath = `${ path }.${ child.key }`;
-						const childWire = findWireForPath(
-							childPath,
-							wires,
-							false
-						);
-						if ( childWire ) {
-							result.wired[ childPath ] = childWire;
+					const markWiredDescendants = (
+						parentSchema,
+						parentPath,
+						currentDepth
+					) => {
+						if ( currentDepth >= MAX_SCHEMA_DEPTH ) {
+							return;
 						}
-					} );
+						getVisibleProperties( parentSchema ).forEach(
+							( child ) => {
+								const childPath = `${ parentPath }.${ child.key }`;
+								const childWire = findWireForPath(
+									childPath,
+									wires,
+									false
+								);
+								if ( childWire ) {
+									result.wired[ childPath ] = childWire;
+								}
+								if (
+									currentDepth + 1 < MAX_SCHEMA_DEPTH &&
+									getVisibleProperties( child.schema )
+										.length > 0
+								) {
+									markWiredDescendants(
+										child.schema,
+										childPath,
+										currentDepth + 1
+									);
+								}
+							}
+						);
+					};
+					markWiredDescendants( prop.schema, path, depth + 1 );
 					return;
 				}
 

@@ -434,6 +434,7 @@ export default function WorkflowEditor( {
 	multiRootWarning = '',
 	initialInput,
 	onInitialInputChange,
+	onSelectionChange,
 	saving,
 	onSave,
 } ) {
@@ -514,6 +515,7 @@ export default function WorkflowEditor( {
 		setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
 		setEdges( nextEdges );
 		setActiveFilter( null );
+		onSelectionChange?.( null );
 	};
 
 	const removeStep = ( index ) => {
@@ -522,6 +524,7 @@ export default function WorkflowEditor( {
 			setSteps( [ fresh ] );
 			setEdges( defaultLinearEdges( [ fresh.id ] ) );
 			setActiveFilter( null );
+			onSelectionChange?.( null );
 			return;
 		}
 		const removedId = stepNodeIds[ index ];
@@ -535,6 +538,7 @@ export default function WorkflowEditor( {
 		setSteps( pruneOrphanedMappings( nextSteps, nextIds, nextEdges ) );
 		setEdges( nextEdges );
 		setActiveFilter( null );
+		onSelectionChange?.( null );
 	};
 
 	const changeMappings = ( stepIndex, edgeMappings, sourceNodeId = null ) => {

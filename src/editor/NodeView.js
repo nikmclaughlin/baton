@@ -466,6 +466,8 @@ export default function NodeView( {
 			{ limit: 60 }
 		);
 	}
+	const lastRecordedStepsRef = useRef( steps );
+	const lastRecordedEdgesRef = useRef( edges );
 
 	const syncUndoMeta = useCallback( () => {
 		const stack = undoStackRef.current;
@@ -484,11 +486,29 @@ export default function NodeView( {
 			if ( ! stack ) {
 				return;
 			}
+			lastRecordedStepsRef.current = snapshot.steps;
+			lastRecordedEdgesRef.current = snapshot.edges;
 			stack.record( snapshot, group ? { group } : undefined );
 			syncUndoMeta();
 		},
 		[ syncUndoMeta ]
 	);
+
+	// Sync external mutations (Inspector / modal edits to steps or edges) into
+	// the undo stack so undoing a subsequent canvas drag never reverts them.
+	useEffect( () => {
+		if (
+			steps === lastRecordedStepsRef.current &&
+			edges === lastRecordedEdgesRef.current
+		) {
+			return;
+		}
+		recordHistory( {
+			steps,
+			positions: latestRef.current.positions,
+			edges,
+		} );
+	}, [ steps, edges, recordHistory ] );
 
 	// Emit normalized selection to the Studio Shell only when selection changes.
 	useEffect( () => {
@@ -692,11 +712,19 @@ export default function NodeView( {
 		engine.syncPositions( positions );
 	}, [ engine, positions ] );
 
-	// Ensure newly-added steps get a position and prune stale edges/selection.
+	// Ensure newly-added steps get a position and prune stale positions/edges/selection.
 	useEffect( () => {
+		const validSet = new Set( allNodeIds );
 		setPositions( ( prev ) => {
 			let changed = false;
-			const next = { ...prev };
+			const next = {};
+			Object.keys( prev ).forEach( ( id ) => {
+				if ( validSet.has( id ) ) {
+					next[ id ] = prev[ id ];
+				} else {
+					changed = true;
+				}
+			} );
 			if ( ! next.input ) {
 				next.input = { x: 320, y: 48 };
 				changed = true;
@@ -719,7 +747,6 @@ export default function NodeView( {
 			return changed ? next : prev;
 		} );
 
-		const validSet = new Set( allNodeIds );
 		setEdges( ( prev ) => {
 			const pruned = prev.filter(
 				( edge ) =>
@@ -903,6 +930,8 @@ export default function NodeView( {
 			if ( ! snapshot ) {
 				return;
 			}
+			lastRecordedStepsRef.current = snapshot.steps;
+			lastRecordedEdgesRef.current = snapshot.edges;
 			setSteps( snapshot.steps );
 			setPositions( snapshot.positions );
 			setEdges( snapshot.edges );
@@ -1378,6 +1407,7 @@ export default function NodeView( {
 				return;
 			}
 			if ( engine.connect.active() ) {
+				event.stopPropagation();
 				engine.connect.keydown( event.nativeEvent );
 				return;
 			}
@@ -1411,6 +1441,7 @@ export default function NodeView( {
 	const handlePortKeyDown = useCallback(
 		( event, portKey ) => {
 			if ( engine.connect.active() ) {
+				event.stopPropagation();
 				engine.connect.keydown( event.nativeEvent );
 				return;
 			}

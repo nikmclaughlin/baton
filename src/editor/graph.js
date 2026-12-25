@@ -644,30 +644,38 @@ export function autoLayout( stepCount ) {
  * @return {Object} Map of node id to { x, y }.
  */
 export function resolveLayout( steps, savedLayout ) {
-	const positions = autoLayout( steps.length );
+	const nodeIds = resolveStepNodeIds( steps );
+	const positions = { input: { x: 40, y: 20 } };
+	nodeIds.forEach( ( id, index ) => {
+		positions[ id ] = { x: 40, y: 120 * ( index + 1 ) };
+	} );
 
-	if ( ! savedLayout || typeof savedLayout !== 'object' ) {
+	if (
+		! savedLayout ||
+		typeof savedLayout !== 'object' ||
+		Array.isArray( savedLayout )
+	) {
 		return positions;
 	}
 
-	const validIds = new Set( [ 'input' ] );
-	steps.forEach( ( step, index ) => {
-		const stable = sanitizeStepId( step?.id );
-		if ( stable ) {
-			validIds.add( stable );
-		}
-		validIds.add( `step-${ index }` );
-	} );
-
-	Object.keys( savedLayout ).forEach( ( id ) => {
-		const position = savedLayout[ id ];
-		if (
-			validIds.has( id ) &&
+	const isValidPosition = ( position ) =>
+		Boolean(
 			position &&
-			Number.isFinite( position.x ) &&
-			Number.isFinite( position.y )
-		) {
-			positions[ id ] = { x: position.x, y: position.y };
+				Number.isFinite( position.x ) &&
+				Number.isFinite( position.y )
+		);
+
+	if ( isValidPosition( savedLayout.input ) ) {
+		positions.input = {
+			x: savedLayout.input.x,
+			y: savedLayout.input.y,
+		};
+	}
+
+	nodeIds.forEach( ( id, index ) => {
+		const saved = savedLayout[ id ] ?? savedLayout[ `step-${ index }` ];
+		if ( isValidPosition( saved ) ) {
+			positions[ id ] = { x: saved.x, y: saved.y };
 		}
 	} );
 

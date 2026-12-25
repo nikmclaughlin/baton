@@ -2893,6 +2893,11 @@ body.admin-bar .baton-studio {
 		overflow-y: auto;
 	}
 
+	.baton-studio__center {
+		flex: 1 0 auto;
+		min-height: 420px;
+	}
+
 	.baton-studio-canvas-wrap {
 		min-height: 420px;
 	}

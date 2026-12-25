@@ -4,7 +4,7 @@
  * modals. Extracted verbatim from the Phase 2 stack editor so both views
  * stay visually and behaviorally identical.
  */
-import { useEffect, useMemo, useState } from '@wordpress/element';
+import { useEffect, useMemo, useRef, useState } from '@wordpress/element';
 import {
 	Button,
 	Modal,
@@ -173,11 +173,12 @@ export function DataFilterPanel( {
 		[ scopedSaved, downstreamAbility ]
 	);
 
+	const sanitizedDraft = useMemo(
+		() => sanitizeMappingsForSave( draftMappings, downstreamAbility ),
+		[ draftMappings, downstreamAbility ]
+	);
+
 	const previewMerged = useMemo( () => {
-		const sanitizedDraft = sanitizeMappingsForSave(
-			draftMappings,
-			downstreamAbility
-		);
 		return replaceMappingsForEdge(
 			downstream?.input_mappings,
 			sanitizedDraft,
@@ -187,8 +188,7 @@ export function DataFilterPanel( {
 			incomingEdges
 		);
 	}, [
-		draftMappings,
-		downstreamAbility,
+		sanitizedDraft,
 		downstream?.input_mappings,
 		resolvedSourceNodeId,
 		stepIndex,
@@ -215,15 +215,15 @@ export function DataFilterPanel( {
 	);
 
 	const isDirty = useMemo( () => {
-		if ( draftMappings.length !== savedMappings.length ) {
+		if ( sanitizedDraft.length !== savedMappings.length ) {
 			return true;
 		}
-		return draftMappings.some(
+		return sanitizedDraft.some(
 			( row, i ) =>
 				row.path !== savedMappings[ i ]?.path ||
 				row.target !== savedMappings[ i ]?.target
 		);
-	}, [ draftMappings, savedMappings ] );
+	}, [ sanitizedDraft, savedMappings ] );
 
 	const sourceTree = useMemo(
 		() =>
@@ -246,11 +246,20 @@ export function DataFilterPanel( {
 
 	const updateMapping = ( rowIndex, field, value ) => {
 		setDraftMappings( ( prev ) =>
-			prev.map( ( row, i ) =>
-				i === rowIndex
-					? { ...row, [ field ]: value, source: mappingSource }
-					: { ...row, source: mappingSource }
-			)
+			prev.map( ( row, i ) => {
+				if ( i !== rowIndex ) {
+					return { ...row, source: mappingSource };
+				}
+				const updated = {
+					...row,
+					[ field ]: value,
+					source: mappingSource,
+				};
+				if ( isReadonlyScalarSource && ! updated.path ) {
+					updated.path = '$';
+				}
+				return updated;
+			} )
 		);
 	};
 
@@ -781,14 +790,21 @@ export function InitialInputPanel( {
 	onSave,
 	saving,
 } ) {
-	const [ draft, setDraft ] = useState( () =>
-		stringifyJson( initialInput || {} )
-	);
+	const initialValue =
+		initialInput &&
+		typeof initialInput === 'object' &&
+		! Array.isArray( initialInput )
+			? initialInput
+			: {};
+	const [ draft, setDraft ] = useState( () => stringifyJson( initialValue ) );
 	const [ jsonError, setJsonError ] = useState( null );
+	const initialSnapshotRef = useRef( stringifyJson( initialValue ) );
 
 	useEffect( () => {
 		if ( open ) {
-			setDraft( stringifyJson( initialInput || {} ) );
+			const snap = stringifyJson( initialValue );
+			initialSnapshotRef.current = snap;
+			setDraft( snap );
 			setJsonError( null );
 		}
 	}, [ open ] ); // eslint-disable-line react-hooks/exhaustive-deps -- reset only when opening.
@@ -797,29 +813,55 @@ export function InitialInputPanel( {
 		return null;
 	}
 
-	const handleChange = ( text ) => {
-		setDraft( text );
+	const parseDraftObject = ( text ) => {
 		if ( ! text || ! String( text ).trim() ) {
-			onChange( {} );
-			setJsonError( null );
-			return;
+			return { ok: true, value: {} };
 		}
 		try {
 			const parsed = JSON.parse( text );
-			onChange( parsed ?? {} );
-			setJsonError( null );
+			if (
+				! parsed ||
+				typeof parsed !== 'object' ||
+				Array.isArray( parsed )
+			) {
+				return {
+					ok: false,
+					error: __(
+						'Initial input must be a JSON object (e.g. {"key": "value"}).',
+						'baton'
+					),
+				};
+			}
+			return { ok: true, value: parsed };
 		} catch {
-			setJsonError(
-				__(
+			return {
+				ok: false,
+				error: __(
 					'Invalid JSON — keep editing or fix before saving the workflow.',
 					'baton'
-				)
-			);
+				),
+			};
 		}
 	};
 
+	const handleChange = ( text ) => {
+		setDraft( text );
+		const result = parseDraftObject( text );
+		setJsonError( result.ok ? null : result.error );
+	};
+
+	const parsedCurrent = parseDraftObject( draft );
+	const isDirty =
+		! parsedCurrent.ok ||
+		stringifyJson( parsedCurrent.value ) !== initialSnapshotRef.current;
+
 	const handleDone = () => {
+		if ( ! parsedCurrent.ok ) {
+			setJsonError( parsedCurrent.error );
+			return;
+		}
 		setJsonError( null );
+		onChange( parsedCurrent.value );
 		if ( typeof onSave === 'function' ) {
 			onSave( onClose );
 		}
@@ -848,7 +890,7 @@ export function InitialInputPanel( {
 				</Notice>
 			) }
 			<div className="baton-modal-actions">
-				{ draft !== stringifyJson( initialInput || {} ) ? (
+				{ isDirty ? (
 					<Button
 						variant="primary"
 						disabled={ !! jsonError }

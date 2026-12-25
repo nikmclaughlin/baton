@@ -403,7 +403,7 @@ final class Baton_Input_Mapper {
 	 */
 	public static function get_value_at_path( $data, string $path ) {
 		$path = trim( $path );
-		if ( '' === $path ) {
+		if ( '' === $path || '$' === $path ) {
 			return $data;
 		}
 
@@ -714,6 +714,9 @@ final class Baton_Input_Mapper {
 		$path = trim( $path );
 		if ( '' === $path ) {
 			return '';
+		}
+		if ( '$' === $path ) {
+			return '$';
 		}
 
 		$segments = explode( '.', $path );

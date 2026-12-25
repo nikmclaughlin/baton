@@ -114,6 +114,19 @@ function RunConsoleTab( {
 		}
 		try {
 			const parsed = JSON.parse( overrideText );
+			if (
+				! parsed ||
+				typeof parsed !== 'object' ||
+				Array.isArray( parsed )
+			) {
+				setJsonError(
+					__(
+						'Test input must be a JSON object (e.g. {"key": "value"}).',
+						'baton'
+					)
+				);
+				return;
+			}
 			setJsonError( '' );
 			onRun( { initialInputOverride: parsed } );
 		} catch {
