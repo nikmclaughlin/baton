@@ -300,6 +300,10 @@
 	margin-top: 6px;
 }
 
+.baton-step-loop-warning {
+	margin: 0 0 10px;
+}
+
 .baton-filter-node__warning {
 	margin-top: 8px;
 	padding: 6px 8px;
@@ -455,26 +459,25 @@
 }
 
 .baton-loop-panel__warning-list {
-	margin: 0 0 6px;
-	padding-left: 16px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
 	font-size: 12px;
 	line-height: 1.4;
 }
 
 .baton-loop-panel__warning-list li {
-	margin-bottom: 3px;
+	margin-bottom: 4px;
 }
 
-.baton-loop-panel__warning-list code {
-	font-size: 11px;
-	word-break: break-all;
+.baton-loop-panel__warning-list li:last-child {
+	margin-bottom: 0;
 }
 
-.baton-loop-panel__warning-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
-	margin-top: 6px;
+.baton-loop-panel__warning-link.components-button.is-link {
+	font-size: 12px;
+	text-align: left;
+	white-space: normal;
 }
 
 /* Run-report badges: per-step status after a run from the run panel. */

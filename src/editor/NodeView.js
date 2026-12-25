@@ -1164,6 +1164,22 @@ export default function NodeView( {
 		[ onRequestInspector ]
 	);
 
+	const selectEdge = useCallback(
+		( sourceId, targetId ) => {
+			const edge = ( latestRef.current.edges || [] ).find(
+				( e ) => e.source === sourceId && e.target === targetId
+			);
+			if ( ! edge ) {
+				return false;
+			}
+			setSelectedIds( [] );
+			setSelectedEdgeId( edge.id );
+			onRequestInspector?.();
+			return true;
+		},
+		[ onRequestInspector ]
+	);
+
 	// Expose imperative canvas actions to the Studio Shell, Inspector, and Console.
 	useEffect( () => {
 		if ( ! canvasActionsRef ) {
@@ -1174,6 +1190,7 @@ export default function NodeView( {
 			removeStepIndex: handleRemoveStepIndex,
 			disconnectEdge: handleDeleteEdge,
 			selectStepIndex,
+			selectEdge,
 			undo: handleUndo,
 			redo: handleRedo,
 			autoArrange: handleAutoArrange,
@@ -1189,6 +1206,7 @@ export default function NodeView( {
 		handleRemoveStepIndex,
 		handleDeleteEdge,
 		selectStepIndex,
+		selectEdge,
 		handleUndo,
 		handleRedo,
 		handleAutoArrange,
@@ -2015,18 +2033,31 @@ export default function NodeView( {
 											.join( ', ' )
 								  )
 								: '';
-							const loopMismatchTooltip = hasLoopMismatch
-								? sprintf(
-										/* translators: %s: comma-separated list of mismatched paths */
-										__(
-											'Loop path mismatch: %s — update mapping or template to match the upstream step’s loop state.',
-											'baton'
-										),
-										loopMismatches
-											.map( ( m ) => m.token || m.path )
-											.join( ', ' )
-								  )
-								: '';
+							let loopMismatchTooltip = '';
+							if ( hasLoopMismatch ) {
+								const hasMissingChoice = loopMismatches.some(
+									( m ) => m.reason === 'missing_loop_prefix'
+								);
+								const hasStaleLoop = loopMismatches.some(
+									( m ) => m.reason === 'stale_loop_prefix'
+								);
+								if ( hasMissingChoice && hasStaleLoop ) {
+									loopMismatchTooltip = __(
+										'An upstream step’s loop changed — open the data filter or step to update it.',
+										'baton'
+									);
+								} else if ( hasMissingChoice ) {
+									loopMismatchTooltip = __(
+										'An upstream step loops — open the data filter or step to choose the first item or each iteration.',
+										'baton'
+									);
+								} else {
+									loopMismatchTooltip = __(
+										'An upstream step no longer loops — open the data filter or step to use its single result.',
+										'baton'
+									);
+								}
+							}
 
 							return (
 								/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Draggable freeform node with keyboard nudging */
@@ -2162,22 +2193,10 @@ export default function NodeView( {
 														loopMismatchTooltip
 													}
 												>
-													{ loopMismatches.length ===
-													1
-														? __(
-																'Loop path mismatch',
-																'baton'
-														  )
-														: sprintf(
-																/* translators: %d: number of loop-mismatched paths */
-																_n(
-																	'%d loop mismatch',
-																	'%d loop mismatches',
-																	loopMismatches.length,
-																	'baton'
-																),
-																loopMismatches.length
-														  ) }
+													{ __(
+														'Update for loop',
+														'baton'
+													) }
 												</span>
 											) }
 											{ hasLoop && (

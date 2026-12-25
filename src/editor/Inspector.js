@@ -30,6 +30,7 @@ import {
 	AbilitySelect,
 	LoopPanel,
 	MappingLoopWarning,
+	StepLoopWarning,
 	defaultMappingRow,
 } from './components';
 import FieldPathPicker from './FieldPathPicker';
@@ -417,7 +418,8 @@ function StepTab( {
 	initialInput,
 	runReport,
 	onUpdateStep,
-	onFixLoopMismatches,
+	onNavigateLoopMismatch,
+	onFixStepTemplateLoop,
 	onDuplicateStep,
 	onRemoveStep,
 	onExpandIoModal,
@@ -478,11 +480,11 @@ function StepTab( {
 
 	let loopPanelTitle = __( 'Loop', 'baton' );
 	if ( step.loop?.field && downstreamLoopMismatches.length > 0 ) {
-		loopPanelTitle = __( 'Loop (Active) · Check mappings', 'baton' );
+		loopPanelTitle = __( 'Loop (Active) · Update later steps', 'baton' );
 	} else if ( step.loop?.field ) {
 		loopPanelTitle = __( 'Loop (Active)', 'baton' );
 	} else if ( downstreamLoopMismatches.length > 0 ) {
-		loopPanelTitle = __( 'Loop · Check mappings', 'baton' );
+		loopPanelTitle = __( 'Loop · Update later steps', 'baton' );
 	}
 
 	const inputSummary =
@@ -549,20 +551,19 @@ function StepTab( {
 						'baton'
 					) }
 				</p>
-				{ templateLoopMismatches.length > 0 && (
-					<Notice status="warning" isDismissible={ false }>
-						{ sprintf(
-							/* translators: %s: comma-separated list of template tokens */
-							__(
-								'Template token(s) %s do not match the upstream step’s current loop state.',
-								'baton'
-							),
-							templateLoopMismatches
-								.map( ( m ) => m.token )
-								.join( ', ' )
-						) }
-					</Notice>
-				) }
+				<StepLoopWarning
+					mismatches={ templateLoopMismatches }
+					onApplyChoice={
+						onFixStepTemplateLoop
+							? ( upstreamStepIndex, prefix ) =>
+									onFixStepTemplateLoop(
+										stepIndex,
+										upstreamStepIndex,
+										prefix
+									)
+							: null
+					}
+				/>
 				<SchemaInputForm
 					ability={ ability }
 					value={ step.input }
@@ -646,12 +647,7 @@ function StepTab( {
 						onFieldChange={ ( field ) =>
 							onUpdateStep( stepIndex, { loop: { field } } )
 						}
-						onFixMismatches={
-							onFixLoopMismatches
-								? ( prefix ) =>
-										onFixLoopMismatches( stepIndex, prefix )
-								: null
-						}
+						onNavigateMismatch={ onNavigateLoopMismatch }
 					/>
 				</PanelBody>
 			) }
@@ -1156,7 +1152,8 @@ export default function Inspector( {
 	runReport,
 	onInitialInputChange,
 	onUpdateStep,
-	onFixLoopMismatches,
+	onNavigateLoopMismatch,
+	onFixStepTemplateLoop,
 	onDuplicateStep,
 	onRemoveStep,
 	onDisconnectEdge,
@@ -1294,7 +1291,8 @@ export default function Inspector( {
 						initialInput={ initialInput }
 						runReport={ runReport }
 						onUpdateStep={ onUpdateStep }
-						onFixLoopMismatches={ onFixLoopMismatches }
+						onNavigateLoopMismatch={ onNavigateLoopMismatch }
+						onFixStepTemplateLoop={ onFixStepTemplateLoop }
 						onDuplicateStep={ onDuplicateStep }
 						onRemoveStep={ onRemoveStep }
 						onExpandIoModal={ onExpandIoModal }

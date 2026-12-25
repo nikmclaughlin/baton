@@ -2650,12 +2650,14 @@ function rewriteTemplateTokensInInput( input, ctx, depth = 0 ) {
  * and template tokens referencing `stepIndex` adjusted to match its current
  * loop state (`step.loop?.field`).
  *
- * @param {Object}   params
- * @param {number}   params.stepIndex    0-based upstream step index.
- * @param {Object[]} params.steps        Current workflow steps array.
- * @param {Array}    [params.edges]      Workflow DAG edges array.
- * @param {Object[]} [params.abilities]  Abilities catalog.
- * @param {string}   [params.prefix='*'] Prefix to prepend when loop is active ('*' | '0').
+ * @param {Object}      params
+ * @param {number}      params.stepIndex         0-based upstream step index.
+ * @param {Object[]}    params.steps             Current workflow steps array.
+ * @param {Array}       [params.edges]           Workflow DAG edges array.
+ * @param {Object[]}    [params.abilities]       Abilities catalog.
+ * @param {string}      [params.prefix='*']      Prefix to prepend when loop is active ('*' | '0').
+ * @param {number|null} [params.targetStepIndex] Optional 0-based target step index to scope edits to.
+ * @param {string|null} [params.onlyKind]        Optional kind filter ('mapping' | 'template') to scope edits to.
  * @return {{ steps: Object[], updatedCount: number }}
  */
 export function rewriteDownstreamLoopReferences( {
@@ -2664,6 +2666,8 @@ export function rewriteDownstreamLoopReferences( {
 	edges = null,
 	abilities = [],
 	prefix = '*',
+	targetStepIndex = null,
+	onlyKind = null,
 } ) {
 	if (
 		! Array.isArray( steps ) ||
@@ -2690,6 +2694,12 @@ export function rewriteDownstreamLoopReferences( {
 		if ( targetIndex === stepIndex || ! targetStep ) {
 			return targetStep;
 		}
+		if (
+			typeof targetStepIndex === 'number' &&
+			targetIndex !== targetStepIndex
+		) {
+			return targetStep;
+		}
 
 		const targetNodeId = stepNodeIds[ targetIndex ];
 		const incomingEdges = normalizedEdges.filter(
@@ -2708,6 +2718,7 @@ export function rewriteDownstreamLoopReferences( {
 		let nextMappings = targetStep.input_mappings;
 
 		if (
+			onlyKind !== 'template' &&
 			incomingSourceSet.has( upstreamNodeId ) &&
 			Array.isArray( targetStep.input_mappings )
 		) {
@@ -2752,13 +2763,16 @@ export function rewriteDownstreamLoopReferences( {
 			}
 		}
 
-		const tokenRes = rewriteTemplateTokensInInput( targetStep.input, {
-			upstreamNodeId,
-			upstreamLoops,
-			upstreamAbility,
-			lastDirectParent,
-			prefix,
-		} );
+		const tokenRes =
+			onlyKind === 'mapping'
+				? { value: targetStep.input, updatedCount: 0 }
+				: rewriteTemplateTokensInInput( targetStep.input, {
+						upstreamNodeId,
+						upstreamLoops,
+						upstreamAbility,
+						lastDirectParent,
+						prefix,
+				  } );
 
 		if ( tokenRes.updatedCount > 0 ) {
 			totalUpdated += tokenRes.updatedCount;

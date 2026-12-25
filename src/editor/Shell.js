@@ -779,12 +779,14 @@ export default function EditorShell( {
 		);
 	}, [] );
 
-	const handleFixLoopMismatches = useCallback(
-		( stepIndex, prefix = '*' ) => {
+	const handleFixStepTemplateLoop = useCallback(
+		( targetStepIndex, upstreamStepIndex, prefix = '*' ) => {
 			setSteps(
 				( prev ) =>
 					rewriteDownstreamLoopReferences( {
-						stepIndex,
+						stepIndex: upstreamStepIndex,
+						targetStepIndex,
+						onlyKind: 'template',
 						steps: prev,
 						edges: latestRef.current.edges,
 						abilities,
@@ -793,6 +795,45 @@ export default function EditorShell( {
 			);
 		},
 		[ abilities ]
+	);
+
+	const handleNavigateLoopMismatch = useCallback(
+		( target ) => {
+			if ( ! target ) {
+				return;
+			}
+			if ( target.kind === 'mapping' ) {
+				if ( 'node' === view ) {
+					const selected = canvasActionsRef.current?.selectEdge?.(
+						target.upstreamNodeId,
+						target.targetNodeId
+					);
+					if ( selected ) {
+						setInspectorOpen( true );
+						setInspectorTab( 'selection' );
+						return;
+					}
+				}
+				setExpandFilter( {
+					stepIndex: target.targetStepIndex,
+					sourceNodeId: target.upstreamNodeId,
+				} );
+				return;
+			}
+			if ( 'node' === view ) {
+				canvasActionsRef.current?.selectStepIndex?.(
+					target.targetStepIndex
+				);
+				setInspectorOpen( true );
+				setInspectorTab( 'selection' );
+			} else {
+				setExpandIoPanel( {
+					stepIndex: target.targetStepIndex,
+					kind: 'input',
+				} );
+			}
+		},
+		[ view ]
 	);
 
 	const handleChangeMappings = useCallback(
@@ -1424,7 +1465,10 @@ export default function EditorShell( {
 							runReport={ runReport }
 							onInitialInputChange={ setInitialInput }
 							onUpdateStep={ handleUpdateStep }
-							onFixLoopMismatches={ handleFixLoopMismatches }
+							onNavigateLoopMismatch={
+								handleNavigateLoopMismatch
+							}
+							onFixStepTemplateLoop={ handleFixStepTemplateLoop }
 							onDuplicateStep={ handleDuplicateStep }
 							onRemoveStep={ handleRemoveStep }
 							onDisconnectEdge={ handleDisconnectEdge }
@@ -1498,6 +1542,7 @@ export default function EditorShell( {
 					onInputChange={ ( stepIndex, input ) =>
 						handleUpdateStep( stepIndex, { input } )
 					}
+					onFixTemplateLoopChoice={ handleFixStepTemplateLoop }
 					onSave={ handleModalSave }
 					saving={ saving }
 				/>

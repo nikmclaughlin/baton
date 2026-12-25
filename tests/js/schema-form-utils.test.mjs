@@ -1419,6 +1419,24 @@ test( 'rewriteDownstreamLoopReferences handles steps.<id> tokens, fan-in isolati
 		'Looped={{steps.s-looped.0.id}}, Whole={{steps.s-looped}}, Plain={{steps.s-plain.id}}'
 	);
 
+	// Scoping with targetStepIndex + onlyKind: 'template' leaves data filter
+	// mappings untouched while updating only the targeted step's templates.
+	const scopedTemplateFix = rewriteDownstreamLoopReferences( {
+		stepIndex: 0,
+		targetStepIndex: 2,
+		onlyKind: 'template',
+		steps,
+		edges,
+		abilities: [ objAbility ],
+		prefix: '0',
+	} );
+	assert.equal( scopedTemplateFix.updatedCount, 1 );
+	assert.equal( scopedTemplateFix.steps[ 2 ].input_mappings[ 0 ].path, 'id' );
+	assert.equal(
+		scopedTemplateFix.steps[ 2 ].input.summary,
+		'Looped={{steps.s-looped.0.id}}, Whole={{steps.s-looped}}, Plain={{steps.s-plain.id}}'
+	);
+
 	// Helper unit assertions for bare path rewrites & canAutoFixLoopMismatch.
 	assert.equal( rewritePathForLoopMismatch( '*', 'stale_loop_prefix' ), '$' );
 	assert.equal(
