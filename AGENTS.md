@@ -239,6 +239,14 @@ tests/
   js/
     dag-graph.test.mjs              # Node unit tests for DAG graph, mappings, and wire validation
     schema-form-utils.test.mjs      # Node unit tests for schema-form-utils.js
+  e2e/
+    global-setup.js                 # Activates Baton, configures permalinks, caches admin auth storageState
+    helpers/wp.js                   # wp-env WP-CLI, REST seed, cleanup, and Studio UI helpers
+    mu-plugins/baton-e2e-fixtures.php # Mounted in env.tests only (hermetic telemetry + deterministic test abilities)
+    specs/                          # 15 Playwright E2E user-flow specs (01..15)
+    README.md                       # E2E tooling rationale, anti-flake rules, and run commands
+scripts/
+  e2e-probe.mjs                     # Ad-hoc authenticated browser probe for agents & devs (`npm run e2e:probe`)
 ```
 
 ## Development commands
@@ -254,6 +262,9 @@ composer install
 npm run check                  # static only (matches php-lint + js CI jobs)
 npx wp-env start               # Docker required
 npm run test:php               # wp-env phpunit
+npx playwright install chromium # one-time browser install for E2E
+npm run test:e2e               # Playwright E2E suite against wp-env :8889 (or :headed / :ui)
+npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --aria # ad-hoc agent browser check
 ```
 
 ### Node/npm environment (local/CI parity)
@@ -285,6 +296,7 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 9. **Runner-filled context fields** — utility abilities mark `run_id`/`workflow_id`/`step_id` input properties with `'x-baton' => 'context'`; the runner injects them when the schema declares them, and `Baton_Schema_Paths::is_context_property()` hides them from mappable paths and editor input UIs. Never ask users to set these fields, and never remove them from the schemas.
 10. **Telemetry lock-step** — any new telemetry payload field must be added in lock-step to the plugin's `build_snapshot()` allow-list, the `baton-telemetry` backend validation allow-list, and the `readme.txt` External Services disclosure — plus the privacy assertion test in `tests/php/Test_Telemetry.php`.
 11. **Diagnostics & guided fixes** — follow the *Diagnostics & Guided Fixes* pattern in [docs/design-principles.md](docs/design-principles.md) (plain-English workflow copy over internal path syntax, link from cause and fix at destination, attach actions inside existing failed-step UI without duplicate banners; wait for a 2nd–3rd structured diagnostic before generalizing `step_report['loop_mismatches']` into a shared `step_report['diagnostics']` shape).
+12. **E2E tests & ad-hoc verification** — Playwright specs live in `tests/e2e/specs/` and target `wp-env`'s `tests` site (`http://localhost:8889`) with deterministic abilities from `tests/e2e/mu-plugins/baton-e2e-fixtures.php`. Write contract-driven specs that fail on real regressions rather than UI copy/CSS tweaks: prefer semantic locators (`getByRole`, `getByLabel`, `data-node-id`, `data-port`), seed setup state with `saveWorkflowViaRest()`, assert observable outcomes (persisted data, HTTP status, executed output), and never use `waitForTimeout()`. For quick ad-hoc verification of UI changes without writing a spec, run `npm run e2e:probe -- --path "<wp-admin-path>" --screenshot /tmp/out.png --aria` (reuses cached admin auth and fails on uncaught `pageerror` / HTTP 5xx).
 
 ## Known gaps / roadmap
 

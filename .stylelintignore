@@ -1,0 +1,5 @@
+build/
+node_modules/
+vendor/
+tests/e2e/report/
+tests/e2e/test-results/

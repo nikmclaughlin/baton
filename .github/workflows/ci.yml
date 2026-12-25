@@ -83,3 +83,50 @@ jobs:
             *) echo "Expected WordPress ${{ matrix.wp }}, got ${actual}" >&2; exit 1 ;;
           esac
       - run: npm run test:php
+
+  e2e:
+    name: e2e (WP ${{ matrix.wp }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        wp: [ '6.9', '7.2' ]
+    env:
+      WP_ENV_CORE: WordPress/WordPress#${{ matrix.wp }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx wp-env start
+      - name: Verify WordPress version
+        run: |
+          actual="$(npx wp-env run tests-cli wp core version | tr -d '\r' | grep -E '^[0-9]+\.[0-9]+' | tail -n 1)"
+          echo "Running Playwright E2E against WordPress ${actual}"
+          case "$actual" in
+            "${{ matrix.wp }}"|"${{ matrix.wp }}."*|"${{ matrix.wp }}-"*) ;;
+            *) echo "Expected WordPress ${{ matrix.wp }}, got ${actual}" >&2; exit 1 ;;
+          esac
+      - run: npm run test:e2e
+
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-wp-${{ matrix.wp }}
+          path: tests/e2e/report
+          retention-days: 14
+
+      - name: Upload Playwright failure traces & screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results-wp-${{ matrix.wp }}
+          path: tests/e2e/test-results
+          retention-days: 14

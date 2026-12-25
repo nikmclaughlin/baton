@@ -7,3 +7,6 @@ node_modules/
 .wp-env.override.json
 release/
 .phpunit.result.cache
+tests/e2e/.auth/
+tests/e2e/report/
+tests/e2e/test-results/
