@@ -109,3 +109,74 @@ function baton_e2e_register_rich_form_ability(): void {
 }
 
 add_action( 'wp_abilities_api_init', 'baton_e2e_register_rich_form_ability', 5 );
+
+/**
+ * Register a complex-schema ability exercising nested objects, enum[] token fields,
+ * repeatable integer[] arrays, and >6 optional fields (ComboboxControl).
+ */
+function baton_e2e_register_complex_schema_ability(): void {
+	if ( ! function_exists( 'wp_register_ability' ) ) {
+		return;
+	}
+
+	wp_register_ability(
+		'baton-test/complex-schema',
+		array(
+			'label'               => 'Complex Schema Echo',
+			'description'         => 'Exercises nested objects, enum arrays, number arrays, and >6 optional fields.',
+			'category'            => 'baton-test',
+			'input_schema'        => array(
+				'type'       => 'object',
+				'required'   => array( 'summary' ),
+				'properties' => array(
+					'summary' => array(
+						'type'        => 'string',
+						'description' => 'Required summary string.',
+					),
+					'tags'    => array(
+						'type'        => 'array',
+						'items'       => array(
+							'type' => 'string',
+							'enum' => array( 'urgent', 'billing', 'vip', 'support' ),
+						),
+						'description' => 'Enum array rendered as FormTokenField.',
+					),
+					'scores'  => array(
+						'type'        => 'array',
+						'items'       => array( 'type' => 'integer' ),
+						'description' => 'Repeatable integer array.',
+					),
+					'author'  => array(
+						'type'       => 'object',
+						'properties' => array(
+							'name' => array( 'type' => 'string' ),
+							'role' => array( 'type' => 'string' ),
+						),
+					),
+					'opt_a'   => array( 'type' => 'string' ),
+					'opt_b'   => array( 'type' => 'string' ),
+					'opt_c'   => array( 'type' => 'string' ),
+					'opt_d'   => array( 'type' => 'string' ),
+					'opt_e'   => array( 'type' => 'string' ),
+					'opt_f'   => array( 'type' => 'string' ),
+					'opt_g'   => array( 'type' => 'string' ),
+				),
+			),
+			'output_schema'       => array(
+				'type'                 => 'object',
+				'additionalProperties' => true,
+			),
+			'execute_callback'    => static function ( $input = null ): array {
+				return is_array( $input ) ? $input : array();
+			},
+			'permission_callback' => static function (): bool {
+				return true;
+			},
+			'meta'                => array(
+				'show_in_rest' => false,
+			),
+		)
+	);
+}
+
+add_action( 'wp_abilities_api_init', 'baton_e2e_register_complex_schema_ability', 5 );

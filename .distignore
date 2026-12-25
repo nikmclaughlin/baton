@@ -29,6 +29,7 @@
 /phpunit.xml.dist
 /playwright.config.js
 /eslint.config.cjs
+/.stylelintignore
 /solo.yml
 /.nvmrc
 /.wp-env.json

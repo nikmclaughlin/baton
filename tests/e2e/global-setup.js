@@ -23,8 +23,10 @@ module.exports = async function globalSetup() {
 		);
 	}
 
-	// Ensure Baton is active (runs DB table install) and pretty permalinks are enabled for /wp-json/.
+	// Ensure Baton is active (runs DB table install), MCP Adapter starts inactive for default tests,
+	// and pretty permalinks are enabled for /wp-json/.
 	wpCli( [ 'plugin', 'activate', 'baton' ] );
+	wpCli( [ 'plugin', 'deactivate', 'mcp-adapter' ], { allowFailure: true } );
 	wpCli( [ 'rewrite', 'structure', '/%postname%/', '--hard' ] );
 
 	fs.mkdirSync( AUTH_DIR, { recursive: true } );

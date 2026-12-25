@@ -29,8 +29,9 @@ npx wp-env start
 | **Step-by-step debugger** (Playwright Inspector) | `npm run test:e2e:debug` |
 | Run a single flow (headless or headed) | `npx playwright test 03-chaining --headed` |
 | Open the last HTML report | `npm run test:e2e:report` |
+| **Ad-hoc browser probe** (for quick UI/agent checks) | `npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --screenshot /tmp/studio.png --aria` |
 
-## Covered core user flows
+## Covered core user flows (15 specs / 23 tests)
 
 1. **`01-workflow-lifecycle.spec.js`** — Empty list → Add Workflow → missing-title validation → REST save + URL transition + registered ability slug → reload persistence → list search filtering → Danger Zone delete + confirmation notice.
 2. **`02-canvas-and-stack-views.spec.js`** — Node canvas Ability Inserter search & click-to-add, Options menu blank step, Undo/Redo, Auto-arrange & Zoom controls, lossless sync to Stack view, step reordering, and persisted view preference.
@@ -42,3 +43,15 @@ npx wp-env start
 8. **`08-error-handling-and-nested-workflows.spec.js`** — Failing-step Console diagnostics (auto-expanded error + downstream halt) and nested workflow execution (`baton/workflow-{childId}` registered across requests and invoked inside a parent workflow).
 9. **`09-external-channels-rest-and-cli.spec.js`** — External execution opt-in gating (404 / CLI rejection by default), enabling REST API & WP-CLI toggles in Editor Inspector, executing via core `/wp-json/wp-abilities/v1/.../run` and real `wp baton list|info|run`, verifying `"External run"` audit logs in Saved Values & Logs, and re-gating on disable.
 10. **`10-command-palette-and-telemetry-ui.spec.js`** — Launching and auto-running a workflow from WordPress's Command Palette (`Cmd/Ctrl+K` → redirect → auto-run → `"Palette run"` log), plus Telemetry consent banner scoping (list screen only) and persistent On/Off toggle.
+11. **`11-canvas-authoring-and-layout.spec.js`** — Real canvas authoring: Step Duplicate, pointer-drag forward wiring, Inspector `"Disconnect wire"` & edge hover `×` disconnect, keyboard `Shift+Alt+Arrow` node nudging + `_baton_editor_layout` reload persistence, indestructible `input` node, and deleting the last step resetting cleanly to a fresh blank step.
+12. **`12-permissions-and-mcp-channel.spec.js`** — Non-admin (`subscriber`) lockout across admin screens, `/baton/v1/*`, exposed `/wp-abilities/v1/.../run`, and Command Palette; inactive-adapter MCP UI state; **and** real `WordPress/mcp-adapter` `v0.7.4` integration over `/wp-json/mcp/mcp-adapter-default-server` (`initialize` → `tools/list` → non-admin hiding → `tools/call` → `"MCP run"` audit log → disable cleanup).
+13. **`13-loop-runtime-diagnostics-and-templates.spec.js`** — Runtime failed-run loop diagnostics in Console → jump to Data Filter → quick-fix → green re-run; plus string-template `{{...}}` loop mismatch (`StepLoopWarning` `"Each item"`) and turning a loop OFF (`"Use single result"`).
+14. **`14-complex-schemas-and-scalars.spec.js`** — Nested object fieldsets, `enum[]` `FormTokenField`, repeatable `integer[]` arrays, `> 6` optional fields `ComboboxControl`, multi-ancestor + `\{{` escaped + untouched non-Baton braces templating, scalar ability chaining (`baton-test/uppercase`), and `"Overridden by filter"` precedence indicator.
+15. **`15-migration-multisink-and-console-ux.spec.js`** — Missing-table recovery via `Baton_Migration_Notice` one-click migration + post-migration `baton/save-output`, multi-sink `{ [step_id]: output }` REST output + non-blocking disconnected-step save warnings, List table `"Run"` link (`#aw-run-panel`), and Console Copy/Clear UX.
+
+## Anti-flake conventions
+
+- Assert **user-observable contracts** (persisted DB state, HTTP status codes, executed step outputs, accessible labels/roles) rather than brittle internal CSS structure or exact transient copy.
+- Never use `page.waitForTimeout()` — rely on Playwright's auto-waiting assertions (`expect(locator).toBeVisible()`, `toContainText()`, `toHaveCount()`).
+- Seed prerequisite workflows via `saveWorkflowViaRest()` when testing downstream behavior so specs stay fast and focused on one user flow.
+- CI runs the full suite against both **WordPress 6.9** and **WordPress 7.2** and uploads the HTML report (`playwright-report-wp-*`) on every run.
