@@ -202,7 +202,7 @@ final class Baton_Workflow_CPT {
 			return array();
 		}
 
-		return array_values( array_intersect( $stored, self::AVAILABLE_SURFACES ) );
+		return self::sanitize_surfaces( $stored );
 	}
 
 	/**
@@ -331,20 +331,12 @@ final class Baton_Workflow_CPT {
 	 */
 	public static function prune_layout( array $layout, array $definition ): array {
 		$valid = array( 'input' => true );
+		$steps = is_array( $definition['steps'] ?? null ) ? $definition['steps'] : array();
 
-		foreach ( ( $definition['steps'] ?? array() ) as $index => $step ) {
-			if ( ! is_array( $step ) ) {
-				continue;
-			}
-			$stable = isset( $step['id'] ) && is_string( $step['id'] )
-				? substr( sanitize_key( $step['id'] ), 0, 40 )
-				: '';
-			// Accept both the stable id and the index fallback; the JS side
-			// may fall back to 'step-N' when stable ids collide.
+		$resolved = Baton_Workflow_Graph::resolve_step_ids( $steps );
+		foreach ( $resolved['ids_by_index'] as $index => $node_id ) {
+			$valid[ $node_id ]         = true;
 			$valid[ 'step-' . $index ] = true;
-			if ( '' !== $stable ) {
-				$valid[ $stable ] = true;
-			}
 		}
 
 		return array_intersect_key( $layout, $valid );
@@ -415,11 +407,12 @@ final class Baton_Workflow_CPT {
 			);
 
 			// Stable editor/graph node id (optional on legacy definitions).
-			// Sanitized string, length-capped, never colliding with 'input'.
+			// Store the deduplicated resolved ID so persisted step IDs always
+			// agree with sanitized edges and input_mappings.
 			if ( isset( $step['id'] ) && is_string( $step['id'] ) ) {
-				$step_id = Baton_Workflow_Graph::sanitize_node_id( $step['id'] );
-				if ( '' !== $step_id && Baton_Workflow_Graph::INPUT_NODE_ID !== $step_id ) {
-					$clean_step['id'] = $step_id;
+				$raw_step_id = Baton_Workflow_Graph::sanitize_node_id( $step['id'] );
+				if ( '' !== $raw_step_id && Baton_Workflow_Graph::INPUT_NODE_ID !== $raw_step_id && '' !== $own_step_id ) {
+					$clean_step['id'] = $own_step_id;
 				}
 			}
 

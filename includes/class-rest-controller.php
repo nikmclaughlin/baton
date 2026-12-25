@@ -218,8 +218,12 @@ final class Baton_Rest_Controller {
 
 		if ( true === $wp_rest_auth_cookie ) {
 			$nonce = $request->get_header( 'X-WP-Nonce' );
+			if ( ! is_string( $nonce ) || '' === $nonce ) {
+				$param_nonce = $request->get_param( '_wpnonce' );
+				$nonce       = is_string( $param_nonce ) ? $param_nonce : '';
+			}
 
-			if ( ! $nonce || ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
+			if ( '' === $nonce || ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
 				return new WP_Error(
 					'rest_cookie_invalid_nonce',
 					__( 'Invalid or missing REST nonce.', 'baton' ),
@@ -347,16 +351,20 @@ final class Baton_Rest_Controller {
 			$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $initial_param );
 		} elseif ( is_string( $initial_param ) && '' !== $initial_param ) {
 			$initial = json_decode( $initial_param, true );
-			if ( null === $initial && JSON_ERROR_NONE !== json_last_error() ) {
+			if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $initial ) ) {
 				return new WP_Error(
 					'baton_rest_invalid_input',
 					__( 'Invalid workflow input JSON.', 'baton' ),
 					array( 'status' => 400 )
 				);
 			}
-			if ( is_array( $initial ) ) {
-				$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $initial );
-			}
+			$definition['initial_input'] = Baton_Input_Sanitizer::sanitize_input_array( $initial );
+		} elseif ( null !== $initial_param && '' !== $initial_param ) {
+			return new WP_Error(
+				'baton_rest_invalid_input',
+				__( 'Invalid workflow input JSON.', 'baton' ),
+				array( 'status' => 400 )
+			);
 		}
 
 		$trigger_param = $request->get_param( 'trigger' );

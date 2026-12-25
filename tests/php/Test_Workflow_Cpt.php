@@ -443,4 +443,62 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 		$this->assertSame( array(), $default['steps'] );
 	}
 
+	public function test_get_surfaces_handles_corrupt_entries_and_deduplicates(): void {
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
+		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
+
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'  => Baton_Workflow_CPT::POST_TYPE,
+				'post_title' => 'Corrupt Surfaces',
+			)
+		);
+
+		update_post_meta(
+			$post_id,
+			Baton_Workflow_CPT::META_SURFACES,
+			array( 'rest', array( 'nested' ), new stdClass(), 'rest', 'cli' )
+		);
+
+		$this->assertSame( array( 'rest', 'cli' ), Baton_Workflow_CPT::get_surfaces( $post_id ) );
+
+		wp_delete_post( $post_id, true );
+	}
+
+	public function test_sanitize_definition_deduplicates_colliding_step_ids(): void {
+		$sanitized = Baton_Workflow_CPT::sanitize_definition(
+			array(
+				'steps' => array(
+					array(
+						'id'      => 's-dup',
+						'ability' => 'baton-test/echo',
+						'input'   => array(),
+					),
+					array(
+						'id'      => 's-dup',
+						'ability' => 'baton-test/echo',
+						'input'   => array(),
+					),
+				),
+				'edges' => array(
+					array(
+						'source' => 's-dup',
+						'target' => 'step-1',
+					),
+				),
+			)
+		);
+
+		$this->assertSame( 's-dup', $sanitized['steps'][0]['id'] ?? null );
+		$this->assertSame( 'step-1', $sanitized['steps'][1]['id'] ?? null );
+		$this->assertCount( 1, $sanitized['edges'] );
+	}
+
+	public function test_parse_workflow_ability_id_requires_strict_positive_digits(): void {
+		$this->assertSame( 42, Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-42' ) );
+		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-42-helper' ) );
+		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-42abc' ) );
+		$this->assertNull( Baton_Workflow_Abilities::parse_workflow_ability_id( 'baton/workflow-042' ) );
+	}
+
 }

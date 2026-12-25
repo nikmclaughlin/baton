@@ -17,16 +17,51 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Baton_Schema_Paths {
 
 	/**
+	 * Extract the primary non-null JSON Schema type from a schema fragment.
+	 *
+	 * @param array<string, mixed> $schema Schema fragment.
+	 * @return string|null
+	 */
+	private static function primary_type( array $schema ): ?string {
+		$type = $schema['type'] ?? null;
+
+		if ( is_string( $type ) && '' !== $type ) {
+			return $type;
+		}
+
+		if ( is_array( $type ) ) {
+			$first = null;
+			foreach ( $type as $candidate ) {
+				if ( ! is_string( $candidate ) || '' === $candidate ) {
+					continue;
+				}
+				if ( null === $first ) {
+					$first = $candidate;
+				}
+				if ( 'null' !== $candidate ) {
+					return $candidate;
+				}
+			}
+			return $first;
+		}
+
+		return null;
+	}
+
+	/**
 	 * Human-readable type label from a JSON schema type.
 	 *
 	 * @param array<string, mixed> $schema Schema fragment.
 	 * @return string
 	 */
 	public static function type_label( array $schema ): string {
-		$type = $schema['type'] ?? '';
-
-		if ( is_array( $type ) ) {
-			$type = $type[0] ?? 'string';
+		$type = self::primary_type( $schema );
+		if ( null === $type ) {
+			if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
+				$type = 'array';
+			} elseif ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && ! empty( $schema['properties'] ) ) {
+				$type = 'object';
+			}
 		}
 
 		switch ( $type ) {
@@ -58,9 +93,9 @@ final class Baton_Schema_Paths {
 			return 'single_value';
 		}
 
-		$type = $schema['type'] ?? null;
+		$type = self::primary_type( $schema );
 
-		if ( 'array' === $type ) {
+		if ( 'array' === $type || ( null === $type && isset( $schema['items'] ) && is_array( $schema['items'] ) ) ) {
 			return 'array';
 		}
 
@@ -162,8 +197,6 @@ final class Baton_Schema_Paths {
 	 */
 	public static function input_target_catalog( array $schema ): array {
 		if ( Baton_Input_Mapper::is_scalar_input_schema( $schema ) ) {
-			$type = Baton_Input_Mapper::get_scalar_type( $schema );
-
 			return array(
 				'targets'    => array(),
 				'selectable' => false,
@@ -171,13 +204,13 @@ final class Baton_Schema_Paths {
 					'label' => sprintf(
 						/* translators: %s: type name e.g. Integer */
 						__( '%s — entire input', 'baton' ),
-						ucfirst( $type )
+						self::type_label( $schema )
 					),
 				),
 			);
 		}
 
-		$targets = self::get_paths( $schema );
+		$targets = self::get_paths( $schema, false );
 
 		return array(
 			'targets'    => $targets,
@@ -240,12 +273,13 @@ final class Baton_Schema_Paths {
 	 * leaf subproperties (e.g. "order.id", "order.customer.email") so the
 	 * editor can offer subproperty selection in data filter dropdowns.
 	 *
-	 * @param array<string, mixed> $schema JSON schema fragment.
+	 * @param array<string, mixed> $schema            JSON schema fragment.
+	 * @param bool                 $include_wildcards Whether to descend into array items with `*` wildcards.
 	 * @return array<int, array{value: string, label: string}>
 	 */
-	public static function get_paths( array $schema ): array {
+	public static function get_paths( array $schema, bool $include_wildcards = true ): array {
 		$paths = array();
-		self::collect_paths( $schema, '', $paths, 0 );
+		self::collect_paths( $schema, '', $paths, 0, $include_wildcards );
 		return $paths;
 	}
 
@@ -257,24 +291,23 @@ final class Baton_Schema_Paths {
 	/**
 	 * Recursive helper for get_paths().
 	 *
-	 * @param array<string, mixed>                            $schema Schema fragment.
-	 * @param string                                          $prefix Dot-path prefix built so far.
-	 * @param array<int, array{value: string, label: string}> $paths  Collected paths (by-reference).
-	 * @param int                                             $depth  Current recursion depth.
+	 * @param array<string, mixed>                            $schema            Schema fragment.
+	 * @param string                                          $prefix            Dot-path prefix built so far.
+	 * @param array<int, array{value: string, label: string}> $paths             Collected paths (by-reference).
+	 * @param int                                             $depth             Current recursion depth.
+	 * @param bool                                            $include_wildcards Whether to emit `*` array-item wildcard paths.
 	 */
-	private static function collect_paths( array $schema, string $prefix, array &$paths, int $depth ): void {
+	private static function collect_paths( array $schema, string $prefix, array &$paths, int $depth, bool $include_wildcards = true ): void {
 		if ( $depth >= self::MAX_PATH_DEPTH ) {
 			return;
 		}
 
-		$type = $schema['type'] ?? null;
-		if ( is_array( $type ) ) {
-			$type = $type[0] ?? null;
-		}
+		$type     = self::primary_type( $schema );
+		$is_array = 'array' === $type || ( null === $type && isset( $schema['items'] ) && is_array( $schema['items'] ) );
 
 		// Array: descend into items with a wildcard "*" so the runtime
 		// can pluck a subproperty from every element.
-		if ( 'array' === $type && isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
+		if ( $include_wildcards && $is_array && isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
 			$item_prefix = '' !== $prefix ? $prefix . '.*' : '*';
 
 			// Emit the bare wildcard path (e.g. "orders.*") so the user can
@@ -285,7 +318,7 @@ final class Baton_Schema_Paths {
 				'type'  => 'array',
 			);
 
-			self::collect_paths( $schema['items'], $item_prefix, $paths, $depth + 1 );
+			self::collect_paths( $schema['items'], $item_prefix, $paths, $depth + 1, $include_wildcards );
 			return;
 		}
 
@@ -304,9 +337,9 @@ final class Baton_Schema_Paths {
 			}
 
 			$path      = '' !== $prefix ? $prefix . '.' . (string) $key : (string) $key;
-			$prop_type = $prop_schema['type'] ?? null;
-			if ( is_array( $prop_type ) ) {
-				$prop_type = $prop_type[0] ?? null;
+			$prop_type = self::primary_type( $prop_schema );
+			if ( null === $prop_type && isset( $prop_schema['items'] ) && is_array( $prop_schema['items'] ) ) {
+				$prop_type = 'array';
 			}
 
 			$paths[] = array(
@@ -316,10 +349,10 @@ final class Baton_Schema_Paths {
 			);
 
 			$has_properties = isset( $prop_schema['properties'] ) && is_array( $prop_schema['properties'] ) && ! empty( $prop_schema['properties'] );
-			$has_items      = 'array' === $prop_type && isset( $prop_schema['items'] ) && is_array( $prop_schema['items'] );
+			$has_items      = $include_wildcards && 'array' === $prop_type && isset( $prop_schema['items'] ) && is_array( $prop_schema['items'] );
 
 			if ( 'object' === $prop_type || $has_properties || $has_items ) {
-				self::collect_paths( $prop_schema, $path, $paths, $depth + 1 );
+				self::collect_paths( $prop_schema, $path, $paths, $depth + 1, $include_wildcards );
 			}
 		}
 	}

@@ -115,10 +115,10 @@ final class Baton_Log_Ability {
 		$message = $data['message'] ?? '';
 
 		if ( ! is_string( $message ) ) {
-			$message = (string) wp_json_encode( $message );
+			$message = is_scalar( $message ) ? (string) $message : '';
 		}
 
-		$headline = trim( $message );
+		$headline = sanitize_text_field( $message );
 		if ( '' === $headline ) {
 			return new WP_Error(
 				'baton_log_message_required',
@@ -135,7 +135,7 @@ final class Baton_Log_Ability {
 			Baton_Saved_Values::KIND_LOG,
 			Baton_Utility_Abilities::workflow_id_from( $data ),
 			Baton_Utility_Abilities::context_from( $data, 'run_id' ),
-			sanitize_text_field( $headline ),
+			$headline,
 			$stored,
 			Baton_Utility_Abilities::context_from( $data, 'step_id' )
 		);

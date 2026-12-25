@@ -671,4 +671,46 @@ class Test_CLI_Execution extends WP_UnitTestCase {
 		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::unregister' );
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 	}
+
+	public function test_run_rejects_empty_array_empty_flags_and_malformed_ids_and_accepts_numeric_key_object(): void {
+		$this->expect_save_time_ability_notices();
+
+		$post_id    = $this->create_published_workflow( 'CLI strict input', array( 'cli' ) );
+		$empty_file = $this->temp_input_file( '   ' );
+		$cli        = new Baton_CLI();
+
+		// Empty JSON array [], empty --input, boolean --input, empty --input-file must all fail.
+		$bad_cases = array(
+			array( 'input' => '[]' ),
+			array( 'input' => '' ),
+			array( 'input' => true ),
+			array( 'input-file' => $empty_file ),
+		);
+		foreach ( $bad_cases as $assoc ) {
+			$this->catch_cli_exit(
+				static function () use ( $cli, $post_id, $assoc ) {
+					$cli->run( array( (string) $post_id ), $assoc );
+				}
+			);
+		}
+		$this->assertCount( 4, WP_CLI::messages( 'error' ) );
+
+		// Malformed positional IDs (-N, Nabc) must not resolve to positive workflow IDs.
+		WP_CLI::reset();
+		foreach ( array( '-' . $post_id, $post_id . 'abc' ) as $bad_id ) {
+			$this->catch_cli_exit(
+				static function () use ( $cli, $bad_id ) {
+					$cli->run( array( $bad_id ), array() );
+				}
+			);
+		}
+		$this->assertCount( 2, WP_CLI::messages( 'error' ) );
+
+		// Valid JSON object with numeric string key {"0":"a"} must be accepted.
+		WP_CLI::reset();
+		$cli->run( array( (string) $post_id ), array( 'input' => '{"0":"a"}' ) );
+		$rows = Baton_Saved_Values::rows_for_workflow( $post_id );
+		$this->assertCount( 1, $rows );
+		$this->assertSame( array( 'a' ), $rows[0]['value']['input'] );
+	}
 }

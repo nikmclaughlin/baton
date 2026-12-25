@@ -329,7 +329,7 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			$path   = $mapping['path'] ?? '';
+			$path   = isset( $mapping['path'] ) ? self::sanitize_path( (string) $mapping['path'] ) : '';
 			$source = $mapping['source'] ?? 'previous';
 
 			if ( '' === $path ) {

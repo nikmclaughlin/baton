@@ -465,4 +465,14 @@ class Test_Saved_Values extends WP_UnitTestCase {
 		Baton_Saved_Values::install(); // resets the cache and recreates the table.
 		$this->assertTrue( Baton_Saved_Values::table_exists() );
 	}
+
+	public function test_unencodable_value_fails_loud_and_invalid_null_casing_falls_back_to_string(): void {
+		$failed = Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-nan', 'bad', NAN, '' );
+		$this->assertNull( $failed['id'] );
+
+		$decode = new ReflectionMethod( Baton_Saved_Values::class, 'decode_value' );
+		$decode->setAccessible( true );
+		$this->assertNull( $decode->invoke( null, 'null' ) );
+		$this->assertSame( 'NULL', $decode->invoke( null, 'NULL' ) );
+	}
 }

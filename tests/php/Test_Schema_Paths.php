@@ -376,4 +376,35 @@ class Test_Schema_Paths extends WP_UnitTestCase {
 		$values = array_column( Baton_Schema_Paths::get_paths( $schema ), 'value' );
 		$this->assertContains( 'run_id', $values );
 	}
+
+	public function test_nullable_union_types_and_input_target_wildcard_exclusion(): void {
+		$nullable_int = array( 'type' => array( 'null', 'integer' ) );
+		$this->assertSame( 'Integer', Baton_Schema_Paths::type_label( $nullable_int ) );
+
+		$nullable_array = array(
+			'type'  => array( 'null', 'array' ),
+			'items' => array(
+				'type'       => 'object',
+				'properties' => array(
+					'id' => array( 'type' => 'integer' ),
+				),
+			),
+		);
+		$this->assertSame( 'array', Baton_Schema_Paths::io_kind( $nullable_array ) );
+		$this->assertSame( 'Array', Baton_Schema_Paths::type_label( $nullable_array ) );
+		$output_paths = array_column( Baton_Schema_Paths::get_output_paths( $nullable_array ), 'value' );
+		$this->assertContains( '*.id', $output_paths );
+
+		// Input target catalog must not emit unsanitizable `*` wildcard paths.
+		$input_schema = array(
+			'type'       => 'object',
+			'properties' => array(
+				'orders' => $nullable_array,
+			),
+		);
+		$targets      = array_column( Baton_Schema_Paths::input_target_catalog( $input_schema )['targets'], 'value' );
+		$this->assertContains( 'orders', $targets );
+		$this->assertNotContains( 'orders.*', $targets );
+		$this->assertNotContains( 'orders.*.id', $targets );
+	}
 }

@@ -69,9 +69,10 @@ final class Baton_Run_Viewer {
 		$result = self::handle_action( $action, $workflow_id, $value_id, $run_id, $nonce );
 
 		if ( is_wp_error( $result ) ) {
+			$redirect_workflow_id = 'baton_viewer_workflow_not_found' === $result->get_error_code() ? 0 : $workflow_id;
 			self::redirect_to_editor(
-				$workflow_id,
-				array( 'error' => rawurlencode( $result->get_error_message() ) )
+				$redirect_workflow_id,
+				array( 'error' => sanitize_key( (string) $result->get_error_code() ) )
 			);
 		}
 
@@ -513,11 +514,11 @@ final class Baton_Run_Viewer {
 	 */
 	private static function redirect_to_editor( int $workflow_id, array $extra ): void {
 		$args = array(
-			'page'   => Baton_Admin::PAGE_SLUG,
-			'action' => 'edit',
+			'page' => Baton_Admin::PAGE_SLUG,
 		);
 
 		if ( $workflow_id > 0 ) {
+			$args['action']      = 'edit';
 			$args['workflow_id'] = $workflow_id;
 		}
 

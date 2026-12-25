@@ -815,23 +815,24 @@ final class Baton_Telemetry {
 			return $shapes;
 		}
 
-		$post_ids = get_posts(
+		$posts = get_posts(
 			array(
 				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
 				'post_status'            => array( 'publish', 'draft' ),
-				'fields'                 => 'ids',
 				'posts_per_page'         => -1,
 				'no_found_rows'          => true,
 				'suppress_filters'       => true,
-				'update_post_meta_cache' => false,
 				'update_post_term_cache' => false,
 			)
 		);
 
 		$total_steps = 0;
 
-		foreach ( $post_ids as $post_id ) {
-			$post_id    = (int) $post_id;
+		foreach ( $posts as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
+			$post_id    = (int) $post->ID;
 			$definition = Baton_Workflow_CPT::get_definition( $post_id );
 			$steps      = isset( $definition['steps'] ) && is_array( $definition['steps'] ) ? $definition['steps'] : array();
 
@@ -866,7 +867,7 @@ final class Baton_Telemetry {
 				}
 			}
 
-			if ( 'publish' === get_post_status( $post_id ) ) {
+			if ( 'publish' === $post->post_status ) {
 				foreach ( Baton_Workflow_CPT::get_surfaces( $post_id ) as $surface ) {
 					if ( isset( $shapes['exposed_by_channel'][ $surface ] ) ) {
 						++$shapes['exposed_by_channel'][ $surface ];
