@@ -174,8 +174,17 @@ final class Baton_Admin {
 		echo '<div class="wrap baton-wrap baton-edit baton-edit--studio">';
 		echo '<h1 class="screen-reader-text">' . esc_html( $page_title ) . '</h1>';
 
+		$used_slugs = array();
+		if ( isset( $definition['steps'] ) && is_array( $definition['steps'] ) ) {
+			foreach ( $definition['steps'] as $step ) {
+				if ( is_array( $step ) && isset( $step['ability'] ) && is_string( $step['ability'] ) && '' !== $step['ability'] ) {
+					$used_slugs[] = $step['ability'];
+				}
+			}
+		}
+
 		echo '<script type="application/json" id="baton-abilities-data">';
-		echo self::encode_inline_json( Baton_Ability_Catalog::get_all(), '[]' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
+		echo self::encode_inline_json( Baton_Ability_Catalog::get_editor_bootstrap( $used_slugs ), '[]' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
 		echo '</script>';
 		echo '<script type="application/json" id="baton-definition-data">';
 		echo self::encode_inline_json( $definition ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON_HEX_TAG | JSON_HEX_AMP encoded for inline script.
@@ -202,6 +211,7 @@ final class Baton_Admin {
 			'restRoot'               => Baton_Rest_Controller::save_url(),
 			'runUrl'                 => $post_id > 0 ? Baton_Rest_Controller::run_url( $post_id ) : '',
 			'viewerUrl'              => $post_id > 0 ? Baton_Rest_Controller::viewer_url( $post_id ) : '',
+			'abilityDetailUrl'       => Baton_Rest_Controller::ability_detail_url(),
 			'abilitiesRestBase'      => rest_url( 'wp-abilities/v1/abilities/' ),
 			'restNonce'              => wp_create_nonce( 'wp_rest' ),
 			'autoRunPalette'         => $auto_run_palette,

@@ -117,10 +117,11 @@ final class Baton_Schema_Paths {
 	/**
 	 * Short summary for step node chips.
 	 *
-	 * @param array<string, mixed> $schema Input or output schema.
+	 * @param array<string, mixed>                                 $schema            Input or output schema.
+	 * @param array<int, array{value: string, label: string}>|null $precomputed_paths Optional precomputed paths from get_paths() / output_path_catalog() to avoid a redundant walk.
 	 * @return array{kind: string, type_label: string, summary: string}
 	 */
-	public static function io_summary( array $schema ): array {
+	public static function io_summary( array $schema, ?array $precomputed_paths = null ): array {
 		$kind       = self::io_kind( $schema );
 		$type_label = self::type_label( $schema );
 
@@ -133,7 +134,8 @@ final class Baton_Schema_Paths {
 		}
 
 		if ( 'array' === $kind ) {
-			$paths   = self::get_paths( $schema );
+			// Preview needs at most 3 labels plus a 4th item to detect truncation ("…").
+			$paths   = null !== $precomputed_paths ? $precomputed_paths : self::get_paths( $schema, true, 4 );
 			$preview = self::preview_keys( array_column( $paths, 'label' ), 3 );
 
 			return array(
@@ -269,11 +271,17 @@ final class Baton_Schema_Paths {
 	 *
 	 * @param array<string, mixed> $schema            JSON schema fragment.
 	 * @param bool                 $include_wildcards Whether to descend into array items with `*` wildcards.
+	 * @param int                  $max_paths         Maximum paths to collect (capped at MAX_PATHS).
 	 * @return array<int, array{value: string, label: string}>
 	 */
-	public static function get_paths( array $schema, bool $include_wildcards = true ): array {
+	public static function get_paths( array $schema, bool $include_wildcards = true, int $max_paths = self::MAX_PATHS ): array {
+		$limit = max( 0, min( self::MAX_PATHS, $max_paths ) );
+		if ( 0 === $limit ) {
+			return array();
+		}
+
 		$paths = array();
-		self::collect_paths( $schema, '', $paths, 0, $include_wildcards );
+		self::collect_paths( $schema, '', $paths, 0, $include_wildcards, $limit );
 		return $paths;
 	}
 
@@ -295,9 +303,10 @@ final class Baton_Schema_Paths {
 	 * @param array<int, array{value: string, label: string}> $paths             Collected paths (by-reference).
 	 * @param int                                             $depth             Current recursion depth.
 	 * @param bool                                            $include_wildcards Whether to emit `*` array-item wildcard paths.
+	 * @param int                                             $max_paths         Maximum total paths to collect before stopping early.
 	 */
-	private static function collect_paths( array $schema, string $prefix, array &$paths, int $depth, bool $include_wildcards = true ): void {
-		if ( $depth >= self::MAX_PATH_DEPTH || count( $paths ) >= self::MAX_PATHS ) {
+	private static function collect_paths( array $schema, string $prefix, array &$paths, int $depth, bool $include_wildcards = true, int $max_paths = self::MAX_PATHS ): void {
+		if ( $depth >= self::MAX_PATH_DEPTH || count( $paths ) >= $max_paths ) {
 			return;
 		}
 
@@ -317,7 +326,7 @@ final class Baton_Schema_Paths {
 				'type'  => 'array',
 			);
 
-			self::collect_paths( $schema['items'], $item_prefix, $paths, $depth + 1, $include_wildcards );
+			self::collect_paths( $schema['items'], $item_prefix, $paths, $depth + 1, $include_wildcards, $max_paths );
 			return;
 		}
 
@@ -326,7 +335,7 @@ final class Baton_Schema_Paths {
 		}
 
 		foreach ( $schema['properties'] as $key => $prop_schema ) {
-			if ( count( $paths ) >= self::MAX_PATHS ) {
+			if ( count( $paths ) >= $max_paths ) {
 				break;
 			}
 			if ( ! is_array( $prop_schema ) ) {
@@ -347,11 +356,15 @@ final class Baton_Schema_Paths {
 				'type'  => is_string( $prop_type ) ? $prop_type : 'string',
 			);
 
+			if ( count( $paths ) >= $max_paths ) {
+				break;
+			}
+
 			$has_properties = isset( $prop_schema['properties'] ) && is_array( $prop_schema['properties'] ) && ! empty( $prop_schema['properties'] );
 			$has_items      = $include_wildcards && 'array' === $prop_type && isset( $prop_schema['items'] ) && is_array( $prop_schema['items'] );
 
 			if ( 'object' === $prop_type || $has_properties || $has_items ) {
-				self::collect_paths( $prop_schema, $path, $paths, $depth + 1, $include_wildcards );
+				self::collect_paths( $prop_schema, $path, $paths, $depth + 1, $include_wildcards, $max_paths );
 			}
 		}
 	}
