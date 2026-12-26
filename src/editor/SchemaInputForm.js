@@ -1368,12 +1368,14 @@ export default function SchemaInputForm( {
 	const contextKey = `${ stepIndex }::${ ability?.slug || '' }`;
 	const lastContextRef = useRef( contextKey );
 	const lastCommittedRef = useRef( value );
+	const userChoseModeRef = useRef( false );
 
 	// Reset mode & draft when switching steps or changing the selected ability.
 	useEffect( () => {
 		if ( contextKey !== lastContextRef.current ) {
 			lastContextRef.current = contextKey;
 			lastCommittedRef.current = value;
+			userChoseModeRef.current = false;
 			const nextCanForm =
 				canUseFormMode( ability ) &&
 				( Boolean( ability?.input_is_scalar ) ||
@@ -1385,6 +1387,17 @@ export default function SchemaInputForm( {
 			return;
 		}
 
+		// Promote from initial fallback Raw JSON into Form mode once a lazily
+		// hydrated ability finishes loading its schema (unless the user chose Raw JSON).
+		if (
+			! userChoseModeRef.current &&
+			mode === 'json' &&
+			valueCompatibleWithForm &&
+			! jsonError
+		) {
+			setMode( 'form' );
+		}
+
 		// Sync draft when step.input changes externally (e.g. from modal ↔ inspector).
 		if ( value !== lastCommittedRef.current ) {
 			lastCommittedRef.current = value;
@@ -1392,7 +1405,15 @@ export default function SchemaInputForm( {
 			setJsonError( false );
 			onJsonErrorChange?.( false );
 		}
-	}, [ contextKey, value, ability, onJsonErrorChange ] );
+	}, [
+		contextKey,
+		value,
+		ability,
+		mode,
+		valueCompatibleWithForm,
+		jsonError,
+		onJsonErrorChange,
+	] );
 
 	const graphContext = useMemo(
 		() =>
@@ -1508,9 +1529,11 @@ export default function SchemaInputForm( {
 			if ( ! isScalar && ! isFormCompatibleObjectValue( value ) ) {
 				return;
 			}
+			userChoseModeRef.current = true;
 			setMode( 'form' );
 			return;
 		}
+		userChoseModeRef.current = true;
 		setJsonDraft( formatStepInput( value, ability ) );
 		setJsonError( false );
 		onJsonErrorChange?.( false );
