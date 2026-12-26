@@ -35,6 +35,17 @@ npm run perf:compare -- tests/perf/baselines/pre-10wh.json tests/perf/results/la
 npm run perf:compare -- tests/perf/baselines/pre-10wh.json tests/perf/results/latest.json --enforce-budgets
 ```
 
+## Baseline Maintenance Policy
+
+`tests/perf/baselines/latest.json` anchors the checked-in Tier A structural floor and provides a fast local reference snapshot. Update it sparingly so gradual regressions cannot hide behind frequent refreshes:
+
+- **Update after major performance sweeps:** Lock in the new floor once a multi-PR perf push lands so future work cannot silently give back those gains.
+- **Update on minor/major releases (`X.Y.0`), not patch releases (`X.Y.Z`):** Refresh `latest.json` only after comparing the release candidate against the previous tag via `baseline_ref` and confirming no regressions.
+- **Update when the benchmark environment or harness changes:** Refresh when bumping the WordPress version in `.wp-env.json`, changing the default theme, or adding/changing journeys so comparisons stay apples-to-apples.
+- **Do not update on routine PRs or a fixed calendar schedule:** Repeated small refreshes mask cumulative drift.
+- **Avoid accumulating named baseline files:** Rely on git history and GitHub Actions' 90-day release artifacts for past snapshots; keep only `latest.json` plus rare milestone references (such as `pre-10wh.json`).
+- **Use `baseline_ref` in CI for Tier B timing comparisons:** Wall-clock timings depend on runner hardware and WP version, so compare release candidates against the previous tag on the same runner VM rather than trusting cross-machine Tier B diffs against `latest.json`.
+
 ## CI Usage
 
 `.github/workflows/perf.yml` does **not** run on pull requests. Trigger it manually via **Actions → Performance Evals → Run workflow** (optionally supplying `baseline_ref` to benchmark both refs on the same runner VM) or automatically when pushing a release tag.

@@ -97,7 +97,8 @@ Run [`.github/workflows/perf.yml`](../.github/workflows/perf.yml) via **Actions 
 
 - **Block release on Tier A breaches:** 128M PHP memory OOMs, idle `wp-admin` Baton REST fetches > `0`, uncaught browser page errors, or >25% JS bundle bloat.
 - **Investigate (don't auto-block) Tier B timing warnings (>2x slower):** re-run once on the same runner to rule out CI noise before deciding whether to hold the release.
-- Pushing a release tag also triggers `perf.yml` automatically and archives the `perf-eval-{version}` artifact for 90 days. Update `tests/perf/baselines/latest.json` when you want to advance the checked-in reference snapshot.
+- Pushing a release tag also triggers `perf.yml` automatically and archives the `perf-eval-{version}` artifact for 90 days.
+- Update `tests/perf/baselines/latest.json` on minor/major releases (and after major performance sweeps) only after verifying the candidate against the previous tag via `baseline_ref`; skip baseline updates on patch releases. See [`tests/perf/README.md`](../tests/perf/README.md#baseline-maintenance-policy) for full baseline rules.
 
 ### 4. Commit and push to `main`
 
