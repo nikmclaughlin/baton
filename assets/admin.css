@@ -162,7 +162,7 @@
 
 .baton-run__row .baton-run__label {
 	font-weight: 600;
-	word-break: break-word;
+	overflow-wrap: anywhere;
 }
 
 .baton-run__row .baton-run__meta {
@@ -188,7 +188,7 @@
 	color: #646970;
 	cursor: pointer;
 	white-space: pre-wrap;
-	word-break: break-word;
+	overflow-wrap: anywhere;
 	max-height: 96px;
 	overflow: hidden;
 }
@@ -204,7 +204,7 @@
 	overflow: auto;
 	max-height: 320px;
 	white-space: pre-wrap;
-	word-break: break-word;
+	overflow-wrap: anywhere;
 }
 
 .baton-run__row .baton-run__value-inline {
@@ -212,5 +212,5 @@
 	border: 1px solid #dcdcde;
 	padding: 2px 6px;
 	white-space: pre-wrap;
-	word-break: break-word;
+	overflow-wrap: anywhere;
 }
