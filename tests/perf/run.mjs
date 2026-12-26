@@ -697,7 +697,7 @@ async function measureStudioAuthoring( browser ) {
 			await page.mouse.move( nx, ny );
 			await page.mouse.down();
 			await page.mouse.move( nx + 140, ny + 40, { steps: 10 } );
-			await page.mouse.move( nx + 40, ny + 10, { steps: 6 } );
+			await page.mouse.move( nx, ny, { steps: 6 } );
 			await page.mouse.up();
 		}
 		await page.evaluate(
