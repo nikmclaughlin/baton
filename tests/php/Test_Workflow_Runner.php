@@ -213,22 +213,31 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
+					'id'             => 'orders',
 					'ability'        => 'baton-test/orders-producer',
 					'input'          => array(),
 					'input_mappings' => array(),
 				),
 				array(
-					'ability'        => 'baton-test/process-order',
-					'input'          => array(),
-					'input_mappings' => array(
-						array(
-							'source' => 'previous',
-							'path'   => 'orders.*.id',
-							'target' => 'order_id',
-						),
+					'id'    => 'loop_orders',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'previous',
+						'path'   => 'orders.*.id',
 					),
-					'loop'           => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 			),
@@ -246,19 +255,28 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $report['steps'][0]['success'] );
 		$this->assertArrayNotHasKey( 'loop', $report['steps'][0] );
 
-		// Step 2 (process-order) looped 3 times.
+		// Step 2 (Loop Container) looped 3 times.
 		$this->assertTrue( $report['steps'][1]['success'] );
+		$this->assertSame( 'loop', $report['steps'][1]['type'] );
 		$this->assertArrayHasKey( 'loop', $report['steps'][1] );
-		$this->assertSame( 'order_id', $report['steps'][1]['loop']['field'] );
-		$this->assertSame( 3, $report['steps'][1]['loop']['iterations'] );
+		$this->assertSame( 'previous', $report['steps'][1]['loop']['source'] );
+		$this->assertSame( 'orders.*.id', $report['steps'][1]['loop']['path'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['input_count'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['iteration_count'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['results_count'] );
+		$this->assertCount( 3, $report['steps'][1]['loop']['iterations'] );
 
-		// Output is a flat array of per-iteration outputs.
-		$outputs = $report['steps'][1]['output'];
-		$this->assertCount( 3, $outputs );
-		$this->assertSame( 101, $outputs[0]['processed_id'] ?? null );
-		$this->assertSame( 'processed', $outputs[0]['status'] ?? null );
-		$this->assertSame( 202, $outputs[1]['processed_id'] ?? null );
-		$this->assertSame( 303, $outputs[2]['processed_id'] ?? null );
+		// Output is a standardized Loop Container object.
+		$container_output = $report['steps'][1]['output'];
+		$this->assertSame( 3, $container_output['input_count'] ?? null );
+		$this->assertSame( 3, $container_output['iteration_count'] ?? null );
+		$this->assertSame( 3, $container_output['results_count'] ?? null );
+		$results = $container_output['results'];
+		$this->assertCount( 3, $results );
+		$this->assertSame( 101, $results[0]['processed_id'] ?? null );
+		$this->assertSame( 'processed', $results[0]['status'] ?? null );
+		$this->assertSame( 202, $results[1]['processed_id'] ?? null );
+		$this->assertSame( 303, $results[2]['processed_id'] ?? null );
 	}
 
 	public function test_loop_with_static_input_array(): void {
@@ -266,13 +284,27 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
-					'ability' => 'baton-test/process-order',
-					'input'   => array(
-						'order_id' => array( 10, 20, 30 ),
-						'action'   => 'sync',
+					'id'    => 'loop_static',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 10, 20, 30 ),
 					),
-					'loop'    => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(
+								'action' => 'sync',
+							),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 			),
@@ -286,13 +318,15 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		);
 		$this->assertCount( 1, $report['steps'] );
 		$this->assertTrue( $report['steps'][0]['success'] );
-		$this->assertSame( 3, $report['steps'][0]['loop']['iterations'] );
+		$this->assertSame( 'static', $report['steps'][0]['loop']['source'] );
+		$this->assertSame( 3, $report['steps'][0]['loop']['iteration_count'] );
+		$this->assertSame( 3, $report['steps'][0]['loop']['results_count'] );
 
-		$outputs = $report['steps'][0]['output'];
-		$this->assertSame( 10, $outputs[0]['processed_id'] ?? null );
-		$this->assertSame( 'synced', $outputs[0]['status'] ?? null );
-		$this->assertSame( 20, $outputs[1]['processed_id'] ?? null );
-		$this->assertSame( 30, $outputs[2]['processed_id'] ?? null );
+		$results = $report['steps'][0]['output']['results'];
+		$this->assertSame( 10, $results[0]['processed_id'] ?? null );
+		$this->assertSame( 'synced', $results[0]['status'] ?? null );
+		$this->assertSame( 20, $results[1]['processed_id'] ?? null );
+		$this->assertSame( 30, $results[2]['processed_id'] ?? null );
 	}
 
 	public function test_loop_empty_array_skips_step(): void {
@@ -300,12 +334,25 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
-					'ability' => 'baton-test/process-order',
-					'input'   => array(
-						'order_id' => array(),
+					'id'    => 'loop_empty',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array(),
 					),
-					'loop'    => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 			),
@@ -316,22 +363,47 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $report['success'] );
 		$this->assertCount( 1, $report['steps'] );
 		$this->assertTrue( $report['steps'][0]['success'] );
-		$this->assertSame( 0, $report['steps'][0]['loop']['iterations'] );
-		$this->assertSame( array(), $report['steps'][0]['output'] );
+		$this->assertSame( 0, $report['steps'][0]['loop']['input_count'] );
+		$this->assertSame( 0, $report['steps'][0]['loop']['iteration_count'] );
+		$this->assertSame( 0, $report['steps'][0]['loop']['results_count'] );
+		$this->assertSame(
+			array(
+				'results'         => array(),
+				'input_count'     => 0,
+				'iteration_count' => 0,
+				'results_count'   => 0,
+			),
+			$report['steps'][0]['output']
+		);
 		$this->assertNotEmpty( $report['steps'][0]['warnings'] );
 	}
 
-	public function test_loop_non_array_field_falls_back_to_single(): void {
+	public function test_loop_non_array_source_fails_cleanly(): void {
 		$definition = array(
-			'initial_input' => array(),
+			'initial_input' => array(
+				'order_id' => 42,
+			),
 			'steps'         => array(
 				array(
-					'ability' => 'baton-test/process-order',
-					'input'   => array(
-						'order_id' => 42,
+					'id'    => 'loop_scalar',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'initial',
+						'path'   => 'order_id',
 					),
-					'loop'    => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 			),
@@ -339,29 +411,46 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 
 		$report = Baton_Workflow_Runner::run( $definition );
 
-		$this->assertTrue( $report['success'] );
+		$this->assertFalse( $report['success'] );
 		$this->assertCount( 1, $report['steps'] );
-		$this->assertTrue( $report['steps'][0]['success'] );
-		// No loop metadata since it fell back to single execution.
-		$this->assertArrayNotHasKey( 'loop', $report['steps'][0] );
-		$this->assertSame( 42, $report['steps'][0]['output']['processed_id'] ?? null );
-		$this->assertNotEmpty( $report['steps'][0]['warnings'] );
+		$this->assertFalse( $report['steps'][0]['success'] );
+		$this->assertSame( 0, $report['steps'][0]['loop']['iteration_count'] ?? null );
+		$this->assertStringContainsString( 'list', (string) ( $report['steps'][0]['error'] ?? '' ) );
 	}
 
 	public function test_loop_with_dot_path_field(): void {
 		$definition = array(
-			'initial_input' => array(),
+			'initial_input' => array(
+				'filter' => array(
+					'order_id' => array( 10, 20, 30 ),
+					'status'   => 'paid',
+				),
+			),
 			'steps'         => array(
 				array(
-					'ability' => 'baton-test/echo',
-					'input'   => array(
-						'filter' => array(
-							'order_id' => array( 10, 20, 30 ),
-							'status'   => 'paid',
-						),
+					'id'    => 'loop_dot',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'initial',
+						'path'   => 'filter.order_id',
 					),
-					'loop'    => array(
-						'field' => 'filter.order_id',
+					'steps' => array(
+						array(
+							'id'             => 'echo_one',
+							'ability'        => 'baton-test/echo',
+							'input'          => array(
+								'filter' => array(
+									'status' => 'paid',
+								),
+							),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'filter.order_id',
+								),
+							),
+						),
 					),
 				),
 			),
@@ -370,65 +459,78 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$report = Baton_Workflow_Runner::run( $definition );
 
 		$this->assertTrue( $report['success'] );
-		$this->assertSame( 'filter.order_id', $report['steps'][0]['loop']['field'] ?? null );
-		$this->assertSame( 3, $report['steps'][0]['loop']['iterations'] ?? null );
+		$this->assertSame( 'filter.order_id', $report['steps'][0]['loop']['path'] ?? null );
+		$this->assertSame( 3, $report['steps'][0]['loop']['iteration_count'] ?? null );
 		$this->assertSame(
 			array(
-				array(
-					'filter' => array(
-						'order_id' => 10,
-						'status'   => 'paid',
+				'results'         => array(
+					array(
+						'filter' => array(
+							'status'   => 'paid',
+							'order_id' => 10,
+						),
+					),
+					array(
+						'filter' => array(
+							'status'   => 'paid',
+							'order_id' => 20,
+						),
+					),
+					array(
+						'filter' => array(
+							'status'   => 'paid',
+							'order_id' => 30,
+						),
 					),
 				),
-				array(
-					'filter' => array(
-						'order_id' => 20,
-						'status'   => 'paid',
-					),
-				),
-				array(
-					'filter' => array(
-						'order_id' => 30,
-						'status'   => 'paid',
-					),
-				),
+				'input_count'     => 3,
+				'iteration_count' => 3,
+				'results_count'   => 3,
 			),
 			$report['steps'][0]['output']
 		);
 
-		// When a mapped dot-path resolves to a non-array scalar, the loop falls
-		// back to single execution with a warning.
-		$fallback_definition = array(
+		// When a dot-path resolves to a non-array scalar, the Loop Container fails cleanly.
+		$scalar_definition = array(
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
+					'id'             => 'producer',
 					'ability'        => 'baton-test/order-producer',
 					'input'          => array(),
 					'input_mappings' => array(),
 				),
 				array(
-					'ability'        => 'baton-test/process-order',
-					'input'          => array(),
-					'input_mappings' => array(
-						array(
-							'source' => 'previous',
-							'path'   => 'order.id',
-							'target' => 'order_id',
-						),
+					'id'    => 'loop_scalar',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'producer',
+						'path'   => 'order.id',
 					),
-					'loop'           => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 			),
 		);
 
-		$fallback_report = Baton_Workflow_Runner::run( $fallback_definition );
+		$scalar_report = Baton_Workflow_Runner::run( $scalar_definition );
 
-		$this->assertTrue( $fallback_report['success'] );
-		$this->assertArrayNotHasKey( 'loop', $fallback_report['steps'][1] );
-		$this->assertSame( 123, $fallback_report['steps'][1]['output']['processed_id'] ?? null );
-		$this->assertNotEmpty( $fallback_report['steps'][1]['warnings'] );
+		$this->assertFalse( $scalar_report['success'] );
+		$this->assertFalse( $scalar_report['steps'][1]['success'] );
+		$this->assertSame( 0, $scalar_report['steps'][1]['loop']['iteration_count'] ?? null );
+		$this->assertStringContainsString( 'list', (string) ( $scalar_report['steps'][1]['error'] ?? '' ) );
 	}
 
 	public function test_loop_output_usable_by_wildcard_downstream(): void {
@@ -436,31 +538,41 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
+					'id'             => 'orders',
 					'ability'        => 'baton-test/orders-producer',
 					'input'          => array(),
 					'input_mappings' => array(),
 				),
 				array(
-					'ability'        => 'baton-test/process-order',
-					'input'          => array(),
-					'input_mappings' => array(
-						array(
-							'source' => 'previous',
-							'path'   => 'orders.*.id',
-							'target' => 'order_id',
-						),
+					'id'    => 'loop_orders',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'previous',
+						'path'   => 'orders.*.id',
 					),
-					'loop'           => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_one',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 				array(
+					'id'             => 'consumer',
 					'ability'        => 'baton-test/order-ids-consumer',
 					'input'          => array(),
 					'input_mappings' => array(
 						array(
 							'source' => 'previous',
-							'path'   => '*.processed_id',
+							'path'   => 'results.*.processed_id',
 							'target' => 'order_ids',
 						),
 					),
@@ -476,10 +588,11 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		);
 		$this->assertCount( 3, $report['steps'] );
 
-		// Step 2 (process-order) looped 3 times.
-		$this->assertSame( 3, $report['steps'][1]['loop']['iterations'] );
+		// Step 2 (Loop Container) looped 3 times.
+		$this->assertSame( 3, $report['steps'][1]['loop']['iteration_count'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['results_count'] );
 
-		// Step 3 received [101, 202, 303] via wildcard on the loop output array.
+		// Step 3 received [101, 202, 303] via wildcard on results.*.processed_id.
 		$consumed = json_decode( $report['steps'][2]['output']['received'] ?? '', true );
 		$this->assertSame(
 			array( 101, 202, 303 ),
@@ -1110,20 +1223,31 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 			'initial_input' => array(),
 			'steps'         => array(
 				array(
+					'id'      => 'orders',
 					'ability' => 'baton-test/orders-producer',
 					'input'   => array(),
 				),
 				array(
-					'ability'        => 'baton-test/append-tag',
-					'input'          => array( 'tag' => 'order' ),
-					'input_mappings' => array(
+					'id'    => 'loop_tag',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'previous',
+						'path'   => 'orders.*.id',
+					),
+					'steps' => array(
 						array(
-							'source' => 'previous',
-							'path'   => 'orders.*.id',
-							'target' => 'text',
+							'id'             => 'tag_one',
+							'ability'        => 'baton-test/append-tag',
+							'input'          => array( 'tag' => 'order' ),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'text',
+								),
+							),
 						),
 					),
-					'loop'           => array( 'field' => 'text' ),
 				),
 			),
 		);
@@ -1133,9 +1257,14 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $report['success'], $report['error'] ?? '' );
 		$this->assertSame(
 			array(
-				array( 'text' => '101 [order]' ),
-				array( 'text' => '202 [order]' ),
-				array( 'text' => '303 [order]' ),
+				'results'         => array(
+					array( 'text' => '101 [order]' ),
+					array( 'text' => '202 [order]' ),
+					array( 'text' => '303 [order]' ),
+				),
+				'input_count'     => 3,
+				'iteration_count' => 3,
+				'results_count'   => 3,
 			),
 			$report['steps'][1]['output']
 		);
@@ -1300,13 +1429,26 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$definition = array(
 			'steps' => array(
 				array(
-					'id'      => 's-loop',
-					'ability' => 'baton-test/echo',
-					'input'   => array(
-						'user_id' => array( 1, 2 ),
-						'title'   => 'Hello',
+					'id'    => 's-loop',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 1, 2 ),
 					),
-					'loop'    => array( 'field' => 'user_id' ),
+					'steps' => array(
+						array(
+							'id'             => 's-inner',
+							'ability'        => 'baton-test/echo',
+							'input'          => array( 'title' => 'Hello' ),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'user_id',
+								),
+							),
+						),
+					),
 				),
 				array(
 					'id'             => 's-log',
@@ -1340,19 +1482,33 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertSame( 0, $log_step['loop_mismatches'][0]['upstream_step_index'] );
 		$this->assertSame( 'title', $log_step['loop_mismatches'][0]['path'] );
 		$this->assertSame( 'message', $log_step['loop_mismatches'][0]['field'] );
-		$this->assertStringContainsString( 'Step 1 loops', implode( ' ', $log_step['warnings'] ) );
+		$this->assertStringContainsString( 'Step 1 is a Loop Container', implode( ' ', $log_step['warnings'] ) );
 	}
 
 	public function test_loop_mismatch_template_and_stale_prefix_are_diagnosed(): void {
 		$looped_template_def = array(
 			'steps' => array(
 				array(
-					'id'      => 's-loop',
-					'ability' => 'baton-test/echo',
-					'input'   => array(
-						'item' => array( 'a', 'b' ),
+					'id'    => 's-loop',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 'a', 'b' ),
 					),
-					'loop'    => array( 'field' => 'item' ),
+					'steps' => array(
+						array(
+							'id'             => 's-inner',
+							'ability'        => 'baton-test/echo',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'item',
+								),
+							),
+						),
+					),
 				),
 				array(
 					'id'      => 's-log',
@@ -1401,7 +1557,7 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$stale_report = Baton_Workflow_Runner::run( $stale_def );
 		$this->assertFalse( $stale_report['success'] );
 		$this->assertSame( 'stale_loop_prefix', $stale_report['steps'][1]['loop_mismatches'][0]['reason'] );
-		$this->assertStringContainsString( 'Step 1 no longer loops', implode( ' ', $stale_report['steps'][1]['warnings'] ) );
+		$this->assertStringContainsString( 'Step 1 does not loop', implode( ' ', $stale_report['steps'][1]['warnings'] ) );
 
 		// Also verify stale `*.item` on an unlooped associative object is diagnosed.
 		$stale_wildcard_def                                       = $stale_def;
@@ -1410,14 +1566,30 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'loop_mismatches', $stale_wildcard_report['steps'][1] );
 		$this->assertSame( 'stale_loop_prefix', $stale_wildcard_report['steps'][1]['loop_mismatches'][0]['reason'] );
 
-		// Valid looped mapping (`*.item`) should NOT attach `loop_mismatches`.
+		// Valid Loop Container mapping (`results.*.item`) should NOT attach `loop_mismatches`.
 		$valid_def = array(
 			'steps' => array(
 				array(
-					'id'      => 's-loop',
-					'ability' => 'baton-test/echo',
-					'input'   => array( 'item' => array( 'a', 'b' ) ),
-					'loop'    => array( 'field' => 'item' ),
+					'id'    => 's-loop',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 'a', 'b' ),
+					),
+					'steps' => array(
+						array(
+							'id'             => 's-inner',
+							'ability'        => 'baton-test/echo',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'item',
+								),
+							),
+						),
+					),
 				),
 				array(
 					'id'             => 's-log',
@@ -1426,7 +1598,7 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 					'input_mappings' => array(
 						array(
 							'source' => 's-loop',
-							'path'   => '*.item',
+							'path'   => 'results.*.item',
 							'target' => 'message',
 						),
 					),
@@ -1682,17 +1854,30 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 	}
 
 	public function test_loop_hoisted_coercion_handles_static_and_loop_fields_and_nested_workflow_loop(): void {
-		// Static field `tag` (int 99 -> string "99") + loop field `text` (ints -> strings).
+		// Static field `tag` (int 99 -> string "99") + loop item (ints -> strings).
 		$definition = array(
 			'steps' => array(
 				array(
-					'id'      => 'loop_coerce',
-					'ability' => 'baton-test/append-tag',
-					'input'   => array(
-						'text' => array( 10, 20, 30 ),
-						'tag'  => 99,
+					'id'    => 'loop_coerce',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 10, 20, 30 ),
 					),
-					'loop'    => array( 'field' => 'text' ),
+					'steps' => array(
+						array(
+							'id'             => 'inner_append',
+							'ability'        => 'baton-test/append-tag',
+							'input'          => array( 'tag' => 99 ),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'text',
+								),
+							),
+						),
+					),
 				),
 			),
 		);
@@ -1702,9 +1887,14 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
 		$this->assertSame(
 			array(
-				array( 'text' => '10 [99]' ),
-				array( 'text' => '20 [99]' ),
-				array( 'text' => '30 [99]' ),
+				'results'         => array(
+					array( 'text' => '10 [99]' ),
+					array( 'text' => '20 [99]' ),
+					array( 'text' => '30 [99]' ),
+				),
+				'input_count'     => 3,
+				'iteration_count' => 3,
+				'results_count'   => 3,
 			),
 			$report['steps'][0]['output']
 		);
@@ -1725,10 +1915,26 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$outer = array(
 			'steps' => array(
 				array(
-					'id'      => 'call_nested',
-					'ability' => 'baton/workflow-' . $inner_id,
-					'input'   => array( 'number' => array( 2, 4, 6 ) ),
-					'loop'    => array( 'field' => 'number' ),
+					'id'    => 'call_nested',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'static',
+						'static' => array( 2, 4, 6 ),
+					),
+					'steps' => array(
+						array(
+							'id'             => 'invoke_inner',
+							'ability'        => 'baton/workflow-' . $inner_id,
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'number',
+								),
+							),
+						),
+					),
 				),
 			),
 		);
@@ -1737,9 +1943,14 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertTrue( $outer_report['success'], (string) ( $outer_report['error'] ?? '' ) );
 		$this->assertSame(
 			array(
-				array( 'result' => 10 ),
-				array( 'result' => 20 ),
-				array( 'result' => 30 ),
+				'results'         => array(
+					array( 'result' => 10 ),
+					array( 'result' => 20 ),
+					array( 'result' => 30 ),
+				),
+				'input_count'     => 3,
+				'iteration_count' => 3,
+				'results_count'   => 3,
 			),
 			$outer_report['steps'][0]['output']
 		);

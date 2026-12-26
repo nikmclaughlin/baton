@@ -88,6 +88,8 @@ export function useCopyFeedback( timeoutMs = 1800 ) {
  * @param {Array|null}  [params.edges]        Workflow DAG edges array.
  * @param {Array}       params.abilities      Abilities catalog.
  * @param {Object}      [params.initialInput] Workflow initial input object.
+ * @param {string}      [params.entryNodeId]  Entry node id ('input' or 'loop').
+ * @param {Object|null} [params.loopContext]  Enclosing Loop Container context when editing an inner step.
  * @return {Object} Resolved upstream/downstream context, scoped mappings, and trees.
  */
 export function useEdgeFilterContext( {
@@ -97,6 +99,8 @@ export function useEdgeFilterContext( {
 	edges = null,
 	abilities,
 	initialInput = {},
+	entryNodeId = 'input',
+	loopContext = null,
 } ) {
 	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
 	const targetNodeId = stepIndex >= 0 ? stepNodeIds[ stepIndex ] || '' : '';
@@ -109,27 +113,33 @@ export function useEdgeFilterContext( {
 	);
 	const resolvedSourceNodeId =
 		sourceNodeId ||
-		( stepIndex === 0 ? 'input' : stepNodeIds[ stepIndex - 1 ] || 'input' );
+		( stepIndex === 0
+			? entryNodeId
+			: stepNodeIds[ stepIndex - 1 ] || entryNodeId );
 	const isInitialSource = 'input' === resolvedSourceNodeId;
+	const isLoopContext = 'loop' === resolvedSourceNodeId;
 	const mappingSource = mappingSourceForEdge( resolvedSourceNodeId );
 
 	const downstream = stepIndex >= 0 ? steps[ stepIndex ] || null : null;
 	const downstreamAbility = getAbility( abilities, downstream?.ability );
 	const upstreamIndex = useMemo(
 		() =>
-			isInitialSource ? -1 : stepNodeIds.indexOf( resolvedSourceNodeId ),
-		[ isInitialSource, stepNodeIds, resolvedSourceNodeId ]
+			isInitialSource || isLoopContext
+				? -1
+				: stepNodeIds.indexOf( resolvedSourceNodeId ),
+		[ isInitialSource, isLoopContext, stepNodeIds, resolvedSourceNodeId ]
 	);
 	const upstream = upstreamIndex >= 0 ? steps[ upstreamIndex ] : null;
-	const upstreamAbility = upstream
-		? getAbility( abilities, upstream.ability )
-		: null;
-	// A looped upstream step wraps its run-time output in an array with one
-	// entry per iteration, so its item-level paths need an array prefix to
-	// resolve: "0" targets the first entry, "*" collects from every entry.
-	const upstreamLoops = Boolean( upstream?.loop?.field );
+	const upstreamIsLoopContainer = upstream?.type === 'loop';
+	const upstreamAbility =
+		upstream && ! upstreamIsLoopContainer
+			? getAbility( abilities, upstream.ability )
+			: null;
+	const upstreamLoops =
+		upstreamIsLoopContainer || Boolean( upstream?.loop?.field );
 	const isReadonlyScalarSource =
 		! isInitialSource &&
+		! isLoopContext &&
 		! upstreamLoops &&
 		( ! upstreamAbility || Boolean( upstreamAbility.source_display ) );
 
@@ -140,7 +150,8 @@ export function useEdgeFilterContext( {
 				resolvedSourceNodeId,
 				stepIndex,
 				stepNodeIds,
-				incomingEdges
+				incomingEdges,
+				entryNodeId
 			),
 		[
 			downstream?.input_mappings,
@@ -148,6 +159,7 @@ export function useEdgeFilterContext( {
 			stepIndex,
 			stepNodeIds,
 			incomingEdges,
+			entryNodeId,
 		]
 	);
 
@@ -155,11 +167,24 @@ export function useEdgeFilterContext( {
 		() =>
 			buildDataFilterSourceTree( {
 				isInitialSource,
+				isLoopContext,
+				loopContext,
+				upstreamStep: upstream,
 				upstreamAbility,
 				upstreamLoops,
+				abilities,
 				initialInput,
 			} ),
-		[ isInitialSource, upstreamAbility, upstreamLoops, initialInput ]
+		[
+			isInitialSource,
+			isLoopContext,
+			loopContext,
+			upstream,
+			upstreamAbility,
+			upstreamLoops,
+			abilities,
+			initialInput,
+		]
 	);
 
 	const targetTree = useMemo(
@@ -176,6 +201,7 @@ export function useEdgeFilterContext( {
 		incomingEdges,
 		resolvedSourceNodeId,
 		isInitialSource,
+		isLoopContext,
 		mappingSource,
 		downstream,
 		downstreamAbility,
@@ -183,6 +209,7 @@ export function useEdgeFilterContext( {
 		upstream,
 		upstreamAbility,
 		upstreamLoops,
+		upstreamIsLoopContainer,
 		isReadonlyScalarSource,
 		scopedSavedMappings,
 		sourceTree,

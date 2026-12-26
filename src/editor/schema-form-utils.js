@@ -23,12 +23,12 @@ const MULTILINE_KEY_HINT =
 
 /**
  * Matches prefix-scoped Baton template tokens (`{{previous.<path>}}`,
- * `{{initial.<path>}}`, `{{steps.<step_id>.<path>}}`, or `{{steps.<step_id>}}`)
- * with an optional leading backslash escape (`\{{...}}`).
+ * `{{initial.<path>}}`, `{{loop.<path>}}`, `{{steps.<step_id>.<path>}}`,
+ * or `{{steps.<step_id>}}`) with an optional leading backslash escape (`\{{...}}`).
  * Mirrors PHP `Baton_Input_Mapper::TEMPLATE_TOKEN_PATTERN`.
  */
 export const TEMPLATE_TOKEN_PATTERN =
-	/(\\)?\{\{\s*(previous|initial|steps)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/g;
+	/(\\)?\{\{\s*(previous|initial|steps|loop)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/g;
 
 /**
  * Check whether a string contains at least one unescaped valid Baton template
@@ -551,23 +551,364 @@ function packageFieldTree( items ) {
 }
 
 /**
- * Build a single-source nested field tree for Data Filter Source path pickers
- * (supporting Workflow input live paths, looped upstream `0.*` / `*.*`
- * prefixes, and structured ability output_paths).
+ * Build raw path items for a Loop Container's standardized output object:
+ * `{ results: [...], input_count, iteration_count, results_count }`.
+ *
+ * @param {Object}   container    Loop Container step (`type === 'loop'`).
+ * @param {Object[]} abilities    Ability catalog.
+ * @param {string}   sourcePrefix Optional template token prefix (`previous`, `steps.<id>`).
+ * @return {Array<{ path: string, token?: string, label: string, type?: string }>}
+ */
+export function buildLoopContainerOutputItems(
+	container,
+	abilities = [],
+	sourcePrefix = ''
+) {
+	const makeToken = ( path ) =>
+		sourcePrefix ? `{{${ sourcePrefix }.${ path }}}` : path;
+	const innerSteps = Array.isArray( container?.steps ) ? container.steps : [];
+	const innerIds = resolveStepNodeIds( innerSteps );
+	const innerEdges = normalizeEdges( container?.edges, innerIds, 'loop' );
+	const innerGraph = topologicalSortSteps( innerIds, innerEdges, 'loop' );
+	const sinks = innerGraph.sinks || [];
+
+	const items = [
+		{
+			path: 'results',
+			token: makeToken( 'results' ),
+			label: 'All results (results)',
+			type: 'array',
+		},
+		{
+			path: 'results.*',
+			token: makeToken( 'results.*' ),
+			label: 'Each result (results.*)',
+			type: 'array',
+		},
+		{
+			path: 'results.0',
+			token: makeToken( 'results.0' ),
+			label: 'First result (results.0)',
+			type: sinks.length > 1 ? 'object' : '',
+		},
+	];
+
+	if ( sinks.length === 1 ) {
+		const sinkIdx = innerIds.indexOf( sinks[ 0 ] );
+		const sinkStep = sinkIdx >= 0 ? innerSteps[ sinkIdx ] : null;
+		const sinkAbility = getAbility( abilities, sinkStep?.ability );
+		const outPaths = Array.isArray( sinkAbility?.output_paths )
+			? sinkAbility.output_paths
+			: [];
+		outPaths.forEach( ( p ) => {
+			items.push( {
+				path: `results.0.${ p.value }`,
+				token: makeToken( `results.0.${ p.value }` ),
+				label: `results.0.${ p.label }`,
+				type: p.type,
+			} );
+			items.push( {
+				path: `results.*.${ p.value }`,
+				token: makeToken( `results.*.${ p.value }` ),
+				label: `results.*.${ p.label }`,
+				type: p.type,
+			} );
+		} );
+	} else if ( sinks.length > 1 ) {
+		sinks.forEach( ( sinkId ) => {
+			const sinkIdx = innerIds.indexOf( sinkId );
+			const sinkStep = sinkIdx >= 0 ? innerSteps[ sinkIdx ] : null;
+			const sinkAbility = getAbility( abilities, sinkStep?.ability );
+			const outPaths = Array.isArray( sinkAbility?.output_paths )
+				? sinkAbility.output_paths
+				: [];
+			items.push( {
+				path: `results.0.${ sinkId }`,
+				token: makeToken( `results.0.${ sinkId }` ),
+				label: `results.0.${ sinkId }`,
+				type: 'object',
+			} );
+			items.push( {
+				path: `results.*.${ sinkId }`,
+				token: makeToken( `results.*.${ sinkId }` ),
+				label: `results.*.${ sinkId }`,
+				type: 'array',
+			} );
+			outPaths.forEach( ( p ) => {
+				items.push( {
+					path: `results.0.${ sinkId }.${ p.value }`,
+					token: makeToken( `results.0.${ sinkId }.${ p.value }` ),
+					label: `results.0.${ sinkId }.${ p.label }`,
+					type: p.type,
+				} );
+				items.push( {
+					path: `results.*.${ sinkId }.${ p.value }`,
+					token: makeToken( `results.*.${ sinkId }.${ p.value }` ),
+					label: `results.*.${ sinkId }.${ p.label }`,
+					type: p.type,
+				} );
+			} );
+		} );
+	}
+
+	items.push(
+		{
+			path: 'input_count',
+			token: makeToken( 'input_count' ),
+			label: 'Input count (input_count)',
+			type: 'integer',
+		},
+		{
+			path: 'iteration_count',
+			token: makeToken( 'iteration_count' ),
+			label: 'Iteration count (iteration_count)',
+			type: 'integer',
+		},
+		{
+			path: 'results_count',
+			token: makeToken( 'results_count' ),
+			label: 'Results count (results_count)',
+			type: 'integer',
+		}
+	);
+
+	return items;
+}
+
+/**
+ * Resolve a dot path inside a plain JS value (used for inferring loop item
+ * properties from live `initialInput`).
+ *
+ * @param {*}      data Source object/array.
+ * @param {string} path Dot path (`'$'` returns root).
+ * @return {*} Resolved value or undefined.
+ */
+function readLivePath( data, path ) {
+	const trimmed = typeof path === 'string' ? path.trim() : '';
+	if ( ! trimmed || trimmed === '$' ) {
+		return data;
+	}
+	const segments = trimmed.split( '.' ).filter( Boolean );
+	let cur = data;
+	for ( let i = 0; i < segments.length; i += 1 ) {
+		const seg = segments[ i ];
+		if ( DANGEROUS_KEYS.has( seg ) || cur === null || cur === undefined ) {
+			return undefined;
+		}
+		if ( Array.isArray( cur ) ) {
+			if ( seg === '*' ) {
+				cur = cur[ 0 ];
+				continue;
+			}
+			const idx = Number( seg );
+			if ( ! Number.isInteger( idx ) || idx < 0 || idx >= cur.length ) {
+				return undefined;
+			}
+			cur = cur[ idx ];
+			continue;
+		}
+		if (
+			typeof cur === 'object' &&
+			Object.prototype.hasOwnProperty.call( cur, seg )
+		) {
+			cur = cur[ seg ];
+			continue;
+		}
+		return undefined;
+	}
+	return cur;
+}
+
+/**
+ * Build raw path items for the inside-the-loop `loop` context (`loop.item`,
+ * inferred `loop.item.<prop>`, `loop.iteration`, `loop.input_count`).
  *
  * @param {Object}      params
- * @param {boolean}     params.isInitialSource   Whether the edge originates from Workflow input.
+ * @param {Object|null} params.container        Loop Container step.
+ * @param {number}      [params.containerIndex] Outer index of container.
+ * @param {Object[]}    [params.outerSteps]     Outer workflow steps.
+ * @param {Object[]}    [params.outerEdges]     Outer workflow edges.
+ * @param {Object[]}    [params.abilities]      Ability catalog.
+ * @param {Object|null} [params.initialInput]   Workflow initial_input.
+ * @param {string}      [params.sourcePrefix]   Optional template prefix (`'loop'`).
+ * @return {Array<{ path: string, token?: string, label: string, type?: string }>}
+ */
+export function buildLoopContextItems( {
+	container = null,
+	containerIndex = -1,
+	outerSteps = [],
+	outerEdges = null,
+	abilities = [],
+	initialInput = {},
+	sourcePrefix = '',
+} ) {
+	const makeToken = ( path ) =>
+		sourcePrefix ? `{{${ sourcePrefix }.${ path }}}` : path;
+
+	const items = [
+		{
+			path: 'item',
+			token: makeToken( 'item' ),
+			label: 'Current item (item)',
+			type: '',
+		},
+	];
+
+	const loopCfg = container?.loop || {};
+	const loopSource = loopCfg.source || 'previous';
+	const loopPath =
+		typeof loopCfg.path === 'string' && loopCfg.path.trim()
+			? loopCfg.path.trim()
+			: '$';
+
+	const seenItemPaths = new Set();
+	const pushItemSubPath = ( subPath, type ) => {
+		if ( ! subPath || seenItemPaths.has( subPath ) ) {
+			return;
+		}
+		seenItemPaths.add( subPath );
+		items.push( {
+			path: `item.${ subPath }`,
+			token: makeToken( `item.${ subPath }` ),
+			label: `item.${ subPath }`,
+			type: type || '',
+		} );
+	};
+
+	if ( loopSource === 'static' ) {
+		const arr = Array.isArray( loopCfg.static ) ? loopCfg.static : [];
+		if ( arr.length > 0 && isPlainObject( arr[ 0 ] ) ) {
+			extractObjectPaths( arr[ 0 ] ).forEach( ( entry ) =>
+				pushItemSubPath( entry.path, entry.type )
+			);
+		}
+	} else if ( loopSource === 'initial' ) {
+		const resolved = readLivePath( initialInput, loopPath );
+		if (
+			Array.isArray( resolved ) &&
+			resolved.length > 0 &&
+			isPlainObject( resolved[ 0 ] )
+		) {
+			extractObjectPaths( resolved[ 0 ] ).forEach( ( entry ) =>
+				pushItemSubPath( entry.path, entry.type )
+			);
+		}
+	} else if ( Array.isArray( outerSteps ) && outerSteps.length > 0 ) {
+		const outerIds = resolveStepNodeIds( outerSteps );
+		let srcIdx = -1;
+		if ( loopSource === 'previous' ) {
+			const cId =
+				containerIndex >= 0
+					? outerIds[ containerIndex ]
+					: container?.id;
+			if ( Array.isArray( outerEdges ) && cId ) {
+				const graph = topologicalSortSteps( outerIds, outerEdges );
+				const parents = graph.parentsByStep[ cId ] || [];
+				if ( parents.length > 0 ) {
+					srcIdx = outerIds.indexOf( parents[ parents.length - 1 ] );
+				}
+			} else if ( containerIndex > 0 ) {
+				srcIdx = containerIndex - 1;
+			}
+		} else {
+			srcIdx = outerIds.indexOf( loopSource );
+		}
+
+		if ( srcIdx >= 0 ) {
+			const srcStep = outerSteps[ srcIdx ];
+			let upstreamItems = [];
+			if ( srcStep?.type === 'loop' ) {
+				upstreamItems = buildLoopContainerOutputItems(
+					srcStep,
+					abilities,
+					''
+				);
+			} else {
+				const srcAbility = getAbility( abilities, srcStep?.ability );
+				upstreamItems = ( srcAbility?.output_paths || [] ).map(
+					( p ) => ( {
+						path: p.value,
+						type: p.type,
+					} )
+				);
+			}
+
+			const wildcardPrefix = loopPath === '$' ? '*.' : `${ loopPath }.*.`;
+			const firstPrefix = loopPath === '$' ? '0.' : `${ loopPath }.0.`;
+			upstreamItems.forEach( ( entry ) => {
+				if ( entry.path.startsWith( wildcardPrefix ) ) {
+					pushItemSubPath(
+						entry.path.slice( wildcardPrefix.length ),
+						entry.type
+					);
+				} else if ( entry.path.startsWith( firstPrefix ) ) {
+					pushItemSubPath(
+						entry.path.slice( firstPrefix.length ),
+						entry.type
+					);
+				}
+			} );
+		}
+	}
+
+	items.push(
+		{
+			path: 'iteration',
+			token: makeToken( 'iteration' ),
+			label: 'Iteration number (1-based)',
+			type: 'integer',
+		},
+		{
+			path: 'input_count',
+			token: makeToken( 'input_count' ),
+			label: 'Total input items (input_count)',
+			type: 'integer',
+		}
+	);
+
+	return items;
+}
+
+/**
+ * Build a single-source nested field tree for Data Filter Source path pickers
+ * (supporting Workflow input live paths, Loop Container outputs, inside-loop
+ * `loop` context, and structured ability output_paths).
+ *
+ * @param {Object}      params
+ * @param {boolean}     [params.isInitialSource] Whether the edge originates from Workflow input.
+ * @param {boolean}     [params.isLoopContext]   Whether the edge originates from a Loop Container's entry node.
+ * @param {Object|null} [params.loopContext]     Container context `{ container, containerIndex, outerSteps, outerEdges }` when `isLoopContext` is true.
+ * @param {Object|null} [params.upstreamStep]    Upstream step/container object (when upstream is a Loop Container).
  * @param {Object|null} [params.upstreamAbility] Upstream ability catalog entry.
- * @param {boolean}     [params.upstreamLoops]   Whether the upstream step loops.
+ * @param {boolean}     [params.upstreamLoops]   Legacy flag (kept for backward compatibility).
+ * @param {Object[]}    [params.abilities]       Ability catalog (needed for Loop Container schema inference).
  * @param {Object|null} [params.initialInput]    Live workflow `initial_input` object.
  * @return {{ items: Array, tree: Array, leafCount: number, totalItems: number }}
  */
 export function buildDataFilterSourceTree( {
 	isInitialSource = false,
+	isLoopContext = false,
+	loopContext = null,
+	upstreamStep = null,
 	upstreamAbility = null,
 	upstreamLoops = false,
+	abilities = [],
 	initialInput = {},
 } ) {
+	if ( isLoopContext ) {
+		return packageFieldTree(
+			buildLoopContextItems( {
+				container: loopContext?.container || null,
+				containerIndex: loopContext?.containerIndex ?? -1,
+				outerSteps: loopContext?.outerSteps || [],
+				outerEdges: loopContext?.outerEdges || null,
+				abilities,
+				initialInput,
+				sourcePrefix: '',
+			} )
+		);
+	}
+
 	if ( isInitialSource ) {
 		const initialPaths = extractObjectPaths( initialInput );
 		return packageFieldTree(
@@ -576,6 +917,12 @@ export function buildDataFilterSourceTree( {
 				label: entry.path,
 				type: entry.type,
 			} ) )
+		);
+	}
+
+	if ( upstreamStep?.type === 'loop' ) {
+		return packageFieldTree(
+			buildLoopContainerOutputItems( upstreamStep, abilities, '' )
 		);
 	}
 
@@ -636,6 +983,7 @@ export function buildAbilityTargetTree( ability ) {
  * @param {Object[]}    [params.abilities]    Abilities catalog.
  * @param {Object|null} [params.initialInput] Workflow initial_input object.
  * @param {Object|null} [params.precomputed]  Optional precomputed workflow graph index.
+ * @param {Object|null} [params.loopContext]  Enclosing Loop Container context when editing an inner step.
  * @return {{ groups: Array<{ id: string, label: string, sublabel?: string, sourcePrefix: string, defaultOpen: boolean, items: Array<{ path: string, token: string, label: string, type?: string }>, tree: Array, leafCount: number }>, sources: Array<{ prefix: string, label: string }> }}
  */
 export function getTemplateTokenCatalog( {
@@ -645,11 +993,43 @@ export function getTemplateTokenCatalog( {
 	abilities = [],
 	initialInput = {},
 	precomputed = null,
+	loopContext = null,
 } ) {
 	const groups = [];
 	const sources = [];
 	const safeSteps = Array.isArray( steps ) ? steps : [];
 	const safeAbilities = Array.isArray( abilities ) ? abilities : [];
+
+	const entryNodeId = loopContext ? 'loop' : 'input';
+
+	// Inside a Loop Container, surface `loop.item`, `loop.iteration`, and
+	// `loop.input_count` first (expanded by default).
+	if ( loopContext ) {
+		sources.push( {
+			prefix: 'loop',
+			label: 'Loop item',
+		} );
+		const loopItems = buildLoopContextItems( {
+			container: loopContext.container || null,
+			containerIndex: loopContext.containerIndex ?? -1,
+			outerSteps: loopContext.outerSteps || [],
+			outerEdges: loopContext.outerEdges || null,
+			abilities: safeAbilities,
+			initialInput,
+			sourcePrefix: 'loop',
+		} );
+		const loopTree = buildTokenTree( loopItems, 'loop' );
+		groups.push( {
+			id: 'loop-context',
+			label: 'Loop item',
+			sublabel: 'loop',
+			sourcePrefix: 'loop',
+			defaultOpen: true,
+			items: loopItems,
+			tree: loopTree,
+			leafCount: countTreeLeaves( loopTree ),
+		} );
+	}
 
 	let directParentIds = [];
 	let ancestorIds = [];
@@ -665,7 +1045,7 @@ export function getTemplateTokenCatalog( {
 		if ( Array.isArray( edges ) || precomputed?.graphInfo ) {
 			const graphInfo =
 				precomputed?.graphInfo ||
-				topologicalSortSteps( stepNodeIds, edges );
+				topologicalSortSteps( stepNodeIds, edges, entryNodeId );
 			directParentIds = graphInfo.parentsByStep[ targetId ] || [];
 
 			// Walk upstream beyond direct parents to surface earlier ancestors
@@ -689,12 +1069,20 @@ export function getTemplateTokenCatalog( {
 		}
 	}
 
-	const buildParentItems = ( parentStep, parentAbility, sourcePrefix ) =>
-		buildUpstreamOutputItems(
+	const buildParentItems = ( parentStep, parentAbility, sourcePrefix ) => {
+		if ( parentStep?.type === 'loop' ) {
+			return buildLoopContainerOutputItems(
+				parentStep,
+				safeAbilities,
+				sourcePrefix
+			);
+		}
+		return buildUpstreamOutputItems(
 			parentAbility,
 			Boolean( parentStep?.loop?.field ),
 			sourcePrefix
 		);
+	};
 
 	const isMultiParent = directParentIds.length > 1;
 
@@ -711,13 +1099,23 @@ export function getTemplateTokenCatalog( {
 			return;
 		}
 		const parentStep = safeSteps[ parentIdx ];
-		const parentAbility = getAbility( safeAbilities, parentStep?.ability );
+		const isLoop = parentStep?.type === 'loop';
+		const parentAbility = isLoop
+			? null
+			: getAbility( safeAbilities, parentStep?.ability );
 		const sourcePrefix = usePreviousPrefix
 			? 'previous'
 			: `steps.${ stepId }`;
-		const stepName = parentAbility?.label
-			? `Step ${ parentIdx + 1 } · ${ parentAbility.label }`
-			: `Step ${ parentIdx + 1 }`;
+		let stepName;
+		if ( isLoop ) {
+			stepName = parentStep.label
+				? `Loop · ${ parentStep.label }`
+				: `Loop (Step ${ parentIdx + 1 })`;
+		} else if ( parentAbility?.label ) {
+			stepName = `Step ${ parentIdx + 1 } · ${ parentAbility.label }`;
+		} else {
+			stepName = `Step ${ parentIdx + 1 }`;
+		}
 		const groupLabel = usePreviousPrefix
 			? `Previous · ${ stepName }`
 			: stepName;
@@ -737,7 +1135,7 @@ export function getTemplateTokenCatalog( {
 			groups.push( {
 				id: `step-${ stepId }`,
 				label: groupLabel,
-				sublabel: parentAbility?.slug || '',
+				sublabel: isLoop ? 'loop' : parentAbility?.slug || '',
 				sourcePrefix,
 				defaultOpen: isDirect,
 				items,
@@ -761,6 +1159,82 @@ export function getTemplateTokenCatalog( {
 		} )
 	);
 
+	// Inside a Loop Container, also expose outer upstream steps as collapsed
+	// `steps.<outer_id>` groups so inner steps can read outer outputs.
+	if ( loopContext && Array.isArray( loopContext.outerSteps ) ) {
+		const outerSteps = loopContext.outerSteps;
+		const outerIds = resolveStepNodeIds( outerSteps );
+		const cId =
+			loopContext.containerId ||
+			( loopContext.containerIndex >= 0
+				? outerIds[ loopContext.containerIndex ]
+				: '' );
+		const outerGraph = topologicalSortSteps(
+			outerIds,
+			normalizeEdges( loopContext.outerEdges, outerIds )
+		);
+		const seenOuter = new Set( [ cId ] );
+		const outerQueue = [ ...( outerGraph.parentsByStep[ cId ] || [] ) ];
+		const outerAncestors = [];
+		while ( outerQueue.length > 0 ) {
+			const cur = outerQueue.shift();
+			if ( ! cur || seenOuter.has( cur ) ) {
+				continue;
+			}
+			seenOuter.add( cur );
+			outerAncestors.push( cur );
+			( outerGraph.parentsByStep[ cur ] || [] ).forEach( ( pid ) => {
+				if ( ! seenOuter.has( pid ) ) {
+					outerQueue.push( pid );
+				}
+			} );
+		}
+
+		outerAncestors.forEach( ( outerId ) => {
+			const outerIdx = outerIds.indexOf( outerId );
+			if ( outerIdx < 0 ) {
+				return;
+			}
+			const outerStep = outerSteps[ outerIdx ];
+			const isOuterLoop = outerStep?.type === 'loop';
+			const outerAbility = isOuterLoop
+				? null
+				: getAbility( safeAbilities, outerStep?.ability );
+			const sourcePrefix = `steps.${ outerId }`;
+			let label;
+			if ( isOuterLoop ) {
+				label = outerStep.label
+					? `Outer Loop · ${ outerStep.label }`
+					: `Outer Loop (Step ${ outerIdx + 1 })`;
+			} else if ( outerAbility?.label ) {
+				label = `Outer Step ${ outerIdx + 1 } · ${ outerAbility.label }`;
+			} else {
+				label = `Outer Step ${ outerIdx + 1 }`;
+			}
+
+			sources.push( { prefix: sourcePrefix, label } );
+
+			const items = buildParentItems(
+				outerStep,
+				outerAbility,
+				sourcePrefix
+			);
+			if ( items.length > 0 ) {
+				const tree = buildTokenTree( items, sourcePrefix );
+				groups.push( {
+					id: `outer-step-${ outerId }`,
+					label,
+					sublabel: isOuterLoop ? 'loop' : outerAbility?.slug || '',
+					sourcePrefix,
+					defaultOpen: false,
+					items,
+					tree,
+					leafCount: countTreeLeaves( tree ),
+				} );
+			}
+		} );
+	}
+
 	sources.push( {
 		prefix: 'initial',
 		label: 'Workflow input',
@@ -780,7 +1254,7 @@ export function getTemplateTokenCatalog( {
 			label: 'Workflow input',
 			sublabel: 'initial',
 			sourcePrefix: 'initial',
-			defaultOpen: true,
+			defaultOpen: ! loopContext,
 			items: initialItems,
 			tree: initialTree,
 			leafCount: countTreeLeaves( initialTree ),

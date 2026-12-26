@@ -303,7 +303,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		wp_delete_post( $post_id, true );
 	}
 
-	public function test_get_output_schema_wraps_looped_sink_step_in_array(): void {
+	public function test_get_output_schema_wraps_loop_container_sink_in_results_object(): void {
 		$this->setExpectedIncorrectUsage( 'wp_register_ability' );
 
 		$post_id = self::factory()->post->create(
@@ -318,10 +318,26 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 			array(
 				'steps' => array(
 					array(
-						'id'      => 's-loop',
-						'ability' => 'baton-test/process-order',
-						'input'   => array( 'order_id' => array( 1, 2 ) ),
-						'loop'    => array( 'field' => 'order_id' ),
+						'id'    => 's-loop',
+						'type'  => 'loop',
+						'loop'  => array(
+							'source' => 'static',
+							'static' => array( 1, 2 ),
+						),
+						'steps' => array(
+							array(
+								'id'             => 's-process',
+								'ability'        => 'baton-test/process-order',
+								'input'          => array(),
+								'input_mappings' => array(
+									array(
+										'source' => 'loop',
+										'path'   => 'item',
+										'target' => 'order_id',
+									),
+								),
+							),
+						),
 					),
 				),
 			)
@@ -329,9 +345,13 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 
 		$schema = Baton_Workflow_Abilities::get_output_schema( $post_id );
 
-		$this->assertSame( 'array', $schema['type'] ?? null );
-		$this->assertSame( 'object', $schema['items']['type'] ?? null );
-		$this->assertArrayHasKey( 'processed_id', $schema['items']['properties'] ?? array() );
+		$this->assertSame( 'object', $schema['type'] ?? null );
+		$this->assertSame( 'array', $schema['properties']['results']['type'] ?? null );
+		$this->assertSame( 'object', $schema['properties']['results']['items']['type'] ?? null );
+		$this->assertArrayHasKey( 'processed_id', $schema['properties']['results']['items']['properties'] ?? array() );
+		$this->assertSame( 'integer', $schema['properties']['input_count']['type'] ?? null );
+		$this->assertSame( 'integer', $schema['properties']['iteration_count']['type'] ?? null );
+		$this->assertSame( 'integer', $schema['properties']['results_count']['type'] ?? null );
 
 		wp_delete_post( $post_id, true );
 	}

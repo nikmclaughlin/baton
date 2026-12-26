@@ -1334,6 +1334,7 @@ function NestedObjectFieldset( {
  * @param {Function}    props.onChange            Called with the updated step.input value.
  * @param {Function}    [props.onJsonErrorChange] Notifies parent when Raw JSON syntax is invalid.
  * @param {boolean}     [props.compact]           Compact layout for narrow Inspector sidebar.
+ * @param {Object|null} [props.loopContext]       Enclosing Loop Container context when editing an inner step.
  */
 export default function SchemaInputForm( {
 	ability,
@@ -1344,6 +1345,7 @@ export default function SchemaInputForm( {
 	edges,
 	abilities,
 	precomputed = null,
+	loopContext = null,
 	initialInput,
 	onChange,
 	onJsonErrorChange,
@@ -1456,14 +1458,14 @@ export default function SchemaInputForm( {
 				? steps
 						.map(
 							( s ) =>
-								`${ s?.id || '' }|${ s?.ability || '' }|${ s?.loop?.field || '' }`
+								`${ s?.id || '' }|${ s?.type || '' }|${ s?.ability || '' }|${ s?.loop?.source || '' }|${ s?.loop?.path || '' }`
 						)
 						.join( '\n' )
 				: '',
 		[ steps ]
 	);
-	const latestTopologyRef = useRef( { steps, precomputed } );
-	latestTopologyRef.current = { steps, precomputed };
+	const latestTopologyRef = useRef( { steps, precomputed, loopContext } );
+	latestTopologyRef.current = { steps, precomputed, loopContext };
 
 	const tokenCatalog = useMemo(
 		() =>
@@ -1474,9 +1476,19 @@ export default function SchemaInputForm( {
 				abilities,
 				initialInput,
 				precomputed: latestTopologyRef.current.precomputed,
+				loopContext: latestTopologyRef.current.loopContext,
 			} ),
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- topologySignature tracks structural step changes without invalidating on step.input edits.
-		[ stepIndex, topologySignature, edges, abilities, initialInput ]
+		[
+			stepIndex,
+			topologySignature,
+			edges,
+			abilities,
+			initialInput,
+			loopContext?.containerId,
+			loopContext?.container?.loop?.source,
+			loopContext?.container?.loop?.path,
+		]
 	);
 
 	// Count any extra top-level keys not declared in schema.properties so users

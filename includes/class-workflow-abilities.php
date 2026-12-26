@@ -1403,15 +1403,22 @@ final class Baton_Workflow_Abilities {
 	}
 
 	/**
-	 * Infer output schema from the workflow's terminal (sink) step(s).
+	 * Infer output schema from the workflow's (or loop container's) terminal (sink) step(s).
 	 *
-	 * @param array<string, mixed>             $definition  Workflow definition.
-	 * @param array<int, int>                  $visited_ids Workflow post IDs already visited (cycle guard).
-	 * @param array<int, array<string, mixed>> $cache       Memoized output schemas keyed by workflow post ID.
-	 * @param int                              $depth       Current nesting depth.
+	 * @param array<string, mixed>             $definition    Workflow or loop container definition.
+	 * @param array<int, int>                  $visited_ids   Workflow post IDs already visited (cycle guard).
+	 * @param array<int, array<string, mixed>> $cache         Memoized output schemas keyed by workflow post ID.
+	 * @param int                              $depth         Current nesting depth.
+	 * @param string                           $entry_node_id Entry node ID (`'input'` or `'loop'`).
 	 * @return array<string, mixed>
 	 */
-	private static function infer_output_schema( array $definition, array $visited_ids = array(), array &$cache = array(), int $depth = 0 ): array {
+	private static function infer_output_schema(
+		array $definition,
+		array $visited_ids = array(),
+		array &$cache = array(),
+		int $depth = 0,
+		string $entry_node_id = Baton_Workflow_Graph::INPUT_NODE_ID
+	): array {
 		$fallback = array(
 			'type'                 => 'object',
 			'additionalProperties' => true,
@@ -1426,7 +1433,7 @@ final class Baton_Workflow_Abilities {
 			return $fallback;
 		}
 
-		$graph = Baton_Workflow_Graph::analyze( $definition );
+		$graph = Baton_Workflow_Graph::analyze( $definition, $entry_node_id );
 		if ( $graph['has_cycle'] ) {
 			return $fallback;
 		}
@@ -1461,7 +1468,7 @@ final class Baton_Workflow_Abilities {
 	}
 
 	/**
-	 * Infer the output schema for a single step definition.
+	 * Infer the output schema for a single step (or Loop Container) definition.
 	 *
 	 * @param array<string, mixed>|null        $step        Step definition.
 	 * @param array<int, int>                  $visited_ids Visited nested workflow IDs.
@@ -1474,6 +1481,32 @@ final class Baton_Workflow_Abilities {
 			'type'                 => 'object',
 			'additionalProperties' => true,
 		);
+
+		if ( Baton_Workflow_CPT::is_loop_container( $step ) ) {
+			$inner_def = array(
+				'steps' => is_array( $step['steps'] ?? null ) ? $step['steps'] : array(),
+			);
+			if ( array_key_exists( 'edges', $step ) && is_array( $step['edges'] ) ) {
+				$inner_def['edges'] = $step['edges'];
+			}
+
+			$inner_schema = ! empty( $inner_def['steps'] )
+				? self::infer_output_schema( $inner_def, $visited_ids, $cache, $depth + 1, Baton_Workflow_Graph::LOOP_NODE_ID )
+				: $fallback;
+
+			return array(
+				'type'       => 'object',
+				'properties' => array(
+					'results'         => array(
+						'type'  => 'array',
+						'items' => $inner_schema,
+					),
+					'input_count'     => array( 'type' => 'integer' ),
+					'iteration_count' => array( 'type' => 'integer' ),
+					'results_count'   => array( 'type' => 'integer' ),
+				),
+			);
+		}
 
 		$slug = is_array( $step ) && isset( $step['ability'] ) ? (string) $step['ability'] : '';
 		if ( '' === $slug ) {
@@ -1515,18 +1548,6 @@ final class Baton_Workflow_Abilities {
 					$step_schema = $schema;
 				}
 			}
-		}
-
-		$loop_field = '';
-		if ( is_array( $step ) && isset( $step['loop'] ) && is_array( $step['loop'] ) && isset( $step['loop']['field'] ) ) {
-			$loop_field = Baton_Input_Mapper::sanitize_field_name( (string) $step['loop']['field'] );
-		}
-
-		if ( '' !== $loop_field ) {
-			return array(
-				'type'  => 'array',
-				'items' => $step_schema,
-			);
 		}
 
 		return $step_schema;

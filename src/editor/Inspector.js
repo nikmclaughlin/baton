@@ -30,7 +30,6 @@ import { __, sprintf } from '@wordpress/i18n';
 import {
 	AbilityAnnotationBadges,
 	AbilitySelect,
-	LoopPanel,
 	MappingLoopWarning,
 	StepLoopWarning,
 	defaultMappingRow,
@@ -38,9 +37,9 @@ import {
 import FieldPathPicker from './FieldPathPicker';
 import SchemaInputForm from './SchemaInputForm';
 import {
+	buildDataFilterSourceTree,
 	buildWorkflowGraphIndex,
 	extractRunLoopFailureDiagnostics,
-	findLoopMismatchedDownstreamRefs,
 	getLoopPathMismatch,
 	validateStepInputs,
 } from './schema-form-utils';
@@ -58,6 +57,7 @@ import {
 	applyAbilityChange,
 	getAbility,
 	handleScopedSelectAllKeyDown,
+	isLoopContainer,
 	isSafeAdminUrl,
 	safeJsonParse,
 	sanitizeMappingsForSave,
@@ -65,8 +65,11 @@ import {
 } from './utils';
 import {
 	findMappingTargetCollisions,
+	normalizeEdges,
 	replaceMappingsForEdge,
+	resolveStepNodeIds,
 	runStepForNode,
+	topologicalSortSteps,
 } from './graph';
 
 function CopyChip( { value, label } ) {
@@ -414,6 +417,482 @@ function WorkflowInputTab( {
 	);
 }
 
+function LoopContainerTab( {
+	stepIndex,
+	container,
+	steps,
+	edges,
+	abilities,
+	initialInput,
+	runReport,
+	onUpdateStep,
+	onAddInnerStep,
+	onSelectInnerStep,
+	onDuplicateStep,
+	onRemoveStep,
+} ) {
+	const stepNodeIds = useMemo( () => resolveStepNodeIds( steps ), [ steps ] );
+	const containerId = stepNodeIds[ stepIndex ] || container?.id || '';
+	const runStep = runStepForNode( runReport, containerId, stepIndex );
+	const loopCfg = container?.loop || { source: 'previous', path: '$' };
+	const loopSource = loopCfg.source || 'previous';
+	const loopPath = loopSource === 'static' ? '' : loopCfg.path || '$';
+
+	const [ staticDraft, setStaticDraft ] = useState( () =>
+		stringifyJson( Array.isArray( loopCfg.static ) ? loopCfg.static : [] )
+	);
+	const [ staticError, setStaticError ] = useState( false );
+
+	const outerGraph = useMemo(
+		() =>
+			topologicalSortSteps(
+				stepNodeIds,
+				normalizeEdges( edges, stepNodeIds )
+			),
+		[ stepNodeIds, edges ]
+	);
+
+	// Candidate upstream outer steps (all outer steps except self).
+	const upstreamStepOptions = useMemo( () => {
+		const opts = [];
+		steps.forEach( ( s, idx ) => {
+			if ( idx === stepIndex ) {
+				return;
+			}
+			const id = stepNodeIds[ idx ];
+			if ( ! id ) {
+				return;
+			}
+			let label;
+			if ( isLoopContainer( s ) ) {
+				label = s.label
+					? sprintf(
+							/* translators: 1: 1-based step number, 2: loop label */
+							__( 'Step %1$d · Loop (%2$s)', 'baton' ),
+							idx + 1,
+							s.label
+						)
+					: sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d · Loop', 'baton' ),
+							idx + 1
+						);
+			} else {
+				const ab = getAbility( abilities, s?.ability );
+				label = ab?.label
+					? sprintf(
+							/* translators: 1: 1-based step number, 2: ability label */
+							__( 'Step %1$d · %2$s', 'baton' ),
+							idx + 1,
+							ab.label
+						)
+					: sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Step %d', 'baton' ),
+							idx + 1
+						);
+			}
+			opts.push( { id, idx, step: s, label } );
+		} );
+		return opts;
+	}, [ steps, stepIndex, stepNodeIds, abilities ] );
+
+	// Resolve source tree for the currently selected array source.
+	const resolvedSourceTree = useMemo( () => {
+		if ( loopSource === 'static' ) {
+			return { items: [], tree: [], leafCount: 0, totalItems: 0 };
+		}
+		if ( loopSource === 'initial' ) {
+			return buildDataFilterSourceTree( {
+				isInitialSource: true,
+				initialInput,
+			} );
+		}
+
+		let srcIdx = -1;
+		if ( loopSource === 'previous' ) {
+			const parents = outerGraph.parentsByStep[ containerId ] || [];
+			if ( parents.length > 0 ) {
+				srcIdx = stepNodeIds.indexOf( parents[ parents.length - 1 ] );
+			} else if ( stepIndex > 0 ) {
+				srcIdx = stepIndex - 1;
+			}
+		} else {
+			srcIdx = stepNodeIds.indexOf( loopSource );
+		}
+
+		if ( srcIdx < 0 ) {
+			return { items: [], tree: [], leafCount: 0, totalItems: 0 };
+		}
+		const srcStep = steps[ srcIdx ];
+		const srcIsLoop = isLoopContainer( srcStep );
+		const srcAbility = srcIsLoop
+			? null
+			: getAbility( abilities, srcStep?.ability );
+		return buildDataFilterSourceTree( {
+			isInitialSource: false,
+			upstreamStep: srcStep,
+			upstreamAbility: srcAbility,
+			abilities,
+			initialInput,
+		} );
+	}, [
+		loopSource,
+		initialInput,
+		outerGraph,
+		containerId,
+		stepNodeIds,
+		stepIndex,
+		steps,
+		abilities,
+	] );
+
+	const innerSteps = Array.isArray( container?.steps ) ? container.steps : [];
+
+	const updateLoop = ( patch ) => {
+		const next = {
+			...loopCfg,
+			...patch,
+		};
+		if ( next.source === 'static' ) {
+			onUpdateStep( stepIndex, {
+				loop: {
+					source: 'static',
+					path: '',
+					static: Array.isArray( next.static ) ? next.static : [],
+				},
+			} );
+		} else {
+			onUpdateStep( stepIndex, {
+				loop: {
+					source: next.source || 'previous',
+					path: next.path || '$',
+				},
+			} );
+		}
+	};
+
+	const handleSourceChange = ( nextSource ) => {
+		if ( nextSource === 'static' ) {
+			const currentStatic = Array.isArray( loopCfg.static )
+				? loopCfg.static
+				: [];
+			setStaticDraft( stringifyJson( currentStatic ) );
+			setStaticError( false );
+			updateLoop( { source: 'static', static: currentStatic } );
+		} else {
+			updateLoop( { source: nextSource, path: '$' } );
+		}
+	};
+
+	const handleStaticChange = ( nextText ) => {
+		setStaticDraft( nextText );
+		try {
+			const parsed = safeJsonParse( nextText );
+			if ( ! Array.isArray( parsed ) ) {
+				setStaticError( true );
+				return;
+			}
+			setStaticError( false );
+			updateLoop( { source: 'static', static: parsed } );
+		} catch {
+			setStaticError( true );
+		}
+	};
+
+	const formattedRunOutput = useMemo(
+		() =>
+			runStep?.output !== undefined
+				? stringifyJson( runStep.output )
+				: '',
+		[ runStep?.output ]
+	);
+
+	if ( ! container ) {
+		return null;
+	}
+
+	return (
+		<div className="baton-inspector__panels">
+			<PanelBody
+				title={ sprintf(
+					/* translators: %d: 1-based step number */
+					__( 'Step %d · Loop Container', 'baton' ),
+					stepIndex + 1
+				) }
+				initialOpen
+			>
+				<TextControl
+					label={ __( 'Label', 'baton' ) }
+					value={ container.label || '' }
+					placeholder={ __( 'e.g. For each order', 'baton' ) }
+					onChange={ ( val ) =>
+						onUpdateStep( stepIndex, { label: val } )
+					}
+					__nextHasNoMarginBottom
+				/>
+				<p className="baton-inspector__help">
+					{ __(
+						'Runs every step inside this container once per item in the input array. Inside steps access the current item via loop.item, loop.iteration, and loop.input_count.',
+						'baton'
+					) }
+				</p>
+				<div className="baton-inspector__row-actions">
+					<Button
+						variant="secondary"
+						size="compact"
+						onClick={ () => onDuplicateStep( stepIndex ) }
+					>
+						{ __( 'Duplicate', 'baton' ) }
+					</Button>
+					<Button
+						variant="secondary"
+						size="compact"
+						isDestructive
+						onClick={ () => onRemoveStep( stepIndex ) }
+					>
+						{ __( 'Remove loop', 'baton' ) }
+					</Button>
+				</div>
+			</PanelBody>
+
+			<PanelBody title={ __( 'Array Source', 'baton' ) } initialOpen>
+				<div className="baton-inspector__field">
+					<label
+						className="baton-inspector__label"
+						htmlFor={ `baton-loop-source-${ containerId }` }
+					>
+						{ __( 'Iterate over source', 'baton' ) }
+					</label>
+					<select
+						id={ `baton-loop-source-${ containerId }` }
+						className="baton-ability-select"
+						value={ loopSource }
+						onChange={ ( e ) =>
+							handleSourceChange( e.target.value )
+						}
+					>
+						<option value="previous">
+							{ __( 'Previous step output', 'baton' ) }
+						</option>
+						<option value="initial">
+							{ __( 'Workflow input (initial)', 'baton' ) }
+						</option>
+						{ upstreamStepOptions.map( ( opt ) => (
+							<option key={ opt.id } value={ opt.id }>
+								{ opt.label }
+							</option>
+						) ) }
+						<option value="static">
+							{ __( 'Static JSON array', 'baton' ) }
+						</option>
+					</select>
+				</div>
+
+				{ loopSource === 'static' ? (
+					<div className="baton-inspector__field">
+						<TextareaControl
+							label={ __( 'Static array JSON', 'baton' ) }
+							value={ staticDraft }
+							onChange={ handleStaticChange }
+							rows={ 5 }
+							className="baton-json-textarea"
+							help={
+								staticError
+									? __(
+											'Must be a valid JSON array, e.g. ["post", "page"] or [{"id": 1}].',
+											'baton'
+										)
+									: __(
+											'Each array element runs the inner steps once.',
+											'baton'
+										)
+							}
+						/>
+						{ staticError && (
+							<Notice status="error" isDismissible={ false }>
+								{ __(
+									'Enter a valid JSON array (starting with [).',
+									'baton'
+								) }
+							</Notice>
+						) }
+					</div>
+				) : (
+					<div className="baton-inspector__field">
+						<FieldPathPicker
+							mode="select"
+							label={ __( 'Array path', 'baton' ) }
+							value={ loopPath }
+							tree={ resolvedSourceTree.tree }
+							totalItems={ resolvedSourceTree.totalItems }
+							leafCount={ resolvedSourceTree.leafCount }
+							placeholder={ __(
+								'Whole output ($) or select field…',
+								'baton'
+							) }
+							customPlaceholder="e.g. orders or $"
+							popoverPlacement="bottom-end"
+							onChange={ ( val ) =>
+								updateLoop( { path: val || '$' } )
+							}
+						/>
+						<p className="baton-inspector__help">
+							{ __(
+								'Use "$" when the upstream source itself returns a list, or pick an array property like "orders".',
+								'baton'
+							) }
+						</p>
+					</div>
+				) }
+			</PanelBody>
+
+			<PanelBody
+				title={ sprintf(
+					/* translators: %d: number of inner steps */
+					__( 'Inner Steps (%d)', 'baton' ),
+					innerSteps.length
+				) }
+				initialOpen
+			>
+				{ innerSteps.length === 0 ? (
+					<p className="baton-inspector__help">
+						{ __(
+							'No steps inside this loop yet. Add one or more steps to run per item.',
+							'baton'
+						) }
+					</p>
+				) : (
+					<ul className="baton-loop-inspector__inner-list">
+						{ innerSteps.map( ( inner, iIdx ) => {
+							const ab = getAbility( abilities, inner?.ability );
+							return (
+								<li key={ inner?.id || `inner-${ iIdx }` }>
+									<button
+										type="button"
+										className="baton-loop-inspector__inner-btn"
+										onClick={ () =>
+											onSelectInnerStep?.(
+												stepIndex,
+												iIdx
+											)
+										}
+									>
+										<span>
+											{ sprintf(
+												/* translators: 1: inner index, 2: ability label */
+												__( '%1$d. %2$s', 'baton' ),
+												iIdx + 1,
+												ab?.label ||
+													inner?.ability ||
+													__(
+														'Choose an ability',
+														'baton'
+													)
+											) }
+										</span>
+										<span aria-hidden="true">→</span>
+									</button>
+								</li>
+							);
+						} ) }
+					</ul>
+				) }
+				<div className="baton-inspector__row-actions">
+					<Button
+						variant="secondary"
+						size="compact"
+						onClick={ () => onAddInnerStep?.( stepIndex ) }
+					>
+						{ __( '+ Add step inside loop', 'baton' ) }
+					</Button>
+				</div>
+			</PanelBody>
+
+			<PanelBody
+				title={ __( 'Container Output Shape', 'baton' ) }
+				initialOpen={ false }
+			>
+				<p className="baton-inspector__help">
+					{ __(
+						'Downstream steps receive an object with these properties:',
+						'baton'
+					) }
+				</p>
+				<ul className="baton-loop-inspector__schema-list">
+					<li>
+						<code>results</code> —{ ' ' }
+						{ __( 'array of per-iteration outputs', 'baton' ) }
+					</li>
+					<li>
+						<code>input_count</code> —{ ' ' }
+						{ __( 'input array length', 'baton' ) }
+					</li>
+					<li>
+						<code>iteration_count</code> —{ ' ' }
+						{ __( 'iterations executed', 'baton' ) }
+					</li>
+					<li>
+						<code>results_count</code> —{ ' ' }
+						{ __( 'entries collected in results', 'baton' ) }
+					</li>
+				</ul>
+			</PanelBody>
+
+			{ runStep && (
+				<PanelBody
+					title={
+						runStep.success
+							? __( 'Last Run · Passed', 'baton' )
+							: __( 'Last Run · Failed', 'baton' )
+					}
+					initialOpen
+				>
+					{ runStep.loop && (
+						<p className="baton-inspector__help">
+							{ sprintf(
+								/* translators: 1: iteration count, 2: input count, 3: results count */
+								__(
+									'Ran %1$d of %2$d items (%3$d results).',
+									'baton'
+								),
+								Number( runStep.loop.iteration_count ?? 0 ),
+								Number( runStep.loop.input_count ?? 0 ),
+								Number( runStep.loop.results_count ?? 0 )
+							) }
+						</p>
+					) }
+					{ runStep.error && (
+						<Notice status="error" isDismissible={ false }>
+							{ runStep.error }
+						</Notice>
+					) }
+					{ Array.isArray( runStep.warnings ) &&
+						runStep.warnings.length > 0 && (
+							<Notice status="warning" isDismissible={ false }>
+								{ runStep.warnings.join( ' ' ) }
+							</Notice>
+						) }
+					{ formattedRunOutput && (
+						/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Scrollable JSON block focused to scope Cmd/Ctrl+A selection */
+						<pre
+							className="baton-inspector__run-output"
+							tabIndex={ 0 }
+							aria-label={ __(
+								'Loop container last run output JSON',
+								'baton'
+							) }
+							onKeyDown={ handleScopedSelectAllKeyDown }
+						>
+							{ formattedRunOutput }
+						</pre>
+					) }
+				</PanelBody>
+			) }
+		</div>
+	);
+}
+
 function StepTab( {
 	stepIndex,
 	step,
@@ -422,6 +901,8 @@ function StepTab( {
 	abilities,
 	initialInput,
 	runReport,
+	loopContext = null,
+	onSelectParentLoop = null,
 	onUpdateStep,
 	onNavigateLoopMismatch,
 	onFixStepTemplateLoop,
@@ -436,7 +917,9 @@ function StepTab( {
 	const stepNodeIds = workflowIndex.stepNodeIds;
 	const stepId = stepNodeIds[ stepIndex ] || '';
 	const ability = getAbility( abilities, step?.ability );
-	const runStep = runStepForNode( runReport, stepId, stepIndex );
+	const runStep = loopContext
+		? null
+		: runStepForNode( runReport, stepId, stepIndex );
 
 	const handleStepPatch = useCallback(
 		( patch ) => onUpdateStep( stepIndex, patch ),
@@ -462,18 +945,6 @@ function StepTab( {
 	const stepValidation = useMemo(
 		() => validateStepInputs( step, ability, stepIndex, graphContext ),
 		[ step, ability, stepIndex, graphContext ]
-	);
-
-	const downstreamLoopMismatches = useMemo(
-		() =>
-			findLoopMismatchedDownstreamRefs( {
-				stepIndex,
-				steps,
-				edges,
-				abilities,
-				precomputed: workflowIndex,
-			} ),
-		[ stepIndex, steps, edges, abilities, workflowIndex ]
 	);
 
 	const templateLoopMismatches = useMemo(
@@ -522,15 +993,6 @@ function StepTab( {
 		return null;
 	}
 
-	let loopPanelTitle = __( 'Loop', 'baton' );
-	if ( step.loop?.field && downstreamLoopMismatches.length > 0 ) {
-		loopPanelTitle = __( 'Loop (Active) · Update later steps', 'baton' );
-	} else if ( step.loop?.field ) {
-		loopPanelTitle = __( 'Loop (Active)', 'baton' );
-	} else if ( downstreamLoopMismatches.length > 0 ) {
-		loopPanelTitle = __( 'Loop · Update later steps', 'baton' );
-	}
-
 	const inputSummary =
 		ability?.input_summary?.summary || __( 'No input', 'baton' );
 	const outputSummary =
@@ -546,6 +1008,27 @@ function StepTab( {
 
 	return (
 		<div className="baton-inspector__panels">
+			{ loopContext && (
+				<div className="baton-inspector__loop-breadcrumb">
+					<span>
+						{ sprintf(
+							/* translators: %s: parent loop label */
+							__( 'Inside loop: %s', 'baton' ),
+							loopContext.container?.label ||
+								__( 'Loop', 'baton' )
+						) }
+					</span>
+					{ typeof onSelectParentLoop === 'function' && (
+						<Button
+							variant="link"
+							size="small"
+							onClick={ onSelectParentLoop }
+						>
+							{ __( 'Configure loop ↑', 'baton' ) }
+						</Button>
+					) }
+				</div>
+			) }
 			<PanelBody
 				title={ sprintf(
 					/* translators: %d: 1-based step number */
@@ -622,24 +1105,29 @@ function StepTab( {
 					edges={ edges }
 					abilities={ abilities }
 					precomputed={ workflowIndex }
+					loopContext={ loopContext }
 					initialInput={ initialInput }
 					onChange={ ( nextInput ) =>
 						onUpdateStep( stepIndex, { input: nextInput } )
 					}
 					compact
 				/>
-				<div className="baton-inspector__row-actions">
-					<Button
-						variant="secondary"
-						size="compact"
-						onClick={ () => onExpandIoModal( stepIndex, 'input' ) }
-					>
-						{ __( 'Expand input & schema…', 'baton' ) }
-					</Button>
-				</div>
+				{ ! loopContext && (
+					<div className="baton-inspector__row-actions">
+						<Button
+							variant="secondary"
+							size="compact"
+							onClick={ () =>
+								onExpandIoModal( stepIndex, 'input' )
+							}
+						>
+							{ __( 'Expand input & schema…', 'baton' ) }
+						</Button>
+					</div>
+				) }
 			</PanelBody>
 
-			{ ability && (
+			{ ability && ! loopContext && (
 				<PanelBody
 					title={ __( 'Schema Contract', 'baton' ) }
 					initialOpen={ false }
@@ -674,31 +1162,6 @@ function StepTab( {
 							</span>
 						</button>
 					</div>
-				</PanelBody>
-			) }
-
-			{ ability && (
-				<PanelBody
-					title={ loopPanelTitle }
-					initialOpen={
-						Boolean( step.loop ) ||
-						downstreamLoopMismatches.length > 0
-					}
-				>
-					<LoopPanel
-						step={ step }
-						ability={ ability }
-						mismatches={ downstreamLoopMismatches }
-						onToggle={ ( enabled ) =>
-							onUpdateStep( stepIndex, {
-								loop: enabled ? { field: '' } : null,
-							} )
-						}
-						onFieldChange={ ( field ) =>
-							onUpdateStep( stepIndex, { loop: { field } } )
-						}
-						onNavigateMismatch={ onNavigateLoopMismatch }
-					/>
 				</PanelBody>
 			) }
 
@@ -802,21 +1265,27 @@ function DataFilterTab( {
 	edges,
 	abilities,
 	initialInput,
+	entryNodeId = 'input',
+	loopContext = null,
 	onUpdateStep,
 	onDisconnectEdge,
 	onExpandFilterModal,
+	onSelectStep = null,
 } ) {
 	const {
 		stepNodeIds,
 		incomingEdges,
 		resolvedSourceNodeId,
 		isInitialSource,
+		isLoopContext,
 		mappingSource,
 		downstream,
 		downstreamAbility,
 		upstreamIndex,
+		upstream,
 		upstreamAbility,
 		upstreamLoops,
+		upstreamIsLoopContainer,
 		isReadonlyScalarSource,
 		scopedSavedMappings,
 		sourceTree,
@@ -828,11 +1297,29 @@ function DataFilterTab( {
 		edges,
 		abilities,
 		initialInput,
+		entryNodeId,
+		loopContext,
 	} );
 
 	const upstreamLabel = useMemo( () => {
+		if ( isLoopContext ) {
+			return __( 'Loop item (loop)', 'baton' );
+		}
 		if ( isInitialSource ) {
 			return __( 'Workflow input', 'baton' );
+		}
+		if ( upstreamIsLoopContainer ) {
+			return upstream?.label
+				? sprintf(
+						/* translators: %s: loop label */
+						__( 'Loop (%s)', 'baton' ),
+						upstream.label
+					)
+				: sprintf(
+						/* translators: %d: 1-based upstream step number */
+						__( 'Step %d (Loop)', 'baton' ),
+						upstreamIndex + 1
+					);
 		}
 		if ( upstreamIndex >= 0 && upstreamAbility?.label ) {
 			return sprintf(
@@ -851,7 +1338,10 @@ function DataFilterTab( {
 		}
 		return resolvedSourceNodeId;
 	}, [
+		isLoopContext,
 		isInitialSource,
+		upstreamIsLoopContainer,
+		upstream,
 		upstreamAbility,
 		upstreamIndex,
 		resolvedSourceNodeId,
@@ -954,7 +1444,8 @@ function DataFilterTab( {
 				resolvedSourceNodeId,
 				targetStepIndex,
 				stepNodeIds,
-				incomingEdges
+				incomingEdges,
+				entryNodeId
 			);
 			lastCommittedMappingsRef.current = merged;
 			onUpdateStep( targetStepIndex, {
@@ -984,6 +1475,51 @@ function DataFilterTab( {
 		const remaining = rows.filter( ( _, i ) => i !== rowIndex );
 		commitRows( remaining.length ? remaining : [ blankRow() ] );
 	};
+
+	if ( isLoopContainer( downstream ) ) {
+		return (
+			<div className="baton-inspector__panels">
+				<PanelBody
+					title={ __( 'Loop Container Connection', 'baton' ) }
+					initialOpen
+				>
+					<p className="baton-inspector__help">
+						{ sprintf(
+							/* translators: %s: upstream source label */
+							__(
+								'This wire feeds %s into a Loop Container. Configure which array path to iterate over on the Loop Container itself.',
+								'baton'
+							),
+							upstreamLabel
+						) }
+					</p>
+					<div className="baton-inspector__row-actions">
+						{ typeof onSelectStep === 'function' && (
+							<Button
+								variant="secondary"
+								size="compact"
+								onClick={ () =>
+									onSelectStep( targetStepIndex )
+								}
+							>
+								{ __( 'Configure Loop Container →', 'baton' ) }
+							</Button>
+						) }
+					</div>
+					<div className="baton-inspector__disconnect-wrap">
+						<Button
+							variant="secondary"
+							size="compact"
+							isDestructive
+							onClick={ () => onDisconnectEdge( edgeId ) }
+						>
+							{ __( 'Disconnect wire', 'baton' ) }
+						</Button>
+					</div>
+				</PanelBody>
+			</div>
+		);
+	}
 
 	return (
 		<div className="baton-inspector__panels">
@@ -1230,6 +1766,8 @@ function Inspector( {
 	onTabChange,
 	onClose,
 	selection,
+	onSelectStep,
+	onSelectInnerStep,
 	postId,
 	excerpt,
 	onExcerptChange,
@@ -1251,6 +1789,11 @@ function Inspector( {
 	runReport,
 	onInitialInputChange,
 	onUpdateStep,
+	onAddInnerStep,
+	onUpdateInnerStep,
+	onDuplicateInnerStep,
+	onRemoveInnerStep,
+	onDisconnectInnerEdge,
 	onNavigateLoopMismatch,
 	onFixStepTemplateLoop,
 	onDuplicateStep,
@@ -1260,16 +1803,31 @@ function Inspector( {
 	onExpandIoModal,
 	onExpandFilterModal,
 } ) {
+	const selectedOuterStep =
+		'step' === selection?.type ? steps[ selection.stepIndex ] : null;
+	const selectedIsLoopContainer = isLoopContainer( selectedOuterStep );
+
 	let selectionLabel = __( 'Step', 'baton' );
 	if ( 'input' === selection?.type ) {
 		selectionLabel = __( 'Input', 'baton' );
 	} else if ( 'step' === selection?.type ) {
+		selectionLabel = selectedIsLoopContainer
+			? __( 'Loop', 'baton' )
+			: sprintf(
+					/* translators: %d: 1-based step number */
+					__( 'Step %d', 'baton' ),
+					selection.stepIndex + 1
+				);
+	} else if ( 'innerStep' === selection?.type ) {
 		selectionLabel = sprintf(
-			/* translators: %d: 1-based step number */
-			__( 'Step %d', 'baton' ),
-			selection.stepIndex + 1
+			/* translators: %d: 1-based inner step number */
+			__( 'Loop Step %d', 'baton' ),
+			selection.innerIndex + 1
 		);
-	} else if ( 'edge' === selection?.type ) {
+	} else if (
+		'edge' === selection?.type ||
+		'innerEdge' === selection?.type
+	) {
 		selectionLabel = __( 'Data filter', 'baton' );
 	}
 
@@ -1376,27 +1934,116 @@ function Inspector( {
 						/>
 					) }
 
-				{ 'selection' === resolvedTab && 'step' === selection?.type && (
-					<StepTab
-						key={
-							steps[ selection.stepIndex ]?.id ||
-							`step-${ selection.stepIndex }`
-						}
-						stepIndex={ selection.stepIndex }
-						step={ steps[ selection.stepIndex ] }
-						steps={ steps }
-						edges={ edges }
-						abilities={ abilities }
-						initialInput={ initialInput }
-						runReport={ runReport }
-						onUpdateStep={ onUpdateStep }
-						onNavigateLoopMismatch={ onNavigateLoopMismatch }
-						onFixStepTemplateLoop={ onFixStepTemplateLoop }
-						onDuplicateStep={ onDuplicateStep }
-						onRemoveStep={ onRemoveStep }
-						onExpandIoModal={ onExpandIoModal }
-					/>
-				) }
+				{ 'selection' === resolvedTab &&
+					'step' === selection?.type &&
+					selectedIsLoopContainer && (
+						<LoopContainerTab
+							key={
+								selectedOuterStep?.id ||
+								`loop-${ selection.stepIndex }`
+							}
+							stepIndex={ selection.stepIndex }
+							container={ selectedOuterStep }
+							steps={ steps }
+							edges={ edges }
+							abilities={ abilities }
+							initialInput={ initialInput }
+							runReport={ runReport }
+							onUpdateStep={ onUpdateStep }
+							onAddInnerStep={ onAddInnerStep }
+							onSelectInnerStep={ onSelectInnerStep }
+							onDuplicateStep={ onDuplicateStep }
+							onRemoveStep={ onRemoveStep }
+						/>
+					) }
+
+				{ 'selection' === resolvedTab &&
+					'step' === selection?.type &&
+					! selectedIsLoopContainer && (
+						<StepTab
+							key={
+								steps[ selection.stepIndex ]?.id ||
+								`step-${ selection.stepIndex }`
+							}
+							stepIndex={ selection.stepIndex }
+							step={ steps[ selection.stepIndex ] }
+							steps={ steps }
+							edges={ edges }
+							abilities={ abilities }
+							initialInput={ initialInput }
+							runReport={ runReport }
+							onUpdateStep={ onUpdateStep }
+							onNavigateLoopMismatch={ onNavigateLoopMismatch }
+							onFixStepTemplateLoop={ onFixStepTemplateLoop }
+							onDuplicateStep={ onDuplicateStep }
+							onRemoveStep={ onRemoveStep }
+							onExpandIoModal={ onExpandIoModal }
+						/>
+					) }
+
+				{ 'selection' === resolvedTab &&
+					'innerStep' === selection?.type &&
+					isLoopContainer( steps[ selection.containerIndex ] ) && (
+						<StepTab
+							key={
+								steps[ selection.containerIndex ]?.steps?.[
+									selection.innerIndex
+								]?.id ||
+								`inner-${ selection.containerIndex }-${ selection.innerIndex }`
+							}
+							stepIndex={ selection.innerIndex }
+							step={
+								steps[ selection.containerIndex ]?.steps?.[
+									selection.innerIndex
+								]
+							}
+							steps={
+								steps[ selection.containerIndex ]?.steps || []
+							}
+							edges={ normalizeEdges(
+								steps[ selection.containerIndex ]?.edges,
+								resolveStepNodeIds(
+									steps[ selection.containerIndex ]?.steps ||
+										[]
+								),
+								'loop'
+							) }
+							abilities={ abilities }
+							initialInput={ initialInput }
+							runReport={ null }
+							loopContext={ {
+								container: steps[ selection.containerIndex ],
+								containerId:
+									steps[ selection.containerIndex ]?.id || '',
+								containerIndex: selection.containerIndex,
+								outerSteps: steps,
+								outerEdges: edges,
+							} }
+							onSelectParentLoop={ () =>
+								onSelectStep?.( selection.containerIndex )
+							}
+							onUpdateStep={ ( iIdx, patch ) =>
+								onUpdateInnerStep?.(
+									selection.containerIndex,
+									iIdx,
+									patch
+								)
+							}
+							onDuplicateStep={ ( iIdx ) =>
+								onDuplicateInnerStep?.(
+									selection.containerIndex,
+									iIdx
+								)
+							}
+							onRemoveStep={ ( iIdx ) =>
+								onRemoveInnerStep?.(
+									selection.containerIndex,
+									iIdx
+								)
+							}
+							onExpandIoModal={ onExpandIoModal }
+						/>
+					) }
 
 				{ 'selection' === resolvedTab && 'edge' === selection?.type && (
 					<DataFilterTab
@@ -1414,8 +2061,59 @@ function Inspector( {
 						onUpdateStep={ onUpdateStep }
 						onDisconnectEdge={ onDisconnectEdge }
 						onExpandFilterModal={ onExpandFilterModal }
+						onSelectStep={ onSelectStep }
 					/>
 				) }
+
+				{ 'selection' === resolvedTab &&
+					'innerEdge' === selection?.type &&
+					isLoopContainer( steps[ selection.containerIndex ] ) && (
+						<DataFilterTab
+							key={
+								selection.edgeId ||
+								`inner-${ selection.containerIndex }-${ selection.source }->${ selection.targetStepIndex }`
+							}
+							edgeId={ selection.edgeId }
+							sourceNodeId={ selection.source }
+							targetStepIndex={ selection.targetStepIndex }
+							steps={
+								steps[ selection.containerIndex ]?.steps || []
+							}
+							edges={ normalizeEdges(
+								steps[ selection.containerIndex ]?.edges,
+								resolveStepNodeIds(
+									steps[ selection.containerIndex ]?.steps ||
+										[]
+								),
+								'loop'
+							) }
+							abilities={ abilities }
+							initialInput={ initialInput }
+							entryNodeId="loop"
+							loopContext={ {
+								container: steps[ selection.containerIndex ],
+								containerId:
+									steps[ selection.containerIndex ]?.id || '',
+								containerIndex: selection.containerIndex,
+								outerSteps: steps,
+								outerEdges: edges,
+							} }
+							onUpdateStep={ ( iIdx, patch ) =>
+								onUpdateInnerStep?.(
+									selection.containerIndex,
+									iIdx,
+									patch
+								)
+							}
+							onDisconnectEdge={ ( eId ) =>
+								onDisconnectInnerEdge?.(
+									selection.containerIndex,
+									eId
+								)
+							}
+							onExpandFilterModal={ () => {} }
+						/>
+					) }
 			</div>
 		</aside>
 	);

@@ -55,9 +55,12 @@ import { registerBuiltInChannels } from './channels';
 import { registerSavedValuesTab } from './modules/saved-values-tab';
 import { rewriteDownstreamLoopReferences } from './schema-form-utils';
 import {
+	defaultLoopContainer,
+	defaultLoopId,
 	defaultStep,
 	defaultStepId,
 	definitionFromSteps,
+	isLoopContainer,
 	isSafeAdminUrl,
 	normalizeStepsWithIds,
 } from './utils';
@@ -409,7 +412,12 @@ export default function EditorShell( {
 		}
 		const hasPopulatedSteps =
 			Array.isArray( initialDefinition?.steps ) &&
-			initialDefinition.steps.some( ( s ) => Boolean( s?.ability ) );
+			initialDefinition.steps.some( ( s ) =>
+				isLoopContainer( s )
+					? Array.isArray( s.steps ) &&
+						s.steps.some( ( inner ) => Boolean( inner?.ability ) )
+					: Boolean( s?.ability )
+			);
 		return Boolean( editorConfig.isNew ) || ! hasPopulatedSteps;
 	} );
 	const [ inspectorOpen, setInspectorOpen ] = useState( () => {
@@ -603,8 +611,7 @@ export default function EditorShell( {
 
 		const slugsToFetch = [];
 		const queued = new Set();
-		steps.forEach( ( step ) => {
-			const slug = step?.ability;
+		const queueSlug = ( slug ) => {
 			if (
 				typeof slug === 'string' &&
 				slug &&
@@ -616,6 +623,13 @@ export default function EditorShell( {
 				queued.add( slug );
 				slugsToFetch.push( slug );
 			}
+		};
+		steps.forEach( ( step ) => {
+			if ( isLoopContainer( step ) && Array.isArray( step.steps ) ) {
+				step.steps.forEach( ( inner ) => queueSlug( inner?.ability ) );
+				return;
+			}
+			queueSlug( step?.ability );
 		} );
 
 		if ( slugsToFetch.length === 0 ) {
@@ -1064,7 +1078,12 @@ export default function EditorShell( {
 				}
 
 				const validSteps = latestRef.current.steps.filter( ( s ) =>
-					Boolean( s?.ability )
+					isLoopContainer( s )
+						? Array.isArray( s.steps ) &&
+							s.steps.some( ( inner ) =>
+								Boolean( inner?.ability )
+							)
+						: Boolean( s?.ability )
 				);
 				if ( ! validSteps.length && ! trigger ) {
 					setRunError(
@@ -1356,15 +1375,346 @@ export default function EditorShell( {
 			if ( ! sourceStep ) {
 				return;
 			}
+			if ( isLoopContainer( sourceStep ) ) {
+				const oldToNew = new Map();
+				const clonedInner = ( sourceStep.steps || [] ).map(
+					( inner ) => {
+						const newId = defaultStepId();
+						if ( inner?.id ) {
+							oldToNew.set( inner.id, newId );
+						}
+						return {
+							...inner,
+							id: newId,
+						};
+					}
+				);
+				const clonedInnerEdges = Array.isArray( sourceStep.edges )
+					? sourceStep.edges.map( ( e ) => ( {
+							source: oldToNew.get( e.source ) || e.source,
+							target: oldToNew.get( e.target ) || e.target,
+						} ) )
+					: defaultLinearEdges(
+							resolveStepNodeIds( clonedInner ),
+							'loop'
+						);
+				const clone = {
+					...sourceStep,
+					id: defaultLoopId(),
+					loop: sourceStep.loop
+						? { ...sourceStep.loop }
+						: { source: 'previous', path: '$' },
+					steps: clonedInner,
+					edges: clonedInnerEdges,
+				};
+				setSteps( ( prev ) => [ ...prev, clone ] );
+				return;
+			}
 			const clone = {
 				...sourceStep,
 				id: defaultStepId(),
 				input_mappings: [],
-				loop: sourceStep.loop ? { ...sourceStep.loop } : null,
 			};
 			setSteps( ( prev ) => [ ...prev, clone ] );
 		},
 		[ view ]
+	);
+
+	const handleAddLoopContainer = useCallback( () => {
+		const curSteps = latestRef.current.steps;
+		const curEdges = latestRef.current.edges;
+		const curIds = latestRef.current.stepNodeIds;
+		const lastId = curIds[ curIds.length - 1 ] || 'input';
+		const initialSrc = lastId === 'input' ? 'initial' : 'previous';
+		const container = defaultLoopContainer( initialSrc, '$' );
+		const nextSteps = [ ...curSteps, container ];
+		const nextIds = resolveStepNodeIds( nextSteps );
+		const nextEdges = graphInfo.isLinear
+			? defaultLinearEdges( nextIds )
+			: [
+					...curEdges,
+					{
+						id: `edge-${ lastId }-to-${ container.id }`,
+						source: lastId,
+						target: container.id,
+					},
+				];
+		setSteps( nextSteps );
+		setEdges( nextEdges );
+		setSelection( { type: 'step', stepIndex: nextSteps.length - 1 } );
+		setInspectorOpen( true );
+		setInspectorTab( 'selection' );
+	}, [ graphInfo.isLinear ] );
+
+	const handleAddInnerStep = useCallback(
+		( containerIndex, abilitySlugToAdd = '' ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const curInner = Array.isArray( item.steps )
+						? item.steps
+						: [];
+					const curInnerIds = resolveStepNodeIds( curInner );
+					const curInnerEdges = normalizeEdges(
+						item.edges,
+						curInnerIds,
+						'loop'
+					);
+					const newInner = defaultStep();
+					if ( abilitySlugToAdd ) {
+						newInner.ability = abilitySlugToAdd;
+					}
+					const lastInnerId =
+						curInnerIds[ curInnerIds.length - 1 ] || 'loop';
+					const nextInner = [ ...curInner, newInner ];
+					const nextInnerEdges = [
+						...curInnerEdges,
+						{
+							id: `edge-${ lastInnerId }-to-${ newInner.id }`,
+							source: lastInnerId,
+							target: newInner.id,
+						},
+					];
+					return {
+						...item,
+						steps: nextInner,
+						edges: nextInnerEdges,
+					};
+				} )
+			);
+			const curContainer = latestRef.current.steps[ containerIndex ];
+			const nextInnerIdx = Array.isArray( curContainer?.steps )
+				? curContainer.steps.length
+				: 0;
+			setSelection( {
+				type: 'innerStep',
+				containerIndex,
+				innerIndex: nextInnerIdx,
+			} );
+			setInspectorOpen( true );
+			setInspectorTab( 'selection' );
+		},
+		[]
+	);
+
+	const handleUpdateInnerStep = useCallback(
+		( containerIndex, innerIndex, patch ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const nextInner = ( item.steps || [] ).map( ( s, j ) =>
+						j === innerIndex ? { ...s, ...patch } : s
+					);
+					return { ...item, steps: nextInner };
+				} )
+			);
+		},
+		[]
+	);
+
+	const handleDuplicateInnerStep = useCallback(
+		( containerIndex, innerIndex ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const src = item.steps?.[ innerIndex ];
+					if ( ! src ) {
+						return item;
+					}
+					const clone = {
+						...src,
+						id: defaultStepId(),
+						input_mappings: [],
+					};
+					const curInner = item.steps || [];
+					const curIds = resolveStepNodeIds( curInner );
+					const curEdges = normalizeEdges(
+						item.edges,
+						curIds,
+						'loop'
+					);
+					const lastId = curIds[ curIds.length - 1 ] || 'loop';
+					return {
+						...item,
+						steps: [ ...curInner, clone ],
+						edges: [
+							...curEdges,
+							{
+								id: `edge-${ lastId }-to-${ clone.id }`,
+								source: lastId,
+								target: clone.id,
+							},
+						],
+					};
+				} )
+			);
+		},
+		[]
+	);
+
+	const handleRemoveInnerStep = useCallback(
+		( containerIndex, innerIndex ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const curInner = Array.isArray( item.steps )
+						? item.steps
+						: [];
+					const curIds = resolveStepNodeIds( curInner );
+					const removedId = curIds[ innerIndex ];
+					const nextInner = curInner.filter(
+						( _, j ) => j !== innerIndex
+					);
+					const nextIds = resolveStepNodeIds( nextInner );
+					const curEdges = normalizeEdges(
+						item.edges,
+						curIds,
+						'loop'
+					);
+					const nextEdges = curEdges.filter(
+						( e ) =>
+							e.source !== removedId && e.target !== removedId
+					);
+					const allowedOuter = new Set( [
+						'input',
+						'loop',
+						...resolveStepNodeIds( prev ),
+					] );
+					return {
+						...item,
+						steps: pruneOrphanedMappings(
+							nextInner,
+							nextIds,
+							nextEdges,
+							'loop',
+							allowedOuter
+						),
+						edges: nextEdges,
+					};
+				} )
+			);
+			setSelection( { type: 'step', stepIndex: containerIndex } );
+		},
+		[]
+	);
+
+	const handleMoveInnerStep = useCallback(
+		( containerIndex, innerIndex, direction ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const curInner = Array.isArray( item.steps )
+						? item.steps
+						: [];
+					const target = innerIndex + direction;
+					if ( target < 0 || target >= curInner.length ) {
+						return item;
+					}
+					const nextInner = [ ...curInner ];
+					const tmp = nextInner[ innerIndex ];
+					nextInner[ innerIndex ] = nextInner[ target ];
+					nextInner[ target ] = tmp;
+					const nextIds = resolveStepNodeIds( nextInner );
+					const nextEdges = defaultLinearEdges( nextIds, 'loop' );
+					const allowedOuter = new Set( [
+						'input',
+						'loop',
+						...resolveStepNodeIds( prev ),
+					] );
+					return {
+						...item,
+						steps: pruneOrphanedMappings(
+							nextInner,
+							nextIds,
+							nextEdges,
+							'loop',
+							allowedOuter
+						),
+						edges: nextEdges,
+					};
+				} )
+			);
+		},
+		[]
+	);
+
+	const handleDisconnectInnerEdge = useCallback(
+		( containerIndex, edgeId ) => {
+			setSteps( ( prev ) =>
+				prev.map( ( item, idx ) => {
+					if ( idx !== containerIndex || ! isLoopContainer( item ) ) {
+						return item;
+					}
+					const curInner = Array.isArray( item.steps )
+						? item.steps
+						: [];
+					const curIds = resolveStepNodeIds( curInner );
+					const curEdges = normalizeEdges(
+						item.edges,
+						curIds,
+						'loop'
+					);
+					const nextEdges = curEdges.filter(
+						( e ) => e.id !== edgeId
+					);
+					const allowedOuter = new Set( [
+						'input',
+						'loop',
+						...resolveStepNodeIds( prev ),
+					] );
+					return {
+						...item,
+						steps: pruneOrphanedMappings(
+							curInner,
+							curIds,
+							nextEdges,
+							'loop',
+							allowedOuter
+						),
+						edges: nextEdges,
+					};
+				} )
+			);
+			setSelection( { type: 'step', stepIndex: containerIndex } );
+		},
+		[]
+	);
+
+	const handleSelectStepByIndex = useCallback(
+		( stepIdx ) => {
+			if (
+				'node' === view &&
+				canvasActionsRef.current?.selectStepIndex
+			) {
+				canvasActionsRef.current.selectStepIndex( stepIdx );
+				setInspectorOpen( true );
+				setInspectorTab( 'selection' );
+				return;
+			}
+			setSelection( { type: 'step', stepIndex: stepIdx } );
+			setInspectorOpen( true );
+			setInspectorTab( 'selection' );
+		},
+		[ view ]
+	);
+
+	const handleSelectInnerStep = useCallback(
+		( containerIndex, innerIndex ) => {
+			setSelection( { type: 'innerStep', containerIndex, innerIndex } );
+			setInspectorOpen( true );
+			setInspectorTab( 'selection' );
+		},
+		[]
 	);
 
 	const handleDisconnectEdge = useCallback(
@@ -1863,6 +2213,25 @@ export default function EditorShell( {
 														'baton'
 													) }
 												</MenuItem>
+												<MenuItem
+													onClick={ () => {
+														if (
+															canvasActionsRef
+																.current
+																?.addLoopContainer
+														) {
+															canvasActionsRef.current.addLoopContainer();
+														} else {
+															handleAddLoopContainer();
+														}
+														onClose();
+													} }
+												>
+													{ __(
+														'Add Loop Container',
+														'baton'
+													) }
+												</MenuItem>
 											</MenuGroup>
 										</>
 									) }
@@ -1892,6 +2261,8 @@ export default function EditorShell( {
 								onCloseInserter={ handleCloseInserter }
 								onSelectionChange={ handleSelectionChange }
 								onRequestInspector={ handleRequestInspector }
+								onAddInnerStep={ handleAddInnerStep }
+								onRemoveInnerStep={ handleRemoveInnerStep }
 								onLayoutChange={ setLayout }
 								onMetaChange={ setCanvasMeta }
 								onCycleBlocked={ handleCycleBlocked }
@@ -1908,6 +2279,15 @@ export default function EditorShell( {
 									graphInfo={ graphInfo }
 									multiRootWarning={ multiRootWarning }
 									onSelectionChange={ handleSelectionChange }
+									onSelectStep={ handleSelectStepByIndex }
+									onSelectInnerStep={ handleSelectInnerStep }
+									onAddLoopContainer={
+										handleAddLoopContainer
+									}
+									onAddInnerStep={ handleAddInnerStep }
+									onUpdateInnerStep={ handleUpdateInnerStep }
+									onMoveInnerStep={ handleMoveInnerStep }
+									onRemoveInnerStep={ handleRemoveInnerStep }
 									onChangeMappings={ handleChangeMappings }
 									onRemoveStep={ handleRemoveStep }
 									onOpenFilterModal={ handleOpenFilterModal }
@@ -1924,6 +2304,8 @@ export default function EditorShell( {
 							onTabChange={ setInspectorTab }
 							onClose={ handleCloseInspector }
 							selection={ selection }
+							onSelectStep={ handleSelectStepByIndex }
+							onSelectInnerStep={ handleSelectInnerStep }
 							postId={ postId }
 							excerpt={ excerpt }
 							onExcerptChange={ setExcerpt }
@@ -1945,6 +2327,11 @@ export default function EditorShell( {
 							runReport={ runReport }
 							onInitialInputChange={ setInitialInput }
 							onUpdateStep={ handleUpdateStep }
+							onAddInnerStep={ handleAddInnerStep }
+							onUpdateInnerStep={ handleUpdateInnerStep }
+							onDuplicateInnerStep={ handleDuplicateInnerStep }
+							onRemoveInnerStep={ handleRemoveInnerStep }
+							onDisconnectInnerEdge={ handleDisconnectInnerEdge }
 							onNavigateLoopMismatch={
 								handleNavigateLoopMismatch
 							}

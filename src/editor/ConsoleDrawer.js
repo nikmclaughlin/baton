@@ -114,6 +114,25 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 	onNavigateLoopMismatch,
 } ) {
 	const stepIdx = Number( step?.index ?? idx );
+	const isLoop = step?.type === 'loop';
+	const iterations = useMemo(
+		() =>
+			Array.isArray( step?.loop?.iterations ) ? step.loop.iterations : [],
+		[ step?.loop?.iterations ]
+	);
+	const defaultIterIndex = useMemo( () => {
+		const failedIdx = iterations.findIndex( ( it ) => ! it?.success );
+		return failedIdx >= 0 ? failedIdx : 0;
+	}, [ iterations ] );
+	const [ selectedIterIdx, setSelectedIterIdx ] =
+		useState( defaultIterIndex );
+
+	useEffect( () => {
+		setSelectedIterIdx( defaultIterIndex );
+	}, [ defaultIterIndex, step ] );
+
+	const activeIteration =
+		iterations[ selectedIterIdx ] || iterations[ 0 ] || null;
 	const stepCopyKey = `step-${ idx }`;
 	const stepInputCopyKey = `step-${ idx }-input`;
 	const stepOutputCopyKey = `step-${ idx }-output`;
@@ -144,20 +163,28 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 					{ step?.success ? '✓' : '✗' }
 				</span>
 				<strong>
-					{ sprintf(
-						/* translators: %d: 1-based step number */
-						__( 'Step %d', 'baton' ),
-						stepIdx + 1
-					) }
+					{ isLoop
+						? sprintf(
+								/* translators: 1: 1-based step number, 2: optional loop label */
+								__( 'Step %1$d · Loop%2$s', 'baton' ),
+								stepIdx + 1,
+								step?.label ? ` (${ step.label })` : ''
+							)
+						: sprintf(
+								/* translators: %d: 1-based step number */
+								__( 'Step %d', 'baton' ),
+								stepIdx + 1
+							) }
 				</strong>
-				<code>{ step?.ability || '' }</code>
-				{ step?.loop?.field && (
+				{ ! isLoop && <code>{ step?.ability || '' }</code> }
+				{ isLoop && step?.loop && (
 					<span className="baton-console__loop-pill">
 						{ sprintf(
-							/* translators: 1: iteration count, 2: loop field */
-							__( 'Loop %1$d× (%2$s)', 'baton' ),
-							Number( step.loop.iterations ?? 0 ),
-							step.loop.field
+							/* translators: 1: iteration count, 2: input count, 3: results count */
+							__( '%1$d/%2$d iter · %3$d results', 'baton' ),
+							Number( step.loop.iteration_count ?? 0 ),
+							Number( step.loop.input_count ?? 0 ),
+							Number( step.loop.results_count ?? 0 )
 						) }
 					</span>
 				) }
@@ -235,6 +262,202 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 						diagnostics={ stepLoopDiagnostics }
 						onNavigateLoopMismatch={ onNavigateLoopMismatch }
 					/>
+					{ isLoop && iterations.length > 0 && (
+						<div className="baton-console__loop-iterations">
+							<div className="baton-console__loop-iter-bar">
+								<span className="baton-console__io-label">
+									{ __( 'Iteration Inspector', 'baton' ) }
+								</span>
+								<select
+									className="baton-console__iter-select"
+									aria-label={ __(
+										'Select loop iteration',
+										'baton'
+									) }
+									value={ selectedIterIdx }
+									onChange={ ( event ) =>
+										setSelectedIterIdx(
+											Number( event.target.value )
+										)
+									}
+								>
+									{ iterations.map( ( iter, iIdx ) => (
+										<option
+											key={ `iter-${ iter.iteration }` }
+											value={ iIdx }
+										>
+											{ sprintf(
+												/* translators: 1: 1-based iteration number, 2: status */
+												__(
+													'Iteration %1$d (%2$s)',
+													'baton'
+												),
+												Number(
+													iter.iteration ?? iIdx + 1
+												),
+												iter.success
+													? __( 'ok', 'baton' )
+													: __( 'failed', 'baton' )
+											) }
+										</option>
+									) ) }
+								</select>
+								{ step?.loop?.iterations_truncated && (
+									<span className="baton-console__iter-note">
+										{ __(
+											'Showing capped iteration sample.',
+											'baton'
+										) }
+									</span>
+								) }
+							</div>
+
+							{ activeIteration && (
+								<div className="baton-console__iter-detail">
+									<ConsoleStepIoBlock
+										label={ sprintf(
+											/* translators: %d: 1-based iteration number */
+											__( 'Iteration %d item', 'baton' ),
+											Number(
+												activeIteration.iteration ?? 1
+											)
+										) }
+										copyAriaLabel={ __(
+											'Copy iteration item',
+											'baton'
+										) }
+										copiedAriaLabel={ __(
+											'Copied iteration item',
+											'baton'
+										) }
+										preAriaLabel={ __(
+											'Iteration item JSON',
+											'baton'
+										) }
+										value={ activeIteration.item }
+										isCopied={
+											copiedKey ===
+											`iter-item-${ idx }-${ activeIteration.iteration }`
+										}
+										onCopy={ () =>
+											onCopyJson(
+												`iter-item-${ idx }-${ activeIteration.iteration }`,
+												activeIteration.item
+											)
+										}
+									/>
+									{ ( activeIteration.steps || [] ).map(
+										( innerStep, inIdx ) => (
+											<div
+												key={ `inner-${ activeIteration.iteration }-${ inIdx }` }
+												className={ `baton-console__inner-step ${
+													innerStep?.success
+														? 'is-ok'
+														: 'is-fail'
+												}` }
+											>
+												<div className="baton-console__inner-step-head">
+													<span className="baton-console__step-dot">
+														{ innerStep?.success
+															? '✓'
+															: '✗' }
+													</span>
+													<strong>
+														{ sprintf(
+															/* translators: %d: 1-based inner step number */
+															__(
+																'Loop Step %d',
+																'baton'
+															),
+															inIdx + 1
+														) }
+													</strong>
+													<code>
+														{ innerStep?.ability ||
+															'' }
+													</code>
+												</div>
+												{ innerStep?.error && (
+													<p className="baton-console__inline-err">
+														{ innerStep.error }
+													</p>
+												) }
+												{ (
+													innerStep?.warnings || []
+												).map( ( wMsg, wI ) => (
+													<p
+														key={ `iw-${ wI }` }
+														className="baton-console__inline-warn"
+													>
+														{ wMsg }
+													</p>
+												) ) }
+												<ConsoleStepIoBlock
+													label={ __(
+														'Input',
+														'baton'
+													) }
+													copyAriaLabel={ __(
+														'Copy inner step input',
+														'baton'
+													) }
+													copiedAriaLabel={ __(
+														'Copied inner step input',
+														'baton'
+													) }
+													preAriaLabel={ __(
+														'Inner step input JSON',
+														'baton'
+													) }
+													value={ innerStep?.input }
+													isCopied={
+														copiedKey ===
+														`iter-in-${ idx }-${ activeIteration.iteration }-${ inIdx }`
+													}
+													onCopy={ () =>
+														onCopyJson(
+															`iter-in-${ idx }-${ activeIteration.iteration }-${ inIdx }`,
+															innerStep.input
+														)
+													}
+												/>
+												<ConsoleStepIoBlock
+													label={ __(
+														'Output',
+														'baton'
+													) }
+													copyAriaLabel={ __(
+														'Copy inner step output',
+														'baton'
+													) }
+													copiedAriaLabel={ __(
+														'Copied inner step output',
+														'baton'
+													) }
+													preAriaLabel={ __(
+														'Inner step output JSON',
+														'baton'
+													) }
+													value={ innerStep?.output }
+													isCopied={
+														copiedKey ===
+														`iter-out-${ idx }-${ activeIteration.iteration }-${ inIdx }`
+													}
+													onCopy={ () =>
+														onCopyJson(
+															`iter-out-${ idx }-${ activeIteration.iteration }-${ inIdx }`,
+															innerStep.output
+														)
+													}
+												/>
+											</div>
+										)
+									) }
+								</div>
+							) }
+						</div>
+					) }
+
 					<ConsoleStepIoBlock
 						label={ __( 'Resolved input', 'baton' ) }
 						copyAriaLabel={ sprintf(

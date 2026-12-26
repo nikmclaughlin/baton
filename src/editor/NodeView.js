@@ -32,11 +32,14 @@ import {
 import {
 	applyAbilityChange,
 	connectorSummary,
+	defaultLoopContainer,
+	defaultLoopId,
 	defaultStep,
 	defaultStepId,
 	getAbility,
 	getAbilitySafetyBadgeKeys,
 	groupAbilitiesByCategory,
+	isLoopContainer,
 } from './utils';
 import { AbilityAnnotationBadges } from './components';
 import {
@@ -44,6 +47,7 @@ import {
 	getCycleBlockingNodeIds,
 	isNonLinearGraph,
 	mappingsForEdge,
+	normalizeEdges,
 	pruneOrphanedMappings,
 	resolveLayout,
 	resolveStepNodeIds,
@@ -582,11 +586,312 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 	);
 } );
 
+function formatCanvasLoopSource( loopCfg ) {
+	if ( ! loopCfg || typeof loopCfg !== 'object' ) {
+		return '$';
+	}
+	if ( loopCfg.source === 'static' ) {
+		const count = Array.isArray( loopCfg.static )
+			? loopCfg.static.length
+			: 0;
+		return sprintf(
+			/* translators: %d: number of items */
+			__( 'Static (%d)', 'baton' ),
+			count
+		);
+	}
+	return loopCfg.path || '$';
+}
+
+const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
+	nodeId,
+	stepIndex,
+	step,
+	abilities,
+	baseX,
+	baseY,
+	dragDx,
+	dragDy,
+	isSelected,
+	isDragging,
+	inRole,
+	outRole,
+	runStep,
+	nodeRef,
+	registerPort,
+	onNodePointerDown,
+	onRequestInspector,
+	onNodeKeyDown,
+	onPortPointerDown,
+	onPortKeyDown,
+	onPortClick,
+	onSelectInnerStep,
+	onSelectInnerEdge,
+	onAddInnerStep,
+	onRemoveInnerStep,
+} ) {
+	const innerSteps = useMemo(
+		() => ( Array.isArray( step?.steps ) ? step.steps : [] ),
+		[ step?.steps ]
+	);
+	const innerNodeIds = useMemo(
+		() => resolveStepNodeIds( innerSteps ),
+		[ innerSteps ]
+	);
+	const innerEdges = useMemo(
+		() => normalizeEdges( step?.edges, innerNodeIds, 'loop' ),
+		[ step?.edges, innerNodeIds ]
+	);
+
+	const title =
+		step?.label ||
+		sprintf(
+			/* translators: %d: 1-based step number */
+			__( 'Loop %d', 'baton' ),
+			stepIndex + 1
+		);
+	const sourceLabel = formatCanvasLoopSource( step?.loop );
+
+	return (
+		// eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Canvas node handles drag/selection/keyboard nudging
+		<div
+			ref={ nodeRef }
+			data-node-id={ nodeId }
+			tabIndex={ 0 }
+			role="group"
+			aria-label={ sprintf(
+				/* translators: 1: loop title, 2: inner step count */
+				__( '%1$s loop container (%2$d steps)', 'baton' ),
+				title,
+				innerSteps.length
+			) }
+			className={ `baton-freeform__node baton-loop-node${
+				isSelected ? ' is-selected' : ''
+			}${ isDragging ? ' is-dragging' : '' }` }
+			style={ {
+				transform: `translate3d(${ baseX + dragDx }px, ${
+					baseY + dragDy
+				}px, 0)`,
+			} }
+			onPointerDown={ ( event ) => onNodePointerDown( event, nodeId ) }
+			onDoubleClick={ () => onRequestInspector?.() }
+			onKeyDown={ ( event ) => onNodeKeyDown( event, nodeId ) }
+		>
+			<PortHandle
+				portKey={ `${ nodeId }:in` }
+				side="in"
+				label={ sprintf(
+					/* translators: %s: loop title */
+					__( '%s input port', 'baton' ),
+					title
+				) }
+				roleState={ inRole }
+				registerPort={ registerPort }
+				onPointerDown={ onPortPointerDown }
+				onKeyDown={ onPortKeyDown }
+				onClick={ onPortClick }
+			/>
+
+			<div className="baton-loop-node__header">
+				<div className="baton-loop-node__title-row">
+					<span className="baton-loop-node__badge">
+						{ __( '↻ Loop', 'baton' ) }
+					</span>
+					<strong className="baton-loop-node__title">
+						{ title }
+					</strong>
+					{ runStep && <RunBadge runStep={ runStep } /> }
+				</div>
+				<div className="baton-loop-node__meta">
+					<span className="baton-compact-node__chip baton-compact-node__chip--loop">
+						{ sourceLabel }
+					</span>
+					<span className="baton-compact-node__chip">
+						{ sprintf(
+							/* translators: %d: number of inner steps */
+							_n(
+								'%d step',
+								'%d steps',
+								innerSteps.length,
+								'baton'
+							),
+							innerSteps.length
+						) }
+					</span>
+				</div>
+			</div>
+
+			<div className="baton-loop-node__body" data-no-drag="1">
+				<div className="baton-loop-node__entry">
+					<code>loop.item</code>
+					<span>{ __( 'per item', 'baton' ) }</span>
+				</div>
+
+				{ innerSteps.length === 0 ? (
+					<div className="baton-loop-node__empty">
+						{ __( 'Drop or add a step inside', 'baton' ) }
+					</div>
+				) : (
+					<div className="baton-loop-node__inner-list">
+						{ innerSteps.map( ( innerStep, innerIdx ) => {
+							const innerId = innerNodeIds[ innerIdx ];
+							const innerAbility = getAbility(
+								abilities,
+								innerStep?.ability
+							);
+							const incomingForInner = innerEdges.filter(
+								( e ) => e.target === innerId
+							);
+							const edgeSource =
+								innerIdx === 0
+									? 'loop'
+									: innerNodeIds[ innerIdx - 1 ] || 'loop';
+							const scopedMappings = mappingsForEdge(
+								innerStep?.input_mappings,
+								edgeSource,
+								innerIdx,
+								innerNodeIds,
+								incomingForInner,
+								'loop'
+							);
+							const filterLabel = connectorSummary(
+								scopedMappings,
+								innerAbility
+							);
+
+							return (
+								<div
+									key={ innerId || `inner-${ innerIdx }` }
+									className="baton-loop-node__inner-slot"
+								>
+									<button
+										type="button"
+										className={ `baton-loop-node__filter-chip${
+											filterLabel ? ' is-configured' : ''
+										}` }
+										onClick={ ( event ) => {
+											event.stopPropagation();
+											onSelectInnerEdge?.( {
+												type: 'innerEdge',
+												containerIndex: stepIndex,
+												edgeId: `edge-${ edgeSource }-to-${ innerId }`,
+												source: edgeSource,
+												target: innerId,
+												targetStepIndex: innerIdx,
+											} );
+										} }
+									>
+										{ filterLabel ||
+											__( '+ Data filter', 'baton' ) }
+									</button>
+
+									<div
+										className="baton-loop-node__inner-card"
+										role="button"
+										tabIndex={ 0 }
+										onClick={ ( event ) => {
+											event.stopPropagation();
+											onSelectInnerStep?.(
+												stepIndex,
+												innerIdx
+											);
+										} }
+										onKeyDown={ ( event ) => {
+											if (
+												event.key === 'Enter' ||
+												event.key === ' '
+											) {
+												event.preventDefault();
+												event.stopPropagation();
+												onSelectInnerStep?.(
+													stepIndex,
+													innerIdx
+												);
+											}
+										} }
+									>
+										<div className="baton-loop-node__inner-card-head">
+											<span className="baton-loop-node__inner-index">
+												{ innerIdx + 1 }
+											</span>
+											<span className="baton-loop-node__inner-title">
+												{ innerAbility?.label ||
+													innerStep?.ability ||
+													__(
+														'Choose an ability',
+														'baton'
+													) }
+											</span>
+											<button
+												type="button"
+												className="baton-loop-node__inner-remove"
+												aria-label={ __(
+													'Remove inner step',
+													'baton'
+												) }
+												title={ __(
+													'Remove step from loop',
+													'baton'
+												) }
+												onClick={ ( event ) => {
+													event.stopPropagation();
+													onRemoveInnerStep?.(
+														stepIndex,
+														innerIdx
+													);
+												} }
+											>
+												×
+											</button>
+										</div>
+										{ innerAbility?.slug && (
+											<div className="baton-loop-node__inner-slug">
+												{ innerAbility.slug }
+											</div>
+										) }
+									</div>
+								</div>
+							);
+						} ) }
+					</div>
+				) }
+
+				<button
+					type="button"
+					className="baton-loop-node__add-btn"
+					onClick={ ( event ) => {
+						event.stopPropagation();
+						onAddInnerStep?.( stepIndex );
+					} }
+				>
+					{ __( '+ Add step', 'baton' ) }
+				</button>
+			</div>
+
+			<PortHandle
+				portKey={ `${ nodeId }:out` }
+				side="out"
+				label={ sprintf(
+					/* translators: %s: loop title */
+					__( '%s output port', 'baton' ),
+					title
+				) }
+				roleState={ outRole }
+				registerPort={ registerPort }
+				onPointerDown={ onPortPointerDown }
+				onKeyDown={ onPortKeyDown }
+				onClick={ onPortClick }
+			/>
+		</div>
+	);
+} );
+
 function AbilityPalette( {
 	abilities,
 	onDragAbilityStart,
 	onQuickAddAbility,
 	onQuickAddBlank,
+	onQuickAddLoop,
 	onClose,
 } ) {
 	const [ query, setQuery ] = useState( '' );
@@ -707,6 +1012,29 @@ function AbilityPalette( {
 					</span>
 				</button>
 
+				<button
+					type="button"
+					className="baton-palette-item baton-palette-item--loop"
+					onPointerDown={ ( event ) =>
+						onDragAbilityStart( event, '__loop__' )
+					}
+					onClick={ onQuickAddLoop }
+					title={ __(
+						'Add a Loop Container that runs one or more inner steps per array item',
+						'baton'
+					) }
+				>
+					<span
+						className="baton-palette-item__grip"
+						aria-hidden="true"
+					>
+						↻
+					</span>
+					<span className="baton-palette-item__label">
+						{ __( 'Loop Container', 'baton' ) }
+					</span>
+				</button>
+
 				{ groups.map( ( group ) => {
 					const isOpen =
 						Boolean( needle ) ||
@@ -813,6 +1141,8 @@ function NodeView( {
 	onCloseInserter,
 	onSelectionChange,
 	onRequestInspector,
+	onAddInnerStep,
+	onRemoveInnerStep,
 	onLayoutChange,
 	onMetaChange,
 	onCycleBlocked,
@@ -880,6 +1210,7 @@ function NodeView( {
 		snapEnabled,
 		abilities,
 		onCycleBlocked,
+		onAddInnerStep,
 	};
 
 	const undoStackRef = useRef( null );
@@ -1487,10 +1818,19 @@ function NodeView( {
 
 	const addStepAtPosition = useCallback(
 		( ability, point, autoConnectFrom ) => {
-			const base = defaultStep();
-			const newStep = ability
-				? applyAbilityChange( base, ability.slug, abilities )
-				: base;
+			let newStep;
+			if ( ability === '__loop__' ) {
+				const src =
+					autoConnectFrom && autoConnectFrom !== 'input'
+						? 'previous'
+						: 'initial';
+				newStep = defaultLoopContainer( src, '$' );
+			} else {
+				const base = defaultStep();
+				newStep = ability
+					? applyAbilityChange( base, ability.slug, abilities )
+					: base;
+			}
 			const snap = latestRef.current.snapEnabled;
 			const placed = {
 				x: snap
@@ -1526,15 +1866,17 @@ function NodeView( {
 				positions: nextPositions,
 				edges: nextEdges,
 			} );
-			announce(
-				ability
-					? sprintf(
-							/* translators: %s: ability label */
-							__( 'Added %s step to canvas.', 'baton' ),
-							ability.label
-						)
-					: __( 'Added blank step to canvas.', 'baton' )
-			);
+			let announcement = __( 'Added blank step to canvas.', 'baton' );
+			if ( ability === '__loop__' ) {
+				announcement = __( 'Added Loop Container to canvas.', 'baton' );
+			} else if ( ability ) {
+				announcement = sprintf(
+					/* translators: %s: ability label */
+					__( 'Added %s step to canvas.', 'baton' ),
+					ability.label
+				);
+			}
+			announce( announcement );
 		},
 		[ abilities, setSteps, setEdges, recordHistory ]
 	);
@@ -1588,12 +1930,43 @@ function NodeView( {
 			if ( ! sourceStep || ! sourceId ) {
 				return;
 			}
-			const clone = {
-				...sourceStep,
-				id: defaultStepId(),
-				input_mappings: [],
-				loop: sourceStep.loop ? { ...sourceStep.loop } : null,
-			};
+			let clone;
+			if ( isLoopContainer( sourceStep ) ) {
+				const oldToNew = new Map();
+				const clonedInner = ( sourceStep.steps || [] ).map(
+					( inner ) => {
+						const newId = defaultStepId();
+						if ( inner?.id ) {
+							oldToNew.set( inner.id, newId );
+						}
+						return { ...inner, id: newId };
+					}
+				);
+				const clonedInnerEdges = Array.isArray( sourceStep.edges )
+					? sourceStep.edges.map( ( e ) => ( {
+							source: oldToNew.get( e.source ) || e.source,
+							target: oldToNew.get( e.target ) || e.target,
+						} ) )
+					: defaultLinearEdges(
+							resolveStepNodeIds( clonedInner ),
+							'loop'
+						);
+				clone = {
+					...sourceStep,
+					id: defaultLoopId(),
+					loop: sourceStep.loop
+						? { ...sourceStep.loop }
+						: { source: 'previous', path: '$' },
+					steps: clonedInner,
+					edges: clonedInnerEdges,
+				};
+			} else {
+				clone = {
+					...sourceStep,
+					id: defaultStepId(),
+					input_mappings: [],
+				};
+			}
 			const sourcePos = latestRef.current.positions[ sourceId ] || {
 				x: 160,
 				y: 160,
@@ -1761,6 +2134,7 @@ function NodeView( {
 			redo: handleRedo,
 			autoArrange: handleAutoArrange,
 			addBlankStep: () => handleQuickAdd( null ),
+			addLoopContainer: () => handleQuickAdd( '__loop__' ),
 			zoomIn: () => engine.viewport.zoomBy( 1.18 ),
 			zoomOut: () => engine.viewport.zoomBy( 0.85 ),
 			zoomReset: () => engine.viewport.zoomTo( 1 ),
@@ -1840,8 +2214,10 @@ function NodeView( {
 									? Math.round( rawY / GRID_STEP ) * GRID_STEP
 									: rawY,
 								label:
-									ability?.label ||
-									__( 'Blank step', 'baton' ),
+									ability === '__loop__'
+										? __( 'Loop Container', 'baton' )
+										: ability?.label ||
+											__( 'Blank step', 'baton' ),
 							} );
 						} else {
 							setPaletteGhost( null );
@@ -1861,6 +2237,38 @@ function NodeView( {
 						);
 						if ( ! canvasPt ) {
 							return;
+						}
+						// Dropping a regular ability directly onto a Loop
+						// Container frame adds it inside that container.
+						const addInnerStep = latestRef.current.onAddInnerStep;
+						if (
+							ability !== '__loop__' &&
+							typeof addInnerStep === 'function'
+						) {
+							const curSteps = latestRef.current.steps || [];
+							const curIds = latestRef.current.stepNodeIds || [];
+							const curPos = latestRef.current.positions || {};
+							const curSizes = latestRef.current.nodeSizes || {};
+							for ( let i = 0; i < curSteps.length; i += 1 ) {
+								if ( ! isLoopContainer( curSteps[ i ] ) ) {
+									continue;
+								}
+								const cId = curIds[ i ];
+								const pos = curPos[ cId ];
+								if ( ! pos ) {
+									continue;
+								}
+								const sz = getNodeSize( curSizes, cId );
+								if (
+									canvasPt.x >= pos.x &&
+									canvasPt.x <= pos.x + sz.width &&
+									canvasPt.y >= pos.y &&
+									canvasPt.y <= pos.y + sz.height
+								) {
+									addInnerStep( i, ability?.slug || '' );
+									return;
+								}
+							}
 						}
 						addStepAtPosition(
 							ability,
@@ -2228,9 +2636,17 @@ function NodeView( {
 						incomingForTarget
 					)
 				: [];
-			const summary = targetStep
-				? connectorSummary( scopedMappings, targetAbility )
-				: '';
+			const targetIsLoop = isLoopContainer( targetStep );
+			let summary = '';
+			if ( targetIsLoop ) {
+				summary = sprintf(
+					/* translators: %s: loop source path */
+					__( 'Loop: %s', 'baton' ),
+					formatCanvasLoopSource( targetStep.loop )
+				);
+			} else if ( targetStep ) {
+				summary = connectorSummary( scopedMappings, targetAbility );
+			}
 
 			const sourceStepIndex =
 				'input' !== edge.source && stepIndexByNodeId.has( edge.source )
@@ -2422,6 +2838,7 @@ function NodeView( {
 						handleQuickAdd( ability )
 					}
 					onQuickAddBlank={ () => handleQuickAdd( null ) }
+					onQuickAddLoop={ () => handleQuickAdd( '__loop__' ) }
 					onClose={ onCloseInserter }
 				/>
 			) }
@@ -2631,6 +3048,59 @@ function NodeView( {
 								} else {
 									loopMismatchKind = 'stale';
 								}
+							}
+
+							if ( isLoopContainer( step ) ) {
+								return (
+									<CanvasLoopNode
+										key={ nodeId }
+										nodeId={ nodeId }
+										stepIndex={ stepIndex }
+										step={ step }
+										abilities={ abilities }
+										baseX={ basePos.x }
+										baseY={ basePos.y }
+										dragDx={ isDragging ? moveDraft.dx : 0 }
+										dragDy={ isDragging ? moveDraft.dy : 0 }
+										isSelected={ isSelected }
+										isDragging={ isDragging }
+										inRole={ inRole }
+										outRole={ outRole }
+										runStep={ runStep }
+										nodeRef={ getNodeRef( nodeId ) }
+										registerPort={ registerPortRef }
+										onNodePointerDown={
+											handleNodePointerDown
+										}
+										onRequestInspector={
+											onRequestInspector
+										}
+										onNodeKeyDown={ handleNodeKeyDown }
+										onPortPointerDown={
+											handlePortPointerDown
+										}
+										onPortKeyDown={ handlePortKeyDown }
+										onPortClick={ handlePortClick }
+										onSelectInnerStep={ ( cIdx, iIdx ) => {
+											setSelectedIds( [] );
+											setSelectedEdgeId( null );
+											onSelectionChange?.( {
+												type: 'innerStep',
+												containerIndex: cIdx,
+												innerIndex: iIdx,
+											} );
+											onRequestInspector?.();
+										} }
+										onSelectInnerEdge={ ( edgeSel ) => {
+											setSelectedIds( [] );
+											setSelectedEdgeId( null );
+											onSelectionChange?.( edgeSel );
+											onRequestInspector?.();
+										} }
+										onAddInnerStep={ onAddInnerStep }
+										onRemoveInnerStep={ onRemoveInnerStep }
+									/>
+								);
 							}
 
 							return (

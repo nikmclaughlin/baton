@@ -45,13 +45,13 @@ final class Baton_Input_Mapper {
 
 	/**
 	 * Matches prefix-scoped Baton template tokens (`{{previous.<path>}}`,
-	 * `{{initial.<path>}}`, `{{steps.<step_id>.<path>}}`, or `{{steps.<step_id>}}`)
-	 * with an optional leading backslash escape (`\{{...}}`).
+	 * `{{initial.<path>}}`, `{{loop.<path>}}`, `{{steps.<step_id>.<path>}}`,
+	 * or `{{steps.<step_id>}}`) with an optional leading backslash escape (`\{{...}}`).
 	 *
 	 * Arbitrary non-Baton braces (e.g. `{{customer_name}}`) do not match and
 	 * are left untouched.
 	 */
-	public const TEMPLATE_TOKEN_PATTERN = '/(\\\\)?\{\{\s*(previous|initial|steps)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/';
+	public const TEMPLATE_TOKEN_PATTERN = '/(\\\\)?\{\{\s*(previous|initial|steps|loop)\.([a-zA-Z0-9_*-]+(?:\.[a-zA-Z0-9_*-]+)*)\s*\}\}/';
 
 	/**
 	 * Whether the ability input schema is a single scalar value.
@@ -142,6 +142,7 @@ final class Baton_Input_Mapper {
 	 * Supported roots:
 	 * - `{{previous.<dot.path>}}` (last upstream parent output)
 	 * - `{{initial.<dot.path>}}` (workflow-level initial input)
+	 * - `{{loop.<dot.path>}}` (active Loop Container iteration context: `item`, `iteration`, `input_count`)
 	 * - `{{steps.<step_id>.<dot.path>}}` / `{{steps.<step_id>}}` (any upstream step output)
 	 *
 	 * Escaped tokens (`\{{previous.foo}}`) unescape to literal `{{previous.foo}}`.
@@ -154,6 +155,7 @@ final class Baton_Input_Mapper {
 	 * @param array<string, mixed>                                                  $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @param array<int, array{field: string, root: string, raw_path: string}>|null $unresolved     Optional collector for unresolved/empty-array upstream template tokens.
 	 * @param string                                                                $field_prefix    Optional field dot path for unresolved token diagnostics.
+	 * @param array<string, mixed>|null                                             $loop_context    Optional active Loop Container iteration context.
 	 * @return array{value: string, warnings: array<int, string>}
 	 */
 	public static function interpolate_string(
@@ -162,7 +164,8 @@ final class Baton_Input_Mapper {
 		array $initial_input = array(),
 		array $outputs_by_step = array(),
 		?array &$unresolved = null,
-		string $field_prefix = ''
+		string $field_prefix = '',
+		?array $loop_context = null
 	): array {
 		if ( false === strpos( $template, '{{' ) ) {
 			return array(
@@ -179,7 +182,7 @@ final class Baton_Input_Mapper {
 
 		$resolved = preg_replace_callback(
 			self::TEMPLATE_TOKEN_PATTERN,
-			static function ( array $matches ) use ( $previous_output, $initial_input, $outputs_by_step, &$warnings, $max_bytes, &$exceeded, &$accum, $track_unresolved, &$unresolved, $field_prefix ): string {
+			static function ( array $matches ) use ( $previous_output, $initial_input, $outputs_by_step, $loop_context, &$warnings, $max_bytes, &$exceeded, &$accum, $track_unresolved, &$unresolved, $field_prefix ): string {
 				if ( '' !== $matches[1] ) {
 					return substr( $matches[0], 1 );
 				}
@@ -204,10 +207,10 @@ final class Baton_Input_Mapper {
 					$dot_path   = $raw_path;
 				}
 
-				$source_data = self::resolve_source_data( $source_key, $previous_output, $initial_input, $outputs_by_step );
+				$source_data = self::resolve_source_data( $source_key, $previous_output, $initial_input, $outputs_by_step, $loop_context );
 
 				if ( null === $source_data ) {
-					if ( $track_unresolved && 'initial' !== $root ) {
+					if ( $track_unresolved && 'initial' !== $root && 'loop' !== $root ) {
 						$unresolved[] = array(
 							'field'    => $field_prefix,
 							'root'     => $root,
@@ -226,7 +229,7 @@ final class Baton_Input_Mapper {
 				$value = self::get_value_at_path( $source_data, $dot_path );
 
 				if ( null === $value ) {
-					if ( $track_unresolved && 'initial' !== $root ) {
+					if ( $track_unresolved && 'initial' !== $root && 'loop' !== $root ) {
 						$unresolved[] = array(
 							'field'    => $field_prefix,
 							'root'     => $root,
@@ -243,7 +246,7 @@ final class Baton_Input_Mapper {
 					return '';
 				}
 
-				if ( $track_unresolved && array() === $value && 'initial' !== $root ) {
+				if ( $track_unresolved && array() === $value && 'initial' !== $root && 'loop' !== $root ) {
 					$unresolved[] = array(
 						'field'    => $field_prefix,
 						'root'     => $root,
@@ -295,6 +298,7 @@ final class Baton_Input_Mapper {
 	 * @param array<string, mixed>                                                  $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @param int                                                                   $depth           Current recursion depth.
 	 * @param array<int, array{field: string, root: string, raw_path: string}>|null $unresolved     Optional collector for unresolved/empty-array upstream template tokens.
+	 * @param array<string, mixed>|null                                             $loop_context    Optional active Loop Container iteration context.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function interpolate_input(
@@ -303,7 +307,8 @@ final class Baton_Input_Mapper {
 		array $initial_input = array(),
 		array $outputs_by_step = array(),
 		int $depth = 0,
-		?array &$unresolved = null
+		?array &$unresolved = null,
+		?array $loop_context = null
 	): array {
 		$warnings = array();
 		$result   = self::interpolate_input_into(
@@ -314,7 +319,8 @@ final class Baton_Input_Mapper {
 			$depth,
 			$warnings,
 			$unresolved,
-			''
+			'',
+			$loop_context
 		);
 
 		return array(
@@ -335,6 +341,7 @@ final class Baton_Input_Mapper {
 	 * @param array<int, string>                                                    $warnings        Accumulated warnings (by reference).
 	 * @param array<int, array{field: string, root: string, raw_path: string}>|null $unresolved     Optional unresolved token collector (by reference).
 	 * @param string                                                                $field_prefix    Current field dot path.
+	 * @param array<string, mixed>|null                                             $loop_context    Optional active Loop Container iteration context.
 	 * @return mixed
 	 */
 	private static function interpolate_input_into(
@@ -345,7 +352,8 @@ final class Baton_Input_Mapper {
 		int $depth,
 		array &$warnings,
 		?array &$unresolved,
-		string $field_prefix
+		string $field_prefix,
+		?array $loop_context = null
 	) {
 		if ( $depth >= self::MAX_INTERPOLATE_DEPTH ) {
 			return $input;
@@ -362,7 +370,8 @@ final class Baton_Input_Mapper {
 				$initial_input,
 				$outputs_by_step,
 				$unresolved,
-				$field_prefix
+				$field_prefix,
+				$loop_context
 			);
 			foreach ( $interpolated['warnings'] as $warning ) {
 				$warnings[] = $warning;
@@ -386,7 +395,8 @@ final class Baton_Input_Mapper {
 					$depth + 1,
 					$warnings,
 					$unresolved,
-					$child_prefix
+					$child_prefix,
+					$loop_context
 				);
 			}
 
@@ -405,6 +415,7 @@ final class Baton_Input_Mapper {
 	 * @param array<string, mixed>                   $initial_input   Workflow-level input.
 	 * @param array<string, mixed>                   $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @param array<int, array<string, string>>|null $unresolved      Optional collector for unresolved/empty-array upstream mappings.
+	 * @param array<string, mixed>|null              $loop_context    Optional active Loop Container iteration context.
 	 * @return array{input: mixed, warnings: array<int, string>}
 	 */
 	public static function resolve_scalar_input(
@@ -413,7 +424,8 @@ final class Baton_Input_Mapper {
 		$previous_output,
 		array $initial_input = array(),
 		array $outputs_by_step = array(),
-		?array &$unresolved = null
+		?array &$unresolved = null,
+		?array $loop_context = null
 	): array {
 		$warnings         = array();
 		$input            = null;
@@ -431,10 +443,10 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			$source_data = self::resolve_source_data( (string) $source, $previous_output, $initial_input, $outputs_by_step );
+			$source_data = self::resolve_source_data( (string) $source, $previous_output, $initial_input, $outputs_by_step, $loop_context );
 
 			if ( null === $source_data ) {
-				if ( $track_unresolved && 'initial' !== $source && '$' !== $path ) {
+				if ( $track_unresolved && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 					$unresolved[] = $mapping;
 				}
 				$warnings[] = sprintf(
@@ -449,7 +461,7 @@ final class Baton_Input_Mapper {
 			$resolved_val = self::get_value_at_path( $source_data, $path );
 
 			if ( null === $resolved_val ) {
-				if ( $track_unresolved && 'initial' !== $source && '$' !== $path ) {
+				if ( $track_unresolved && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 					$unresolved[] = $mapping;
 				}
 				$warnings[] = sprintf(
@@ -460,7 +472,7 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			if ( $track_unresolved && array() === $resolved_val && 'initial' !== $source && '$' !== $path ) {
+			if ( $track_unresolved && array() === $resolved_val && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 				$unresolved[] = $mapping;
 			}
 
@@ -622,6 +634,7 @@ final class Baton_Input_Mapper {
 	 * @param array<string, mixed>                   $initial_input   Workflow-level input.
 	 * @param array<string, mixed>                   $outputs_by_step Upstream step outputs keyed by step ID.
 	 * @param array<int, array<string, string>>|null $unresolved      Optional collector for unresolved/empty-array upstream mappings.
+	 * @param array<string, mixed>|null              $loop_context    Optional active Loop Container iteration context.
 	 * @return array{input: array<string, mixed>, warnings: array<int, string>}
 	 */
 	public static function apply_mappings(
@@ -630,7 +643,8 @@ final class Baton_Input_Mapper {
 		$previous_output,
 		array $initial_input = array(),
 		array $outputs_by_step = array(),
-		?array &$unresolved = null
+		?array &$unresolved = null,
+		?array $loop_context = null
 	): array {
 		$warnings         = array();
 		$track_unresolved = null !== $unresolved;
@@ -649,16 +663,16 @@ final class Baton_Input_Mapper {
 			}
 
 			if ( '' === $target ) {
-				if ( $track_unresolved && 'initial' !== $source && '$' !== $path ) {
+				if ( $track_unresolved && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 					$unresolved[] = $mapping;
 				}
 				continue;
 			}
 
-			$source_data = self::resolve_source_data( $source, $previous_output, $initial_input, $outputs_by_step );
+			$source_data = self::resolve_source_data( $source, $previous_output, $initial_input, $outputs_by_step, $loop_context );
 
 			if ( null === $source_data ) {
-				if ( $track_unresolved && 'initial' !== $source && '$' !== $path ) {
+				if ( $track_unresolved && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 					$unresolved[] = $mapping;
 				}
 				$warnings[] = sprintf(
@@ -673,7 +687,7 @@ final class Baton_Input_Mapper {
 			$value = self::get_value_at_path( $source_data, $path );
 
 			if ( null === $value ) {
-				if ( $track_unresolved && 'initial' !== $source && '$' !== $path ) {
+				if ( $track_unresolved && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 					$unresolved[] = $mapping;
 				}
 				$warnings[] = sprintf(
@@ -685,7 +699,7 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			if ( $track_unresolved && array() === $value && 'initial' !== $source && '$' !== $path ) {
+			if ( $track_unresolved && array() === $value && 'initial' !== $source && 'loop' !== $source && '$' !== $path ) {
 				$unresolved[] = $mapping;
 			}
 
@@ -699,23 +713,29 @@ final class Baton_Input_Mapper {
 	}
 
 	/**
-	 * Resolve source payload for a mapping row (`initial`, `previous`, or an
-	 * upstream `<step_id>`).
+	 * Resolve source payload for a mapping row (`initial`, `previous`, `loop`,
+	 * or an upstream `<step_id>`).
 	 *
-	 * @param string               $source          Mapping source key.
-	 * @param mixed                $previous_output Previous step output.
-	 * @param array<string, mixed> $initial_input   Workflow-level input.
-	 * @param array<string, mixed> $outputs_by_step Upstream step outputs keyed by step ID.
+	 * @param string                    $source          Mapping source key.
+	 * @param mixed                     $previous_output Previous step output.
+	 * @param array<string, mixed>      $initial_input   Workflow-level input.
+	 * @param array<string, mixed>      $outputs_by_step Upstream step outputs keyed by step ID.
+	 * @param array<string, mixed>|null $loop_context    Optional active Loop Container iteration context.
 	 * @return mixed|null
 	 */
 	private static function resolve_source_data(
 		string $source,
 		$previous_output,
 		array $initial_input,
-		array $outputs_by_step
+		array $outputs_by_step,
+		?array $loop_context = null
 	) {
 		if ( 'initial' === $source ) {
 			return $initial_input;
+		}
+
+		if ( 'loop' === $source ) {
+			return $loop_context;
 		}
 
 		if ( 'previous' === $source || '' === $source ) {
@@ -738,6 +758,10 @@ final class Baton_Input_Mapper {
 	private static function source_label( string $source ): string {
 		if ( 'initial' === $source ) {
 			return __( 'workflow input', 'baton' );
+		}
+
+		if ( 'loop' === $source ) {
+			return __( 'loop context', 'baton' );
 		}
 
 		if ( 'previous' === $source || '' === $source ) {
@@ -797,21 +821,24 @@ final class Baton_Input_Mapper {
 	/**
 	 * Sanitize a mapping list from stored/POST data.
 	 *
-	 * Accepts `'initial'`, `'previous'`, or any valid upstream step ID listed
-	 * in `$valid_step_ids` (or pre-indexed `$allowed_step_ids_map`). Unknown
-	 * sources fall back to `'previous'`.
+	 * Accepts `'initial'`, `'previous'`, optionally `'loop'` (inside a Loop
+	 * Container), or any valid upstream step ID listed in `$valid_step_ids`
+	 * (or pre-indexed `$allowed_step_ids_map`). Unknown sources fall back to
+	 * `'previous'`.
 	 *
 	 * @param mixed                    $raw                  Raw mappings.
 	 * @param array<int, string>       $valid_step_ids       Optional valid step IDs allowed as mapping sources.
 	 * @param array<string, bool>|null $allowed_step_ids_map Optional pre-indexed map of valid step IDs.
 	 * @param string                   $exclude_step_id      Optional step ID disallowed as its own source.
+	 * @param bool                     $allow_loop_source    Whether `'loop'` is a valid mapping source (inner loop steps).
 	 * @return array<int, array<string, string>>
 	 */
 	public static function sanitize_mappings(
 		$raw,
 		array $valid_step_ids = array(),
 		?array $allowed_step_ids_map = null,
-		string $exclude_step_id = ''
+		string $exclude_step_id = '',
+		bool $allow_loop_source = false
 	): array {
 		if ( ! is_array( $raw ) || empty( $raw ) ) {
 			return array();
@@ -837,7 +864,10 @@ final class Baton_Input_Mapper {
 				continue;
 			}
 
-			if ( ! in_array( $source, array( 'previous', 'initial' ), true ) ) {
+			$is_builtin_source = in_array( $source, array( 'previous', 'initial' ), true )
+				|| ( $allow_loop_source && 'loop' === $source );
+
+			if ( ! $is_builtin_source ) {
 				$clean_step_source = substr( sanitize_key( $source ), 0, 40 );
 				if (
 					'' !== $clean_step_source

@@ -167,7 +167,7 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 		);
 	}
 
-	public function test_sanitize_definition_preserves_loop_config(): void {
+	public function test_sanitize_definition_migrates_legacy_loop_config(): void {
 		$raw = array(
 			'steps' => array(
 				array(
@@ -183,11 +183,26 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 		$result = Baton_Workflow_CPT::sanitize_definition( $raw );
 
 		$this->assertCount( 1, $result['steps'] );
-		$this->assertArrayHasKey( 'loop', $result['steps'][0] );
-		$this->assertSame( 'order_ids', $result['steps'][0]['loop']['field'] );
+		$container = $result['steps'][0];
+		$this->assertSame( 'loop', $container['type'] );
+		$this->assertSame( 'loop-step-0', $container['id'] );
+		$this->assertSame( 'initial', $container['loop']['source'] );
+		$this->assertSame( 'order_ids', $container['loop']['path'] );
+		$this->assertCount( 1, $container['steps'] );
+		$this->assertSame( 'baton-test/echo', $container['steps'][0]['ability'] );
+		$this->assertSame(
+			array(
+				array(
+					'source' => 'loop',
+					'path'   => 'item',
+					'target' => 'order_ids',
+				),
+			),
+			$container['steps'][0]['input_mappings']
+		);
 	}
 
-	public function test_sanitize_definition_preserves_loop_with_dot_path_field(): void {
+	public function test_sanitize_definition_migrates_legacy_loop_with_dot_path_field(): void {
 		$raw = array(
 			'steps' => array(
 				array(
@@ -203,7 +218,19 @@ class Test_Workflow_Cpt extends WP_UnitTestCase {
 		$result = Baton_Workflow_CPT::sanitize_definition( $raw );
 
 		$this->assertCount( 1, $result['steps'] );
-		$this->assertSame( 'order.items', $result['steps'][0]['loop']['field'] );
+		$container = $result['steps'][0];
+		$this->assertSame( 'loop', $container['type'] );
+		$this->assertSame( 'order.items', $container['loop']['path'] );
+		$this->assertSame(
+			array(
+				array(
+					'source' => 'loop',
+					'path'   => 'item',
+					'target' => 'order.items',
+				),
+			),
+			$container['steps'][0]['input_mappings']
+		);
 	}
 
 	public function test_sanitize_definition_strips_loop_with_empty_field(): void {
