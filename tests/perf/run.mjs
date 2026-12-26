@@ -229,7 +229,10 @@ async function ensureAdminStorageState( browser ) {
 	await page.fill( '#user_login', USERNAME );
 	await page.fill( '#user_pass', PASSWORD );
 	await Promise.all( [
-		page.waitForURL( /\/wp-admin\//, { timeout: 30_000 } ),
+		page.waitForURL( /\/wp-admin\//, {
+			waitUntil: 'domcontentloaded',
+			timeout: 30_000,
+		} ),
 		page.click( '#wp-submit' ),
 	] );
 	await context.storageState( { path: STORAGE_STATE } );
