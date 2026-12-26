@@ -264,4 +264,182 @@ class Test_Ability_Catalog extends WP_UnitTestCase {
 			$example
 		);
 	}
+
+	public function test_schema_paths_max_paths_early_stop_and_precomputed_io_summary(): void {
+		$properties = array();
+		for ( $i = 1; $i <= 50; $i++ ) {
+			$properties[ 'field_' . $i ] = array( 'type' => 'string' );
+		}
+
+		$array_schema = array(
+			'type'  => 'array',
+			'items' => array(
+				'type'       => 'object',
+				'properties' => $properties,
+			),
+		);
+
+		$capped = Baton_Schema_Paths::get_paths( $array_schema, true, 4 );
+		$this->assertCount( 4, $capped );
+
+		$full = Baton_Schema_Paths::get_paths( $array_schema );
+		$this->assertCount( 51, $full );
+
+		$summary_early       = Baton_Schema_Paths::io_summary( $array_schema );
+		$summary_precomputed = Baton_Schema_Paths::io_summary( $array_schema, $full );
+
+		$this->assertSame( $summary_precomputed, $summary_early );
+		$this->assertSame( 'array', $summary_early['kind'] );
+		$this->assertStringContainsString( '…', $summary_early['summary'] );
+	}
+
+	public function test_format_summary_and_get_one(): void {
+		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin_id );
+
+		$ability = wp_get_ability( 'baton/log' );
+		$this->assertInstanceOf( WP_Ability::class, $ability );
+
+		$summary = Baton_Ability_Catalog::format_summary( $ability );
+		$this->assertSame( 'baton/log', $summary['slug'] );
+		$this->assertFalse( $summary['hydrated'] );
+		$this->assertArrayHasKey( 'label', $summary );
+		$this->assertArrayHasKey( 'description', $summary );
+		$this->assertArrayHasKey( 'category', $summary );
+		$this->assertArrayHasKey( 'input_summary', $summary );
+		$this->assertArrayHasKey( 'output_summary', $summary );
+		$this->assertArrayHasKey( 'has_input', $summary );
+		$this->assertArrayHasKey( 'has_output', $summary );
+		$this->assertArrayNotHasKey( 'input_schema', $summary );
+		$this->assertArrayNotHasKey( 'output_schema', $summary );
+		$this->assertArrayNotHasKey( 'input_targets', $summary );
+		$this->assertArrayNotHasKey( 'output_paths', $summary );
+		$this->assertArrayNotHasKey( 'example_input', $summary );
+
+		$full = Baton_Ability_Catalog::get_one( 'baton/log' );
+		$this->assertIsArray( $full );
+		$this->assertSame( 'baton/log', $full['slug'] );
+		$this->assertTrue( $full['hydrated'] );
+		$this->assertArrayHasKey( 'input_schema', $full );
+		$this->assertArrayHasKey( 'output_schema', $full );
+		$this->assertArrayHasKey( 'input_targets', $full );
+		$this->assertArrayHasKey( 'output_paths', $full );
+		$this->assertArrayHasKey( 'example_input', $full );
+
+		$this->assertNull( Baton_Ability_Catalog::get_one( '' ) );
+		$this->assertNull( Baton_Ability_Catalog::get_one( 'nonexistent/ability-slug' ) );
+
+		wp_set_current_user( 0 );
+	}
+
+	public function test_get_editor_bootstrap_eager_vs_lazy_threshold(): void {
+		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin_id );
+
+		// High limit => all abilities eagerly hydrated.
+		$eager = Baton_Ability_Catalog::get_editor_bootstrap( array(), 500 );
+		$this->assertNotEmpty( $eager );
+		foreach ( $eager as $item ) {
+			$this->assertTrue( $item['hydrated'], 'Expected eager bootstrap to hydrate ' . $item['slug'] );
+			$this->assertArrayHasKey( 'input_schema', $item );
+		}
+
+		// Threshold 1 (below built-in abilities count) => only requested slugs hydrated.
+		$lazy   = Baton_Ability_Catalog::get_editor_bootstrap( array( 'baton/log' ), 1 );
+		$by_key = array();
+		foreach ( $lazy as $item ) {
+			$by_key[ $item['slug'] ] = $item;
+		}
+
+		$this->assertArrayHasKey( 'baton/log', $by_key );
+		$this->assertTrue( $by_key['baton/log']['hydrated'] );
+		$this->assertArrayHasKey( 'input_schema', $by_key['baton/log'] );
+
+		$thin_count = 0;
+		foreach ( $by_key as $slug => $item ) {
+			if ( 'baton/log' === $slug ) {
+				continue;
+			}
+			$this->assertFalse( $item['hydrated'], 'Expected unused ability to stay thin: ' . $slug );
+			$this->assertArrayNotHasKey( 'input_schema', $item );
+			++$thin_count;
+		}
+		$this->assertGreaterThan( 0, $thin_count );
+
+		// Filter `baton_catalog_eager_hydrate_limit` controls default limit.
+		$filter_cb = static function (): int {
+			return 1;
+		};
+		add_filter( 'baton_catalog_eager_hydrate_limit', $filter_cb );
+		try {
+			$filtered = Baton_Ability_Catalog::get_editor_bootstrap( array( 'baton/save-output' ) );
+			$found    = array();
+			foreach ( $filtered as $item ) {
+				$found[ $item['slug'] ] = $item;
+			}
+			$this->assertTrue( $found['baton/save-output']['hydrated'] );
+			$this->assertFalse( $found['baton/log']['hydrated'] );
+		} finally {
+			remove_filter( 'baton_catalog_eager_hydrate_limit', $filter_cb );
+			wp_set_current_user( 0 );
+		}
+	}
+
+	public function test_rest_ability_detail_single_batch_errors_and_permissions(): void {
+		$admin_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+
+		// Ensure REST routes are registered.
+		$server = rest_get_server();
+
+		// 1. Subscriber is forbidden (403).
+		wp_set_current_user( $subscriber_id );
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'name', 'baton/log' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 403, $res->get_status() );
+
+		// 2. Admin single lookup (200).
+		wp_set_current_user( $admin_id );
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'name', 'baton/log' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 200, $res->get_status() );
+		$data = $res->get_data();
+		$this->assertSame( 'baton/log', $data['slug'] );
+		$this->assertTrue( $data['hydrated'] );
+		$this->assertArrayHasKey( 'input_schema', $data );
+
+		// 3. Single missing ability (404).
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'name', 'baton/does-not-exist' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 404, $res->get_status() );
+
+		// 4. Batch comma-separated lookup with one missing (200).
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'names', 'baton/log,baton/save-output,baton/missing-slug' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 200, $res->get_status() );
+		$batch_data = $res->get_data();
+		$this->assertCount( 2, $batch_data['abilities'] );
+		$this->assertSame( array( 'baton/missing-slug' ), $batch_data['missing'] );
+
+		// 5. Batch over limit (> 50) returns 400.
+		$too_many = array();
+		for ( $i = 0; $i < 51; $i++ ) {
+			$too_many[] = 'test/ability-' . $i;
+		}
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'names', $too_many );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 400, $res->get_status() );
+
+		// 6. Missing both `name` and `names` returns 400.
+		$req = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 400, $res->get_status() );
+
+		wp_set_current_user( 0 );
+	}
 }

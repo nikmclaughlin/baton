@@ -1,6 +1,7 @@
 const {
 	test,
 	expect,
+	wpCli,
 	resetBatonData,
 	openNewWorkflow,
 	openEditWorkflow,
@@ -220,5 +221,64 @@ test.describe( '14 · Complex SchemaInputForm controls, scalar abilities, escapi
 		await expect(
 			step2.getByLabel( 'Step 2 output JSON' )
 		).toContainText( '"text": "HELLO SCALAR [scalar]"' );
+	} );
+
+	test( 'lazily hydrates thin ability schemas via /baton/v1/ability-detail when above eager threshold', async ( {
+		page,
+	} ) => {
+		wpCli( [ 'option', 'update', 'baton_e2e_catalog_eager_limit', '0' ] );
+
+		try {
+			await openNewWorkflow( page, 'node' );
+
+			// Confirm the inline bootstrap emitted thin summaries (hydrated: false, no input_schema).
+			const richBootstrap = await page.evaluate( () => {
+				const raw = document.getElementById(
+					'baton-abilities-data'
+				)?.textContent;
+				const list = raw ? JSON.parse( raw ) : [];
+				return list.find( ( a ) => a.slug === 'baton-test/rich-form' );
+			} );
+			expect( richBootstrap ).toBeTruthy();
+			expect( richBootstrap.hydrated ).toBe( false );
+			expect( richBootstrap.input_schema ).toBeUndefined();
+
+			// Select Step 1 and pick the thin ability; assert on-demand detail fetch fires and hydrates the form.
+			const detailResponsePromise = page.waitForResponse(
+				( res ) =>
+					( res.url().includes( '/baton/v1/ability-detail' ) ||
+						res.url().includes( 'ability-detail' ) ) &&
+					res.status() === 200,
+				{ timeout: 15_000 }
+			);
+
+			await page
+				.locator( '[data-node-id]:not([data-node-id="input"])' )
+				.first()
+				.click();
+			await ensureInspectorOpen( page );
+			const inspector = page.locator( 'aside.baton-studio-inspector' );
+			await inspector
+				.locator( 'select.baton-ability-select' )
+				.selectOption( 'baton-test/rich-form' );
+
+			const detailResponse = await detailResponsePromise;
+			const detailJson = await detailResponse.json();
+			expect( detailJson.slug ).toBe( 'baton-test/rich-form' );
+
+			// Hydrated SchemaInputForm fields render and accept input cleanly.
+			const titleInput = inspector
+				.locator( '.baton-schema-field' )
+				.filter( { hasText: 'title' } )
+				.locator( 'input[type="text"], textarea' )
+				.first();
+			await expect( titleInput ).toBeVisible();
+			await titleInput.fill( 'Hydrated lazily' );
+			await expect( titleInput ).toHaveValue( 'Hydrated lazily' );
+		} finally {
+			wpCli( [ 'option', 'delete', 'baton_e2e_catalog_eager_limit' ], {
+				allowFailure: true,
+			} );
+		}
 	} );
 } );

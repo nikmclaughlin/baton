@@ -33,6 +33,11 @@ final class Baton_Rest_Controller {
 	public const ROUTE_BASE = 'workflows';
 
 	/**
+	 * Maximum ability slugs accepted in a single batch ability-detail request.
+	 */
+	public const MAX_ABILITY_DETAIL_BATCH = 50;
+
+	/**
 	 * Register hooks.
 	 */
 	public static function register(): void {
@@ -117,6 +122,44 @@ final class Baton_Rest_Controller {
 				),
 			)
 		);
+
+		register_rest_route(
+			self::ROUTE_NAMESPACE,
+			'/ability-detail',
+			array(
+				'args' => array(
+					'name'  => array(
+						'description'       => __( 'Single ability slug to hydrate.', 'baton' ),
+						'type'              => 'string',
+						'required'          => false,
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'names' => array(
+						'description'       => __( 'Comma-separated list or array of ability slugs to hydrate (max 50).', 'baton' ),
+						'required'          => false,
+						'validate_callback' => static function ( $value ): bool {
+							if ( null === $value || is_string( $value ) ) {
+								return true;
+							}
+							if ( ! is_array( $value ) ) {
+								return false;
+							}
+							foreach ( $value as $item ) {
+								if ( ! is_string( $item ) ) {
+									return false;
+								}
+							}
+							return true;
+						},
+					),
+				),
+				array(
+					'methods'             => WP_REST_Server::READABLE,
+					'callback'            => array( self::class, 'handle_ability_detail' ),
+					'permission_callback' => array( self::class, 'check_permissions' ),
+				),
+			)
+		);
 	}
 
 	/**
@@ -197,6 +240,15 @@ final class Baton_Rest_Controller {
 	 */
 	public static function editor_mode_url(): string {
 		return rest_url( self::ROUTE_NAMESPACE . '/telemetry/editor-mode' );
+	}
+
+	/**
+	 * URL of the on-demand ability-detail hydration endpoint.
+	 *
+	 * @return string
+	 */
+	public static function ability_detail_url(): string {
+		return rest_url( self::ROUTE_NAMESPACE . '/ability-detail' );
 	}
 
 	/**
@@ -486,6 +538,109 @@ final class Baton_Rest_Controller {
 		Baton_Telemetry::on_editor_mode( $mode );
 
 		return rest_ensure_response( array( 'ok' => true ) );
+	}
+
+	/**
+	 * Hydrate full schema metadata for one ability (`?name=...`) or a batch of
+	 * up to 50 abilities (`?names=a,b` or `?names[]=a&names[]=b`).
+	 *
+	 * Permission rides the shared `check_permissions()` callback (`manage_options`
+	 * plus cookie nonce), and `Baton_Ability_Catalog::get_one()` additionally
+	 * enforces per-ability capability visibility on WP 7.2+.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public static function handle_ability_detail( WP_REST_Request $request ) {
+		$name_param  = $request->get_param( 'name' );
+		$names_param = $request->get_param( 'names' );
+
+		if ( is_string( $name_param ) && '' !== trim( $name_param ) ) {
+			$slug   = trim( $name_param );
+			$detail = Baton_Ability_Catalog::get_one( $slug );
+
+			if ( null === $detail ) {
+				return new WP_Error(
+					'baton_ability_not_found',
+					__( 'Ability not found.', 'baton' ),
+					array( 'status' => 404 )
+				);
+			}
+
+			return rest_ensure_response( $detail );
+		}
+
+		if ( null !== $names_param ) {
+			$raw_slugs = is_array( $names_param )
+				? $names_param
+				: explode( ',', (string) $names_param );
+
+			$slugs = array();
+			$seen  = array();
+			foreach ( $raw_slugs as $raw_slug ) {
+				if ( ! is_string( $raw_slug ) ) {
+					continue;
+				}
+				$slug = trim( sanitize_text_field( $raw_slug ) );
+				if ( '' === $slug || isset( $seen[ $slug ] ) ) {
+					continue;
+				}
+				$seen[ $slug ] = true;
+				$slugs[]       = $slug;
+			}
+
+			if ( empty( $slugs ) ) {
+				return new WP_Error(
+					'baton_ability_name_required',
+					__( 'At least one ability name is required.', 'baton' ),
+					array( 'status' => 400 )
+				);
+			}
+
+			if ( count( $slugs ) > self::MAX_ABILITY_DETAIL_BATCH ) {
+				return new WP_Error(
+					'baton_ability_batch_limit',
+					sprintf(
+						/* translators: %d: maximum number of abilities per request */
+						__( 'At most %d abilities may be requested at once.', 'baton' ),
+						self::MAX_ABILITY_DETAIL_BATCH
+					),
+					array( 'status' => 400 )
+				);
+			}
+
+			$abilities = array();
+			$missing   = array();
+			foreach ( $slugs as $slug ) {
+				$detail = Baton_Ability_Catalog::get_one( $slug );
+				if ( null !== $detail ) {
+					$abilities[] = $detail;
+				} else {
+					$missing[] = $slug;
+				}
+			}
+
+			if ( empty( $abilities ) ) {
+				return new WP_Error(
+					'baton_ability_not_found',
+					__( 'No matching abilities found.', 'baton' ),
+					array( 'status' => 404 )
+				);
+			}
+
+			return rest_ensure_response(
+				array(
+					'abilities' => $abilities,
+					'missing'   => $missing,
+				)
+			);
+		}
+
+		return new WP_Error(
+			'baton_ability_name_required',
+			__( 'An ability name is required.', 'baton' ),
+			array( 'status' => 400 )
+		);
 	}
 
 	/**

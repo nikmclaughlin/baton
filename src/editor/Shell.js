@@ -84,6 +84,10 @@ const PALETTE_CACHE_PREFIX = 'baton_palette_workflows_cache:';
 const SAVE_TIMEOUT_MS = 30000;
 const RUN_TIMEOUT_MS = 120000;
 const TELEMETRY_TIMEOUT_MS = 5000;
+const HYDRATION_TIMEOUT_MS = 10000;
+const HYDRATION_MAX_RETRIES = 2;
+const HYDRATION_RETRY_BASE_MS = 1200;
+const HYDRATION_BATCH_SIZE = 50;
 
 function invalidatePaletteCache() {
 	try {
@@ -280,13 +284,17 @@ function buildMultiRootWarning( graphInfo ) {
 }
 
 export default function EditorShell( {
-	abilities,
+	abilities: initialAbilities,
 	initialDefinition,
 	initialLayout,
 	initialSurfaces,
 	initialMode = 'node',
 } ) {
 	const editorConfig = window.BatonEditor || {};
+
+	const [ abilities, setAbilities ] = useState( () =>
+		Array.isArray( initialAbilities ) ? initialAbilities : []
+	);
 
 	const [ postId, setPostId ] = useState(
 		() => parseInt( editorConfig.postId, 10 ) || 0
@@ -325,6 +333,10 @@ export default function EditorShell( {
 			: '';
 	const listUrl = editorConfig.listUrl || '';
 	const abilitiesRestBase = editorConfig.abilitiesRestBase || '';
+	const abilityDetailUrl =
+		typeof editorConfig.abilityDetailUrl === 'string'
+			? editorConfig.abilityDetailUrl
+			: '';
 	const restRoot = editorConfig.restRoot || '';
 	const restNonce = editorConfig.restNonce || '';
 	const telemetryEditorModeUrl =
@@ -457,6 +469,11 @@ export default function EditorShell( {
 	const runAbortControllerRef = useRef( null );
 	const runRequestIdRef = useRef( 0 );
 	const paletteAutoRunFiredRef = useRef( false );
+	const hydratingSlugsRef = useRef( new Set() );
+	const missingSlugsRef = useRef( new Set() );
+	const hydrationControllersRef = useRef( new Set() );
+	const hydrationRetryTimersRef = useRef( new Set() );
+	const unmountedRef = useRef( false );
 
 	// Abort any in-flight Save/Run requests when the Studio unmounts.
 	useEffect( () => {
@@ -532,6 +549,190 @@ export default function EditorShell( {
 			setInspectorTab( 'workflow' );
 		}
 	}, [] );
+
+	// Abort any in-flight ability hydration requests and retry timers on unmount.
+	useEffect( () => {
+		unmountedRef.current = false;
+		const controllers = hydrationControllersRef.current;
+		const timers = hydrationRetryTimersRef.current;
+		return () => {
+			unmountedRef.current = true;
+			controllers.forEach( ( ctrl ) => ctrl.abort() );
+			controllers.clear();
+			timers.forEach( ( timerId ) => window.clearTimeout( timerId ) );
+			timers.clear();
+		};
+	}, [] );
+
+	// Lazily hydrate thin abilities (hydrated === false) whenever any step
+	// references them. Deduplicates per slug, enforces a 10s AbortController
+	// timeout, retries transient failures/dropped connections, and merges the
+	// hydrated schema detail into `abilities` state.
+	useEffect( () => {
+		if ( ! abilityDetailUrl || ! Array.isArray( steps ) ) {
+			return;
+		}
+
+		const thinBySlug = new Map();
+		abilities.forEach( ( item ) => {
+			if ( item && item.slug && item.hydrated === false ) {
+				thinBySlug.set( item.slug, item );
+			}
+		} );
+
+		if ( thinBySlug.size === 0 ) {
+			return;
+		}
+
+		const slugsToFetch = [];
+		const queued = new Set();
+		steps.forEach( ( step ) => {
+			const slug = step?.ability;
+			if (
+				typeof slug === 'string' &&
+				slug &&
+				thinBySlug.has( slug ) &&
+				! hydratingSlugsRef.current.has( slug ) &&
+				! missingSlugsRef.current.has( slug ) &&
+				! queued.has( slug )
+			) {
+				queued.add( slug );
+				slugsToFetch.push( slug );
+			}
+		} );
+
+		if ( slugsToFetch.length === 0 ) {
+			return;
+		}
+
+		const fetchBatch = async ( batch, attempt = 0 ) => {
+			if ( unmountedRef.current || ! batch.length ) {
+				return;
+			}
+
+			const controller = new window.AbortController();
+			hydrationControllersRef.current.add( controller );
+			let timeoutId;
+
+			try {
+				timeoutId = window.setTimeout(
+					() => controller.abort(),
+					HYDRATION_TIMEOUT_MS
+				);
+				const url = new URL( abilityDetailUrl, window.location.origin );
+				if ( batch.length === 1 ) {
+					url.searchParams.set( 'name', batch[ 0 ] );
+				} else {
+					url.searchParams.set( 'names', batch.join( ',' ) );
+				}
+
+				const response = await window.fetch( url.toString(), {
+					method: 'GET',
+					headers: {
+						'X-WP-Nonce': restNonce || '',
+					},
+					credentials: 'same-origin',
+					signal: controller.signal,
+				} );
+
+				if ( response.status === 404 ) {
+					batch.forEach( ( slug ) => {
+						missingSlugsRef.current.add( slug );
+						hydratingSlugsRef.current.delete( slug );
+					} );
+					return;
+				}
+
+				if ( ! response.ok ) {
+					throw new Error( `HTTP ${ response.status }` );
+				}
+
+				const payload = await response.json();
+				if ( unmountedRef.current ) {
+					return;
+				}
+
+				let hydratedList = [];
+				if ( batch.length === 1 ) {
+					if ( payload && payload.slug ) {
+						hydratedList = [ payload ];
+					}
+				} else if ( Array.isArray( payload?.abilities ) ) {
+					hydratedList = payload.abilities;
+				}
+
+				if ( Array.isArray( payload?.missing ) ) {
+					payload.missing.forEach( ( slug ) => {
+						if ( typeof slug === 'string' && slug ) {
+							missingSlugsRef.current.add( slug );
+						}
+					} );
+				}
+
+				if ( hydratedList.length > 0 ) {
+					const bySlug = new Map();
+					hydratedList.forEach( ( item ) => {
+						if (
+							item &&
+							typeof item.slug === 'string' &&
+							item.slug
+						) {
+							bySlug.set( item.slug, {
+								...item,
+								hydrated: true,
+							} );
+						}
+					} );
+					if ( bySlug.size > 0 ) {
+						setAbilities( ( prev ) =>
+							prev.map( ( existing ) =>
+								bySlug.has( existing.slug )
+									? bySlug.get( existing.slug )
+									: existing
+							)
+						);
+					}
+				}
+
+				batch.forEach( ( slug ) =>
+					hydratingSlugsRef.current.delete( slug )
+				);
+			} catch {
+				if ( unmountedRef.current ) {
+					return;
+				}
+				if ( attempt < HYDRATION_MAX_RETRIES ) {
+					const delay =
+						HYDRATION_RETRY_BASE_MS * Math.pow( 2, attempt );
+					const retryTimer = window.setTimeout( () => {
+						hydrationRetryTimersRef.current.delete( retryTimer );
+						fetchBatch( batch, attempt + 1 );
+					}, delay );
+					hydrationRetryTimersRef.current.add( retryTimer );
+					return;
+				}
+				batch.forEach( ( slug ) =>
+					hydratingSlugsRef.current.delete( slug )
+				);
+				setSnackbar( {
+					kind: 'warning',
+					text: __(
+						'Could not load full schema details for the selected ability. Check your connection and try again.',
+						'baton'
+					),
+				} );
+			} finally {
+				window.clearTimeout( timeoutId );
+				hydrationControllersRef.current.delete( controller );
+			}
+		};
+
+		for ( let i = 0; i < slugsToFetch.length; i += HYDRATION_BATCH_SIZE ) {
+			const batch = slugsToFetch.slice( i, i + HYDRATION_BATCH_SIZE );
+			batch.forEach( ( slug ) => hydratingSlugsRef.current.add( slug ) );
+			fetchBatch( batch );
+		}
+	}, [ steps, abilities, abilityDetailUrl, restNonce ] );
 
 	// Clear stale run badges and invalidate any in-flight run response when
 	// step or edge structure changes.
