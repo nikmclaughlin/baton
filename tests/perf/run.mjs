@@ -63,11 +63,14 @@ function median( values ) {
 	return Math.round( val * 100 ) / 100;
 }
 
-function runContainerCmd( cmdArgs, { allowFailure = false, timeout = 120_000 } = {} ) {
+function runContainerCmd(
+	cmdArgs,
+	{ allowFailure = false, timeout = 120_000, container = 'tests-cli' } = {}
+) {
 	try {
 		const stdout = execFileSync(
 			'npx',
-			[ 'wp-env', 'run', 'tests-cli', '--', ...cmdArgs ],
+			[ 'wp-env', 'run', container, '--', ...cmdArgs ],
 			{
 				cwd: ROOT,
 				encoding: 'utf8',
@@ -182,8 +185,20 @@ function measureAssets() {
 }
 
 function installPerfFixtures() {
-	runContainerCmd( [ 'mkdir', '-p', '/var/www/html/wp-content/mu-plugins' ] );
-	runContainerCmd( [ 'cp', CONTAINER_MU_SRC, CONTAINER_MU_DST ] );
+	// Run mu-plugins file ops in `tests-wordpress` (root) because Docker
+	// creates `/var/www/html/wp-content/mu-plugins` owned by root on Linux when
+	// bind-mounting individual files from `.wp-env.json`, whereas `tests-cli`
+	// runs as the non-root host user.
+	runContainerCmd(
+		[ 'mkdir', '-p', '/var/www/html/wp-content/mu-plugins' ],
+		{ container: 'tests-wordpress' }
+	);
+	runContainerCmd( [ 'cp', CONTAINER_MU_SRC, CONTAINER_MU_DST ], {
+		container: 'tests-wordpress',
+	} );
+	runContainerCmd( [ 'chmod', '644', CONTAINER_MU_DST ], {
+		container: 'tests-wordpress',
+	} );
 	wpCli( [ 'plugin', 'activate', 'baton' ] );
 	const ipsumRes = wpCli( [ 'theme', 'activate', 'ipsum' ], {
 		allowFailure: true,
@@ -213,7 +228,10 @@ function cleanupPerfFixtures() {
 		],
 		{ allowFailure: true }
 	);
-	runContainerCmd( [ 'rm', '-f', CONTAINER_MU_DST ], { allowFailure: true } );
+	runContainerCmd( [ 'rm', '-f', CONTAINER_MU_DST ], {
+		allowFailure: true,
+		container: 'tests-wordpress',
+	} );
 	wpCli( [ 'plugin', 'activate', 'baton' ], { allowFailure: true } );
 }
 

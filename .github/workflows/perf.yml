@@ -47,7 +47,7 @@ jobs:
       - name: Install Node dependencies & Playwright Chromium
         run: |
           npm ci
-          npx playwright install chromium
+          npx playwright install --with-deps chromium
 
       - name: Start wp-env
         run: npx wp-env start
