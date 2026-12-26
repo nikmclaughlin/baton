@@ -4,7 +4,7 @@ Tags: workflow, abilities, automation, admin
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.8.0-alpha
+Stable tag: 0.9.0-alpha
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -84,6 +84,13 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 
 == Changelog ==
 
+= 0.9.0-alpha =
+* Add loop-mismatch warnings when toggling a step loop affects downstream mappings or templates, and highlight loop failures in the Console, Inspector, and Canvas with direct links to fix them.
+* Rebuild the Saved Values & Logs viewer as a CSP-safe React panel and add automatic secret redaction and per-workflow row retention limits.
+* Harden workflow security across authorization, CSRF-protected Command Palette auto-runs, runner execution limits, WP-CLI input handling, and WordPress Multisite isolation.
+* Optimize performance across the stack with lazy ability schema hydration, composite saved-values database indexes, runner memory pruning, lazy Command Palette loading, and smoother 60 FPS canvas and editor rendering.
+* Fix PHP and React editor bugs covering execution, schema path extraction, CLI handling, persistence, and N+1 queries.
+
 = 0.8.0-alpha =
 * Add dynamic string templating across all freeform string inputs.
 * Add a collapsible nested field tree picker for string templating, Data Filters, and Loop fields.
@@ -147,6 +154,9 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page for the full history.
 
 == Upgrade Notice ==
+
+= 0.9.0-alpha =
+Pre-release alpha. Adds loop-mismatch diagnostics and guided fixes, comprehensive security hardening with a CSP-safe React Saved Values viewer, and a major performance overhaul across startup, database queries, execution, and the 60 FPS canvas editor.
 
 = 0.8.0-alpha =
 Pre-release alpha. Adds dynamic string templating, a collapsible nested field tree picker across the editor, per-step copy actions in the Run console, and hardened external REST dispatch tracking.
