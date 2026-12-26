@@ -47,12 +47,29 @@ export function isSafeAdminUrl( rawUrl ) {
 	}
 }
 
+const abilityMapCache = new WeakMap();
+const abilityGroupsCache = new WeakMap();
+
 /**
  * @param {Array}  abilities
  * @param {string} slug
  */
 export function getAbility( abilities, slug ) {
-	return abilities.find( ( a ) => a.slug === slug ) || null;
+	if ( ! Array.isArray( abilities ) || ! slug ) {
+		return null;
+	}
+	let map = abilityMapCache.get( abilities );
+	if ( ! map ) {
+		map = new Map();
+		for ( let i = 0; i < abilities.length; i += 1 ) {
+			const item = abilities[ i ];
+			if ( item && item.slug && ! map.has( item.slug ) ) {
+				map.set( item.slug, item );
+			}
+		}
+		abilityMapCache.set( abilities, map );
+	}
+	return map.get( slug ) || null;
 }
 
 /**
@@ -65,6 +82,19 @@ export function getAbility( abilities, slug ) {
  * @return {Array<{ label: string, abilities: Array }>} Grouped abilities for optgroups.
  */
 export function groupAbilitiesByCategory( abilities, otherLabel = 'Other' ) {
+	if ( ! Array.isArray( abilities ) ) {
+		return [];
+	}
+
+	let labelCache = abilityGroupsCache.get( abilities );
+	if ( ! labelCache ) {
+		labelCache = new Map();
+		abilityGroupsCache.set( abilities, labelCache );
+	}
+	if ( labelCache.has( otherLabel ) ) {
+		return labelCache.get( otherLabel );
+	}
+
 	const grouped = new Map();
 
 	abilities.forEach( ( ability ) => {
@@ -75,7 +105,7 @@ export function groupAbilitiesByCategory( abilities, otherLabel = 'Other' ) {
 		grouped.get( cat ).push( ability );
 	} );
 
-	return Array.from( grouped.keys() )
+	const result = Array.from( grouped.keys() )
 		.sort( ( a, b ) => a.localeCompare( b ) )
 		.map( ( label ) => ( {
 			label,
@@ -83,6 +113,9 @@ export function groupAbilitiesByCategory( abilities, otherLabel = 'Other' ) {
 				.get( label )
 				.sort( ( a, b ) => a.label.localeCompare( b.label ) ),
 		} ) );
+
+	labelCache.set( otherLabel, result );
+	return result;
 }
 
 export function defaultStep() {

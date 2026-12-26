@@ -229,7 +229,7 @@ function resolveInitialView( initialMode ) {
 	return 'stack' === initialMode ? 'stack' : 'node';
 }
 
-function serializeWorkflowState( {
+function buildSavedSnapshot( {
 	title,
 	excerpt,
 	steps,
@@ -238,13 +238,15 @@ function serializeWorkflowState( {
 	surfaces,
 	layout,
 } ) {
-	return JSON.stringify( {
+	return {
 		title: ( title || '' ).trim(),
 		excerpt: excerpt || '',
-		definition: definitionFromSteps( steps, initialInput, edges ),
-		surfaces: [ ...( surfaces || [] ) ].sort(),
-		layout: layout || {},
-	} );
+		definition: JSON.stringify(
+			definitionFromSteps( steps, initialInput, edges )
+		),
+		surfaces: JSON.stringify( [ ...( surfaces || [] ) ].sort() ),
+		layout: JSON.stringify( layout || {} ),
+	};
 }
 
 function buildMultiRootWarning( graphInfo ) {
@@ -485,9 +487,10 @@ export default function EditorShell( {
 		};
 	}, [] );
 
-	// Dirty state compares current state against the last-saved fingerprint.
-	const [ savedFingerprint, setSavedFingerprint ] = useState( () =>
-		serializeWorkflowState( {
+	// Dirty state compares current state against the last-saved part-wise
+	// snapshot so typing in title/excerpt never re-serializes steps or layout.
+	const [ savedSnapshot, setSavedSnapshot ] = useState( () =>
+		buildSavedSnapshot( {
 			title:
 				typeof editorConfig.title === 'string'
 					? editorConfig.title
@@ -504,21 +507,29 @@ export default function EditorShell( {
 		} )
 	);
 
-	const currentFingerprint = useMemo(
+	const definitionFingerprint = useMemo(
 		() =>
-			serializeWorkflowState( {
-				title,
-				excerpt,
-				steps,
-				edges,
-				initialInput,
-				surfaces,
-				layout,
-			} ),
-		[ title, excerpt, steps, edges, initialInput, surfaces, layout ]
+			JSON.stringify( definitionFromSteps( steps, initialInput, edges ) ),
+		[ steps, initialInput, edges ]
 	);
+	const surfacesFingerprint = useMemo(
+		() => JSON.stringify( [ ...( surfaces || [] ) ].sort() ),
+		[ surfaces ]
+	);
+	const layoutFingerprint = useMemo(
+		() => JSON.stringify( layout || {} ),
+		[ layout ]
+	);
+	const currentTrimmedTitle = ( title || '' ).trim();
+	const normalizedExcerpt = excerpt || '';
 
-	const isDirty = postId <= 0 || currentFingerprint !== savedFingerprint;
+	const isDirty =
+		postId <= 0 ||
+		currentTrimmedTitle !== savedSnapshot.title ||
+		normalizedExcerpt !== savedSnapshot.excerpt ||
+		definitionFingerprint !== savedSnapshot.definition ||
+		surfacesFingerprint !== savedSnapshot.surfaces ||
+		layoutFingerprint !== savedSnapshot.layout;
 
 	const registeredChannels = useChannels();
 
@@ -536,7 +547,13 @@ export default function EditorShell( {
 		layout,
 		isDirty,
 		runUrl,
-		currentFingerprint,
+		currentSnapshot: {
+			title: currentTrimmedTitle,
+			excerpt: normalizedExcerpt,
+			definition: definitionFingerprint,
+			surfaces: surfacesFingerprint,
+			layout: layoutFingerprint,
+		},
 		multiRootWarning,
 	};
 
@@ -921,7 +938,7 @@ export default function EditorShell( {
 				window.history.replaceState( null, '', result.edit_url );
 			}
 
-			setSavedFingerprint( snap.currentFingerprint );
+			setSavedSnapshot( snap.currentSnapshot );
 			invalidatePaletteCache();
 			const serverWarnings = Array.isArray( result?.warnings )
 				? result.warnings.filter(
@@ -1408,72 +1425,120 @@ export default function EditorShell( {
 		[ postId, title, isDirty, saveWorkflow ]
 	);
 
-	const consoleStatusLeft = (
-		<span className="baton-console__stats">
-			{ 'node' === view
-				? sprintf(
-						/* translators: 1: number of steps, 2: number of connections */
-						__( '%1$d steps · %2$d connections', 'baton' ),
-						steps.length,
-						canvasMeta.edgeCount
-					)
-				: sprintf(
-						/* translators: %d: number of steps */
-						__( '%d steps', 'baton' ),
-						steps.length
-					) }
-			{ 'node' === view &&
-				canvasMeta.selectedCount > 0 &&
-				` · ${ sprintf(
-					/* translators: %d: selected node count */
-					__( '%d selected', 'baton' ),
-					canvasMeta.selectedCount
-				) }` }
-		</span>
+	const handleCloseInserter = useCallback( () => {
+		setInserterOpen( false );
+		writeStorage( INSERTER_STORAGE_KEY, false );
+	}, [] );
+
+	const handleCloseInspector = useCallback( () => {
+		setInspectorOpen( false );
+		writeStorage( INSPECTOR_STORAGE_KEY, false );
+	}, [] );
+
+	const handleToggleChannels = useCallback( () => {
+		setChannelsExpanded( ( open ) => ! open );
+	}, [] );
+
+	const handleOpenFilterModal = useCallback(
+		( stepIndex, sourceNodeId = null ) => {
+			setExpandFilter( { stepIndex, sourceNodeId } );
+		},
+		[]
 	);
 
-	const consoleStatusRight =
-		'node' === view ? (
-			<div className="baton-console__zoom-group">
-				<div
-					className="baton-freeform__zoom"
-					role="group"
-					aria-label={ __( 'Canvas zoom', 'baton' ) }
-				>
-					<button
-						type="button"
-						className="baton-freeform__zoom-btn"
-						aria-label={ __( 'Zoom out', 'baton' ) }
-						onClick={ () => canvasActionsRef.current?.zoomOut() }
+	const handleOpenIoModal = useCallback( ( stepIndex, kind ) => {
+		setExpandIoPanel( { stepIndex, kind } );
+	}, [] );
+
+	const handleOpenInputModal = useCallback( () => {
+		setExpandInputOpen( true );
+	}, [] );
+
+	const handleToggleConsole = useCallback( () => {
+		setConsoleOpen( ( o ) => ! o );
+	}, [] );
+
+	const handleClearRun = useCallback( () => {
+		setRunReport( null );
+		setRunError( '' );
+	}, [] );
+
+	const consoleStatusLeft = useMemo(
+		() => (
+			<span className="baton-console__stats">
+				{ 'node' === view
+					? sprintf(
+							/* translators: 1: number of steps, 2: number of connections */
+							__( '%1$d steps · %2$d connections', 'baton' ),
+							steps.length,
+							canvasMeta.edgeCount
+						)
+					: sprintf(
+							/* translators: %d: number of steps */
+							__( '%d steps', 'baton' ),
+							steps.length
+						) }
+				{ 'node' === view &&
+					canvasMeta.selectedCount > 0 &&
+					` · ${ sprintf(
+						/* translators: %d: selected node count */
+						__( '%d selected', 'baton' ),
+						canvasMeta.selectedCount
+					) }` }
+			</span>
+		),
+		[ view, steps.length, canvasMeta.edgeCount, canvasMeta.selectedCount ]
+	);
+
+	const consoleStatusRight = useMemo(
+		() =>
+			'node' === view ? (
+				<div className="baton-console__zoom-group">
+					<div
+						className="baton-freeform__zoom"
+						role="group"
+						aria-label={ __( 'Canvas zoom', 'baton' ) }
 					>
-						−
-					</button>
-					<button
-						type="button"
-						className="baton-freeform__zoom-readout"
-						onClick={ () => canvasActionsRef.current?.zoomReset() }
-						title={ __( 'Reset zoom to 100%', 'baton' ) }
+						<button
+							type="button"
+							className="baton-freeform__zoom-btn"
+							aria-label={ __( 'Zoom out', 'baton' ) }
+							onClick={ () =>
+								canvasActionsRef.current?.zoomOut()
+							}
+						>
+							−
+						</button>
+						<button
+							type="button"
+							className="baton-freeform__zoom-readout"
+							onClick={ () =>
+								canvasActionsRef.current?.zoomReset()
+							}
+							title={ __( 'Reset zoom to 100%', 'baton' ) }
+						>
+							{ `${ canvasMeta.zoomPercent }%` }
+						</button>
+						<button
+							type="button"
+							className="baton-freeform__zoom-btn"
+							aria-label={ __( 'Zoom in', 'baton' ) }
+							onClick={ () => canvasActionsRef.current?.zoomIn() }
+						>
+							+
+						</button>
+					</div>
+					<Button
+						variant="secondary"
+						size="compact"
+						onClick={ () => canvasActionsRef.current?.fit() }
 					>
-						{ `${ canvasMeta.zoomPercent }%` }
-					</button>
-					<button
-						type="button"
-						className="baton-freeform__zoom-btn"
-						aria-label={ __( 'Zoom in', 'baton' ) }
-						onClick={ () => canvasActionsRef.current?.zoomIn() }
-					>
-						+
-					</button>
+						{ __( 'Fit', 'baton' ) }
+					</Button>
 				</div>
-				<Button
-					variant="secondary"
-					size="compact"
-					onClick={ () => canvasActionsRef.current?.fit() }
-				>
-					{ __( 'Fit', 'baton' ) }
-				</Button>
-			</div>
-		) : null;
+			) : null,
+		[ view, canvasMeta.zoomPercent ]
+	);
 
 	return (
 		<SlotFillProvider>
@@ -1821,10 +1886,7 @@ export default function EditorShell( {
 								inserterOpen={ inserterOpen }
 								toolMode={ toolMode }
 								snapEnabled={ snapEnabled }
-								onCloseInserter={ () => {
-									setInserterOpen( false );
-									writeStorage( INSERTER_STORAGE_KEY, false );
-								} }
+								onCloseInserter={ handleCloseInserter }
 								onSelectionChange={ handleSelectionChange }
 								onRequestInspector={ handleRequestInspector }
 								onLayoutChange={ setLayout }
@@ -1845,21 +1907,9 @@ export default function EditorShell( {
 									onSelectionChange={ handleSelectionChange }
 									onChangeMappings={ handleChangeMappings }
 									onRemoveStep={ handleRemoveStep }
-									onOpenFilterModal={ (
-										stepIndex,
-										sourceNodeId = null
-									) =>
-										setExpandFilter( {
-											stepIndex,
-											sourceNodeId,
-										} )
-									}
-									onOpenIoModal={ ( stepIndex, kind ) =>
-										setExpandIoPanel( { stepIndex, kind } )
-									}
-									onOpenInputModal={ () =>
-										setExpandInputOpen( true )
-									}
+									onOpenFilterModal={ handleOpenFilterModal }
+									onOpenIoModal={ handleOpenIoModal }
+									onOpenInputModal={ handleOpenInputModal }
 								/>
 							</div>
 						) }
@@ -1869,10 +1919,7 @@ export default function EditorShell( {
 						<Inspector
 							activeTab={ inspectorTab }
 							onTabChange={ setInspectorTab }
-							onClose={ () => {
-								setInspectorOpen( false );
-								writeStorage( INSPECTOR_STORAGE_KEY, false );
-							} }
+							onClose={ handleCloseInspector }
 							selection={ selection }
 							postId={ postId }
 							excerpt={ excerpt }
@@ -1886,9 +1933,7 @@ export default function EditorShell( {
 							mcpEndpointUrl={ mcpEndpointUrl }
 							deleteUrl={ deleteUrl }
 							channelsExpanded={ channelsExpanded }
-							onToggleChannels={ () =>
-								setChannelsExpanded( ( open ) => ! open )
-							}
+							onToggleChannels={ handleToggleChannels }
 							steps={ steps }
 							edges={ edges }
 							multiRootWarning={ multiRootWarning }
@@ -1904,18 +1949,9 @@ export default function EditorShell( {
 							onDuplicateStep={ handleDuplicateStep }
 							onRemoveStep={ handleRemoveStep }
 							onDisconnectEdge={ handleDisconnectEdge }
-							onExpandInputModal={ () =>
-								setExpandInputOpen( true )
-							}
-							onExpandIoModal={ ( stepIndex, kind ) =>
-								setExpandIoPanel( { stepIndex, kind } )
-							}
-							onExpandFilterModal={ (
-								stepIndex,
-								sourceNodeId = null
-							) =>
-								setExpandFilter( { stepIndex, sourceNodeId } )
-							}
+							onExpandInputModal={ handleOpenInputModal }
+							onExpandIoModal={ handleOpenIoModal }
+							onExpandFilterModal={ handleOpenFilterModal }
 						/>
 					) }
 				</div>
@@ -1923,7 +1959,7 @@ export default function EditorShell( {
 				{ /* Bottom Dev Console Drawer */ }
 				<ConsoleDrawer
 					open={ consoleOpen }
-					onToggleOpen={ () => setConsoleOpen( ( o ) => ! o ) }
+					onToggleOpen={ handleToggleConsole }
 					activeTab={ consoleTab }
 					onTabChange={ setConsoleTab }
 					postId={ postId }
@@ -1939,10 +1975,7 @@ export default function EditorShell( {
 					runError={ runError }
 					runVersion={ runVersion }
 					onRun={ runWorkflow }
-					onClearRun={ () => {
-						setRunReport( null );
-						setRunError( '' );
-					} }
+					onClearRun={ handleClearRun }
 					onSelectStepIndex={ handleSelectStepFromConsole }
 					onNavigateLoopMismatch={ handleNavigateLoopMismatch }
 					statusLeft={ consoleStatusLeft }

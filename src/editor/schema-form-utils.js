@@ -8,6 +8,7 @@
 
 import { DANGEROUS_KEYS, getAbility } from './utils.js';
 import {
+	buildGraphIndex,
 	findMappingTargetCollisions,
 	normalizeEdges,
 	resolveMappingSourceNodeId,
@@ -608,6 +609,7 @@ export function buildAbilityTargetTree( ability ) {
  * @param {Object[]}    [params.edges]        Workflow DAG edges array.
  * @param {Object[]}    [params.abilities]    Abilities catalog.
  * @param {Object|null} [params.initialInput] Workflow initial_input object.
+ * @param {Object|null} [params.precomputed]  Optional precomputed workflow graph index.
  * @return {{ groups: Array<{ id: string, label: string, sublabel?: string, sourcePrefix: string, defaultOpen: boolean, items: Array<{ path: string, token: string, label: string, type?: string }>, tree: Array, leafCount: number }>, sources: Array<{ prefix: string, label: string }> }}
  */
 export function getTemplateTokenCatalog( {
@@ -616,6 +618,7 @@ export function getTemplateTokenCatalog( {
 	edges = null,
 	abilities = [],
 	initialInput = {},
+	precomputed = null,
 } ) {
 	const groups = [];
 	const sources = [];
@@ -625,13 +628,18 @@ export function getTemplateTokenCatalog( {
 	let directParentIds = [];
 	let ancestorIds = [];
 	let stepNodeIds = [];
+	let stepIndexById = null;
 
 	if ( safeSteps.length > 0 && stepIndex >= 0 ) {
-		stepNodeIds = resolveStepNodeIds( safeSteps );
+		stepNodeIds =
+			precomputed?.stepNodeIds || resolveStepNodeIds( safeSteps );
+		stepIndexById = precomputed?.stepIndexById || null;
 		const targetId = stepNodeIds[ stepIndex ];
 
-		if ( Array.isArray( edges ) ) {
-			const graphInfo = topologicalSortSteps( stepNodeIds, edges );
+		if ( Array.isArray( edges ) || precomputed?.graphInfo ) {
+			const graphInfo =
+				precomputed?.graphInfo ||
+				topologicalSortSteps( stepNodeIds, edges );
 			directParentIds = graphInfo.parentsByStep[ targetId ] || [];
 
 			// Walk upstream beyond direct parents to surface earlier ancestors
@@ -665,7 +673,14 @@ export function getTemplateTokenCatalog( {
 	const isMultiParent = directParentIds.length > 1;
 
 	const pushStepGroup = ( stepId, { isDirect, usePreviousPrefix } ) => {
-		const parentIdx = stepNodeIds.indexOf( stepId );
+		let parentIdx;
+		if ( stepIndexById ) {
+			parentIdx = stepIndexById.has( stepId )
+				? stepIndexById.get( stepId )
+				: -1;
+		} else {
+			parentIdx = stepNodeIds.indexOf( stepId );
+		}
 		if ( parentIdx < 0 ) {
 			return;
 		}
@@ -1358,26 +1373,31 @@ export function getIncomingWires(
 		: [];
 	const wires = [];
 
+	const rawPre = graphContext?.precomputed || null;
+	const pre = rawPre && rawPre.steps?.[ stepIndex ] === step ? rawPre : null;
 	const hasGraph =
-		Boolean( graphContext ) &&
-		Array.isArray( graphContext.steps ) &&
-		Array.isArray( graphContext.edges );
+		Boolean( pre ) ||
+		( Boolean( graphContext ) &&
+			Array.isArray( graphContext.steps ) &&
+			Array.isArray( graphContext.edges ) );
 
 	if ( hasGraph ) {
+		const stepsList = pre ? pre.steps : graphContext.steps;
+		const abilitiesList = pre ? pre.abilities : graphContext.abilities;
 		const stepNodeIds =
+			pre?.stepNodeIds ||
 			graphContext.stepNodeIds ||
-			resolveStepNodeIds( graphContext.steps );
+			resolveStepNodeIds( stepsList );
 		const targetId = stepNodeIds[ stepIndex ];
-		const incomingEdges = graphContext.edges.filter(
-			( e ) => e.target === targetId
-		);
-		const incomingSourceSet = new Set(
-			incomingEdges.map( ( e ) => e.source )
-		);
-		const graphInfo = topologicalSortSteps(
-			stepNodeIds,
-			graphContext.edges
-		);
+		const incomingEdges = pre
+			? pre.incomingByTarget.get( targetId ) || []
+			: graphContext.edges.filter( ( e ) => e.target === targetId );
+		const incomingSourceSet = pre
+			? pre.incomingSourceSets.get( targetId ) || new Set()
+			: new Set( incomingEdges.map( ( e ) => e.source ) );
+		const graphInfo =
+			pre?.graphInfo ||
+			topologicalSortSteps( stepNodeIds, graphContext.edges );
 		const orderedParents = graphInfo.parentsByStep[ targetId ] || [];
 		const rankOf = ( srcId ) => {
 			if ( 'input' === srcId ) {
@@ -1388,14 +1408,24 @@ export function getIncomingWires(
 		};
 
 		const labelForStepId = ( srcId ) => {
-			const srcIdx = stepNodeIds.indexOf( srcId );
+			let srcIdx;
+			if ( pre ) {
+				srcIdx = pre.stepIndexById.has( srcId )
+					? pre.stepIndexById.get( srcId )
+					: -1;
+			} else {
+				srcIdx = stepNodeIds.indexOf( srcId );
+			}
 			if ( srcIdx < 0 ) {
 				return { num: 0, label: srcId };
 			}
-			const srcStep = graphContext.steps[ srcIdx ];
-			const srcAbility = Array.isArray( graphContext.abilities )
-				? getAbility( graphContext.abilities, srcStep?.ability )
-				: null;
+			const srcStep = stepsList[ srcIdx ];
+			let srcAbility = null;
+			if ( pre ) {
+				srcAbility = pre.abilitiesByStep[ srcIdx ];
+			} else if ( Array.isArray( abilitiesList ) ) {
+				srcAbility = getAbility( abilitiesList, srcStep?.ability );
+			}
 			return {
 				num: srcIdx + 1,
 				label: srcAbility?.label || `Step ${ srcIdx + 1 }`,
@@ -1674,38 +1704,54 @@ export function validateStepInputs(
 		return result;
 	}
 
+	const rawPre = graphContext?.precomputed || null;
+	const pre = rawPre && rawPre.steps?.[ stepIndex ] === step ? rawPre : null;
 	const schema = ability.input_schema;
 	const wires =
 		precomputedWires ||
 		getIncomingWires( step, stepIndex, ability, graphContext );
 
-	if (
-		graphContext &&
-		Array.isArray( graphContext.steps ) &&
-		Array.isArray( graphContext.edges )
-	) {
-		const stepNodeIds =
-			graphContext.stepNodeIds ||
-			resolveStepNodeIds( graphContext.steps );
-		const targetId = stepNodeIds[ stepIndex ];
-		const incomingEdges = graphContext.edges.filter(
-			( e ) => e.target === targetId
-		);
+	if ( pre ) {
+		const targetId = pre.stepNodeIds[ stepIndex ];
+		const incomingEdges = pre.incomingByTarget.get( targetId ) || [];
 		result.collisions = findMappingTargetCollisions(
 			step.input_mappings,
 			stepIndex,
-			stepNodeIds,
+			pre.stepNodeIds,
 			incomingEdges,
 			Boolean( ability.input_is_scalar )
 		);
-	}
+		result.loopMismatches =
+			pre.incomingLoopMismatchesByStep[ stepIndex ] || [];
+	} else {
+		if (
+			graphContext &&
+			Array.isArray( graphContext.steps ) &&
+			Array.isArray( graphContext.edges )
+		) {
+			const stepNodeIds =
+				graphContext.stepNodeIds ||
+				resolveStepNodeIds( graphContext.steps );
+			const targetId = stepNodeIds[ stepIndex ];
+			const incomingEdges = graphContext.edges.filter(
+				( e ) => e.target === targetId
+			);
+			result.collisions = findMappingTargetCollisions(
+				step.input_mappings,
+				stepIndex,
+				stepNodeIds,
+				incomingEdges,
+				Boolean( ability.input_is_scalar )
+			);
+		}
 
-	if ( graphContext && Array.isArray( graphContext.steps ) ) {
-		result.loopMismatches = findLoopMismatchesForStep(
-			step,
-			stepIndex,
-			graphContext
-		);
+		if ( graphContext && Array.isArray( graphContext.steps ) ) {
+			result.loopMismatches = findLoopMismatchesForStep(
+				step,
+				stepIndex,
+				graphContext
+			);
+		}
 	}
 
 	if ( ability.input_is_scalar ) {
@@ -2255,14 +2301,211 @@ function resolveTemplateTokenSource( root, rawPath, lastDirectParent ) {
 }
 
 /**
+ * Build a shared O(N + E) workflow graph index containing topological sort,
+ * O(1) node/edge adjacency maps, resolved abilities, and BOTH incoming and
+ * downstream loop mismatches for every step in a single pass.
+ *
+ * Pass the returned object as `precomputed` to `validateStepInputs`,
+ * `getIncomingWires`, `findLoopMismatchesForStep`,
+ * `findLoopMismatchedDownstreamRefs`, `extractRunLoopFailureDiagnostics`, and
+ * `getTemplateTokenCatalog` to eliminate O(N^2) / O(N^3) repeated graph walks.
+ *
+ * @param {Object[]}             steps     Workflow steps array.
+ * @param {Array|null|undefined} edges     Workflow DAG edges array (or null/undefined for linear).
+ * @param {Object[]}             abilities Abilities catalog.
+ * @return {Object} Precomputed workflow graph index.
+ */
+export function buildWorkflowGraphIndex(
+	steps = [],
+	edges = null,
+	abilities = []
+) {
+	const safeSteps = Array.isArray( steps ) ? steps : [];
+	const safeAbilities = Array.isArray( abilities ) ? abilities : [];
+	const base = buildGraphIndex( safeSteps, edges );
+	const {
+		stepNodeIds,
+		stepIndexById,
+		normalizedEdges,
+		graphInfo,
+		incomingByTarget,
+		incomingSourceSets,
+		outgoingBySource,
+		edgeSet,
+	} = base;
+
+	const abilitiesByStep = safeSteps.map( ( step ) =>
+		getAbility( safeAbilities, step?.ability )
+	);
+	const incomingLoopMismatchesByStep = safeSteps.map( () => [] );
+	const downstreamLoopMismatchesByStep = safeSteps.map( () => [] );
+
+	for (
+		let targetIndex = 0;
+		targetIndex < safeSteps.length;
+		targetIndex += 1
+	) {
+		const targetStep = safeSteps[ targetIndex ];
+		if ( ! targetStep ) {
+			continue;
+		}
+		const targetNodeId = stepNodeIds[ targetIndex ];
+		const targetAbility = abilitiesByStep[ targetIndex ];
+		const incomingEdges = incomingByTarget.get( targetNodeId ) || [];
+		const incomingSourceSet =
+			incomingSourceSets.get( targetNodeId ) || new Set();
+		const directParents = graphInfo.parentsByStep[ targetNodeId ] || [];
+		const lastDirectParent =
+			directParents.length > 0
+				? directParents[ directParents.length - 1 ]
+				: null;
+
+		const resolveUpstream = ( nodeId ) => {
+			if ( ! nodeId || nodeId === 'input' ) {
+				return null;
+			}
+			const idx = stepIndexById.has( nodeId )
+				? stepIndexById.get( nodeId )
+				: -1;
+			if ( idx < 0 || idx === targetIndex ) {
+				return null;
+			}
+			const upstreamStep = safeSteps[ idx ];
+			return {
+				idx,
+				nodeId,
+				loops: Boolean( upstreamStep?.loop?.field ),
+				ability: abilitiesByStep[ idx ],
+			};
+		};
+
+		if ( Array.isArray( targetStep.input_mappings ) ) {
+			for (
+				let mappingIndex = 0;
+				mappingIndex < targetStep.input_mappings.length;
+				mappingIndex += 1
+			) {
+				const row = targetStep.input_mappings[ mappingIndex ];
+				if ( ! row || typeof row.path !== 'string' ) {
+					continue;
+				}
+				const sourceNodeId = resolveMappingSourceNodeId(
+					row,
+					targetIndex,
+					stepNodeIds,
+					incomingEdges
+				);
+				if (
+					! sourceNodeId ||
+					! incomingSourceSet.has( sourceNodeId )
+				) {
+					continue;
+				}
+				const upstream = resolveUpstream( sourceNodeId );
+				if ( ! upstream ) {
+					continue;
+				}
+				const mismatch = getLoopPathMismatch(
+					row.path,
+					upstream.loops,
+					upstream.ability
+				);
+				if ( ! mismatch ) {
+					continue;
+				}
+				const issue = {
+					kind: 'mapping',
+					reason: mismatch.reason,
+					upstreamStepIndex: upstream.idx,
+					upstreamNodeId: upstream.nodeId,
+					upstreamStepNumber: upstream.idx + 1,
+					upstreamAbilityLabel: upstream.ability?.label || '',
+					targetStepIndex: targetIndex,
+					targetNodeId,
+					targetStepNumber: targetIndex + 1,
+					targetAbilityLabel: targetAbility?.label || '',
+					mappingIndex,
+					path: mismatch.path,
+					field: targetAbility?.input_is_scalar
+						? ''
+						: ( row.target || '' ).trim(),
+				};
+				incomingLoopMismatchesByStep[ targetIndex ].push( issue );
+				downstreamLoopMismatchesByStep[ upstream.idx ].push( issue );
+			}
+		}
+
+		const tokens = collectTemplateTokensFromInput( targetStep.input );
+		for ( let t = 0; t < tokens.length; t += 1 ) {
+			const entry = tokens[ t ];
+			const resolved = resolveTemplateTokenSource(
+				entry.root,
+				entry.rawPath,
+				lastDirectParent
+			);
+			if ( ! resolved ) {
+				continue;
+			}
+			const upstream = resolveUpstream( resolved.sourceNodeId );
+			if ( ! upstream ) {
+				continue;
+			}
+			const mismatch = getLoopPathMismatch(
+				resolved.dotPath,
+				upstream.loops,
+				upstream.ability
+			);
+			if ( ! mismatch ) {
+				continue;
+			}
+			const issue = {
+				kind: 'template',
+				reason: mismatch.reason,
+				upstreamStepIndex: upstream.idx,
+				upstreamNodeId: upstream.nodeId,
+				upstreamStepNumber: upstream.idx + 1,
+				upstreamAbilityLabel: upstream.ability?.label || '',
+				targetStepIndex: targetIndex,
+				targetNodeId,
+				targetStepNumber: targetIndex + 1,
+				targetAbilityLabel: targetAbility?.label || '',
+				token: entry.token,
+				root: entry.root,
+				path: mismatch.path,
+				field: entry.field,
+			};
+			incomingLoopMismatchesByStep[ targetIndex ].push( issue );
+			downstreamLoopMismatchesByStep[ upstream.idx ].push( issue );
+		}
+	}
+
+	return {
+		steps: safeSteps,
+		abilities: safeAbilities,
+		stepNodeIds,
+		stepIndexById,
+		normalizedEdges,
+		graphInfo,
+		incomingByTarget,
+		incomingSourceSets,
+		outgoingBySource,
+		edgeSet,
+		abilitiesByStep,
+		incomingLoopMismatchesByStep,
+		downstreamLoopMismatchesByStep,
+	};
+}
+
+/**
  * Find all downstream Data Filter mappings and template tokens whose paths
  * mismatch a specific upstream step's current loop state (`step.loop?.field`).
  *
  * @param {Object}   params
- * @param {number}   params.stepIndex   0-based index of the upstream step.
- * @param {Object[]} params.steps       Workflow steps array.
- * @param {Array}    [params.edges]     Workflow DAG edges array (or null/undefined for linear).
- * @param {Object[]} [params.abilities] Abilities catalog.
+ * @param {number}   params.stepIndex     0-based index of the upstream step.
+ * @param {Object[]} params.steps         Workflow steps array.
+ * @param {Array}    [params.edges]       Workflow DAG edges array (or null/undefined for linear).
+ * @param {Object[]} [params.abilities]   Abilities catalog.
+ * @param {Object}   [params.precomputed] Optional output of `buildWorkflowGraphIndex()`.
  * @return {Array<Object>} List of mismatch descriptors.
  */
 export function findLoopMismatchedDownstreamRefs( {
@@ -2270,7 +2513,11 @@ export function findLoopMismatchedDownstreamRefs( {
 	steps = [],
 	edges = null,
 	abilities = [],
+	precomputed = null,
 } ) {
+	if ( precomputed?.downstreamLoopMismatchesByStep ) {
+		return precomputed.downstreamLoopMismatchesByStep[ stepIndex ] || [];
+	}
 	if (
 		! Array.isArray( steps ) ||
 		stepIndex < 0 ||
@@ -2409,6 +2656,16 @@ export function findLoopMismatchedDownstreamRefs( {
  * @return {Array<Object>}
  */
 export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
+	if (
+		graphContext?.precomputed?.incomingLoopMismatchesByStep &&
+		graphContext.precomputed.steps?.[ stepIndex ] === step
+	) {
+		return (
+			graphContext.precomputed.incomingLoopMismatchesByStep[
+				stepIndex
+			] || []
+		);
+	}
 	if (
 		! step ||
 		! graphContext ||
@@ -2815,10 +3072,11 @@ export function rewriteDownstreamLoopReferences( {
  * state so the UI can highlight the cause and track once the user fixes it.
  *
  * @param {Object}      params
- * @param {Object|null} params.runReport   Runner report (`{ success, steps }`).
- * @param {Object[]}    [params.steps]     Current editor steps array.
- * @param {Array}       [params.edges]     Current editor edges array.
- * @param {Object[]}    [params.abilities] Abilities catalog.
+ * @param {Object|null} params.runReport     Runner report (`{ success, steps }`).
+ * @param {Object[]}    [params.steps]       Current editor steps array.
+ * @param {Array}       [params.edges]       Current editor edges array.
+ * @param {Object[]}    [params.abilities]   Abilities catalog.
+ * @param {Object|null} [params.precomputed] Optional precomputed workflow graph index.
  * @return {Array<Object>} Deduplicated failure diagnostics per `(target, upstream, kind, reason)`.
  */
 export function extractRunLoopFailureDiagnostics( {
@@ -2826,6 +3084,7 @@ export function extractRunLoopFailureDiagnostics( {
 	steps = [],
 	edges = null,
 	abilities = [],
+	precomputed = null,
 } ) {
 	if ( ! runReport || runReport.success ) {
 		return [];
@@ -2836,7 +3095,8 @@ export function extractRunLoopFailureDiagnostics( {
 		return [];
 	}
 
-	const stepNodeIds = resolveStepNodeIds( steps );
+	const stepNodeIds = precomputed?.stepNodeIds || resolveStepNodeIds( steps );
+	const stepIndexById = precomputed?.stepIndexById || null;
 	const diagnostics = [];
 	const seen = new Set();
 
@@ -2847,7 +3107,13 @@ export function extractRunLoopFailureDiagnostics( {
 
 		let targetStepIndex = -1;
 		if ( typeof runStep.step_id === 'string' && runStep.step_id ) {
-			targetStepIndex = stepNodeIds.indexOf( runStep.step_id );
+			if ( stepIndexById ) {
+				targetStepIndex = stepIndexById.has( runStep.step_id )
+					? stepIndexById.get( runStep.step_id )
+					: -1;
+			} else {
+				targetStepIndex = stepNodeIds.indexOf( runStep.step_id );
+			}
 		}
 		if ( targetStepIndex < 0 && runStep.index !== undefined ) {
 			const idx = Number( runStep.index );
@@ -2875,6 +3141,7 @@ export function extractRunLoopFailureDiagnostics( {
 					stepNodeIds,
 					edges,
 					abilities,
+					precomputed,
 				} )
 			: [];
 

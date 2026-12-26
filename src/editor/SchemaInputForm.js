@@ -1321,18 +1321,19 @@ function NestedObjectFieldset( {
 /**
  * Main schema-driven static input editor with Form | Raw JSON toggle.
  *
- * @param {Object}   props
- * @param {Object}   props.ability             Ability catalog entry.
- * @param {*}        props.value               Current step.input value.
- * @param {Object}   props.step                Current step definition.
- * @param {number}   props.stepIndex           0-based step index.
- * @param {Object[]} [props.steps]             Full workflow steps array (for DAG wire resolution).
- * @param {Object[]} [props.edges]             Full workflow edges array (for DAG wire resolution).
- * @param {Object[]} [props.abilities]         Full abilities catalog (for upstream step labels).
- * @param {Object}   [props.initialInput]      Workflow initial_input object (for `{{initial.*}}` tokens).
- * @param {Function} props.onChange            Called with the updated step.input value.
- * @param {Function} [props.onJsonErrorChange] Notifies parent when Raw JSON syntax is invalid.
- * @param {boolean}  [props.compact]           Compact layout for narrow Inspector sidebar.
+ * @param {Object}      props
+ * @param {Object}      props.ability             Ability catalog entry.
+ * @param {*}           props.value               Current step.input value.
+ * @param {Object}      props.step                Current step definition.
+ * @param {number}      props.stepIndex           0-based step index.
+ * @param {Object[]}    [props.steps]             Full workflow steps array (for DAG wire resolution).
+ * @param {Object[]}    [props.edges]             Full workflow edges array (for DAG wire resolution).
+ * @param {Object[]}    [props.abilities]         Full abilities catalog (for upstream step labels).
+ * @param {Object|null} [props.precomputed]       Optional precomputed workflow graph index.
+ * @param {Object}      [props.initialInput]      Workflow initial_input object (for `{{initial.*}}` tokens).
+ * @param {Function}    props.onChange            Called with the updated step.input value.
+ * @param {Function}    [props.onJsonErrorChange] Notifies parent when Raw JSON syntax is invalid.
+ * @param {boolean}     [props.compact]           Compact layout for narrow Inspector sidebar.
  */
 export default function SchemaInputForm( {
 	ability,
@@ -1342,6 +1343,7 @@ export default function SchemaInputForm( {
 	steps,
 	edges,
 	abilities,
+	precomputed = null,
 	initialInput,
 	onChange,
 	onJsonErrorChange,
@@ -1361,7 +1363,7 @@ export default function SchemaInputForm( {
 		valueCompatibleWithForm ? 'form' : 'json'
 	);
 	const [ jsonDraft, setJsonDraft ] = useState( () =>
-		formatStepInput( value, ability )
+		valueCompatibleWithForm ? '' : formatStepInput( value, ability )
 	);
 	const [ jsonError, setJsonError ] = useState( false );
 
@@ -1381,7 +1383,9 @@ export default function SchemaInputForm( {
 				( Boolean( ability?.input_is_scalar ) ||
 					isFormCompatibleObjectValue( value ) );
 			setMode( nextCanForm ? 'form' : 'json' );
-			setJsonDraft( formatStepInput( value, ability ) );
+			if ( ! nextCanForm ) {
+				setJsonDraft( formatStepInput( value, ability ) );
+			}
 			setJsonError( false );
 			onJsonErrorChange?.( false );
 			return;
@@ -1398,10 +1402,13 @@ export default function SchemaInputForm( {
 			setMode( 'form' );
 		}
 
-		// Sync draft when step.input changes externally (e.g. from modal ↔ inspector).
+		// Sync draft when step.input changes externally (e.g. from modal ↔ inspector),
+		// skipping JSON formatting while Form mode is active.
 		if ( value !== lastCommittedRef.current ) {
 			lastCommittedRef.current = value;
-			setJsonDraft( formatStepInput( value, ability ) );
+			if ( mode === 'json' ) {
+				setJsonDraft( formatStepInput( value, ability ) );
+			}
 			setJsonError( false );
 			onJsonErrorChange?.( false );
 		}
@@ -1415,13 +1422,14 @@ export default function SchemaInputForm( {
 		onJsonErrorChange,
 	] );
 
-	const graphContext = useMemo(
-		() =>
-			Array.isArray( steps ) && Array.isArray( edges )
-				? { steps, edges, abilities }
-				: null,
-		[ steps, edges, abilities ]
-	);
+	const graphContext = useMemo( () => {
+		if ( precomputed ) {
+			return { precomputed };
+		}
+		return Array.isArray( steps ) && Array.isArray( edges )
+			? { steps, edges, abilities }
+			: null;
+	}, [ precomputed, steps, edges, abilities ] );
 
 	const wires = useMemo(
 		() => getIncomingWires( step, stepIndex, ability, graphContext ),
@@ -1439,16 +1447,36 @@ export default function SchemaInputForm( {
 		[ schema ]
 	);
 
+	// Key token catalog strictly on structural topology (step ids, abilities,
+	// loops, edges, initialInput) so typing in step.input never rebuilds the
+	// upstream token tree.
+	const topologySignature = useMemo(
+		() =>
+			Array.isArray( steps )
+				? steps
+						.map(
+							( s ) =>
+								`${ s?.id || '' }|${ s?.ability || '' }|${ s?.loop?.field || '' }`
+						)
+						.join( '\n' )
+				: '',
+		[ steps ]
+	);
+	const latestTopologyRef = useRef( { steps, precomputed } );
+	latestTopologyRef.current = { steps, precomputed };
+
 	const tokenCatalog = useMemo(
 		() =>
 			getTemplateTokenCatalog( {
 				stepIndex,
-				steps,
+				steps: latestTopologyRef.current.steps,
 				edges,
 				abilities,
 				initialInput,
+				precomputed: latestTopologyRef.current.precomputed,
 			} ),
-		[ stepIndex, steps, edges, abilities, initialInput ]
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- topologySignature tracks structural step changes without invalidating on step.input edits.
+		[ stepIndex, topologySignature, edges, abilities, initialInput ]
 	);
 
 	// Count any extra top-level keys not declared in schema.properties so users
@@ -1468,7 +1496,6 @@ export default function SchemaInputForm( {
 
 	const commitValue = ( nextVal ) => {
 		lastCommittedRef.current = nextVal;
-		setJsonDraft( formatStepInput( nextVal, ability ) );
 		setJsonError( false );
 		onJsonErrorChange?.( false );
 		onChange( nextVal );
