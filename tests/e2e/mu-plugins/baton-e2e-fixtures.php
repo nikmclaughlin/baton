@@ -180,3 +180,20 @@ function baton_e2e_register_complex_schema_ability(): void {
 }
 
 add_action( 'wp_abilities_api_init', 'baton_e2e_register_complex_schema_ability', 5 );
+
+/**
+ * Optional E2E override for Baton_Ability_Catalog's eager hydration threshold.
+ * Inactive unless `baton_e2e_catalog_eager_limit` option is explicitly set.
+ *
+ * @param int $limit Default eager hydration limit.
+ * @return int
+ */
+function baton_e2e_filter_catalog_eager_limit( $limit ) {
+	$override = get_option( 'baton_e2e_catalog_eager_limit', false );
+	if ( false !== $override && is_numeric( $override ) ) {
+		return max( 0, (int) $override );
+	}
+	return $limit;
+}
+
+add_filter( 'baton_catalog_eager_hydrate_limit', 'baton_e2e_filter_catalog_eager_limit' );

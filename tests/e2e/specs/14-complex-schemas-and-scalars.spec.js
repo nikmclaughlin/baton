@@ -226,11 +226,7 @@ test.describe( '14 · Complex SchemaInputForm controls, scalar abilities, escapi
 	test( 'lazily hydrates thin ability schemas via /baton/v1/ability-detail when above eager threshold', async ( {
 		page,
 	} ) => {
-		wpCli( [
-			'eval',
-			'wp_mkdir_p( WP_CONTENT_DIR . "/mu-plugins" ); ' +
-				'file_put_contents( WP_CONTENT_DIR . "/mu-plugins/baton-e2e-lazy-limit.php", "<?php add_filter( \'baton_catalog_eager_hydrate_limit\', \'__return_zero\' );\n" );',
-		] );
+		wpCli( [ 'option', 'update', 'baton_e2e_catalog_eager_limit', '0' ] );
 
 		try {
 			await openNewWorkflow( page, 'node' );
@@ -280,13 +276,9 @@ test.describe( '14 · Complex SchemaInputForm controls, scalar abilities, escapi
 			await titleInput.fill( 'Hydrated lazily' );
 			await expect( titleInput ).toHaveValue( 'Hydrated lazily' );
 		} finally {
-			wpCli(
-				[
-					'eval',
-					'@unlink( WP_CONTENT_DIR . "/mu-plugins/baton-e2e-lazy-limit.php" );',
-				],
-				{ allowFailure: true }
-			);
+			wpCli( [ 'option', 'delete', 'baton_e2e_catalog_eager_limit' ], {
+				allowFailure: true,
+			} );
 		}
 	} );
 } );
