@@ -35,6 +35,14 @@ if ( file_exists( $baton_test_abilities ) && ! function_exists( 'baton_tests_reg
 	require_once $baton_test_abilities;
 }
 
+// Optional performance eval fixtures — inert unless `npm run perf` enables them.
+if ( ! empty( get_option( 'baton_perf_fixtures_enabled', false ) ) ) {
+	$baton_perf_fixtures = WP_PLUGIN_DIR . '/baton/tests/perf/mu-plugins/baton-perf-fixtures.php';
+	if ( file_exists( $baton_perf_fixtures ) && ! function_exists( 'baton_perf_register_abilities' ) ) {
+		require_once $baton_perf_fixtures;
+	}
+}
+
 /**
  * Register an additional rich-schema ability for SchemaInputForm & templating E2E tests.
  */

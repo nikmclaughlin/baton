@@ -2,9 +2,10 @@
 /**
  * Temporary must-use fixture plugin used ONLY while `npm run perf` runs.
  *
- * Installed into `wp-content/mu-plugins/` at the start of a perf eval run and
- * removed in the runner's `finally` block. All synthetic workload scaling is
- * controlled by WP options (default 0) so normal requests remain unaffected.
+ * Loaded via `baton-e2e-fixtures.php` when the `baton_perf_fixtures_enabled`
+ * option is set at the start of a perf eval run and cleared in the runner's
+ * `finally` block. All synthetic workload scaling is controlled by WP options
+ * (default 0) so normal requests remain unaffected.
  *
  * @package Baton
  */

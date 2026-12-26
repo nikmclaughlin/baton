@@ -29,8 +29,6 @@ const PASSWORD = process.env.WP_PASSWORD || 'password';
 const STORAGE_STATE = path.join( ROOT, 'tests/e2e/.auth/admin.json' );
 
 const CONTAINER_PLUGIN_DIR = '/var/www/html/wp-content/plugins/baton';
-const CONTAINER_MU_SRC = `${ CONTAINER_PLUGIN_DIR }/tests/perf/mu-plugins/baton-perf-fixtures.php`;
-const CONTAINER_MU_DST = '/var/www/html/wp-content/mu-plugins/baton-perf-fixtures.php';
 const CONTAINER_PHP_PROBE = `${ CONTAINER_PLUGIN_DIR }/tests/perf/php-journeys.php`;
 
 function parseArgs( argv ) {
@@ -63,14 +61,11 @@ function median( values ) {
 	return Math.round( val * 100 ) / 100;
 }
 
-function runContainerCmd(
-	cmdArgs,
-	{ allowFailure = false, timeout = 120_000, container = 'tests-cli' } = {}
-) {
+function runContainerCmd( cmdArgs, { allowFailure = false, timeout = 120_000 } = {} ) {
 	try {
 		const stdout = execFileSync(
 			'npx',
-			[ 'wp-env', 'run', container, '--', ...cmdArgs ],
+			[ 'wp-env', 'run', 'tests-cli', '--', ...cmdArgs ],
 			{
 				cwd: ROOT,
 				encoding: 'utf8',
@@ -185,20 +180,7 @@ function measureAssets() {
 }
 
 function installPerfFixtures() {
-	// Run mu-plugins file ops in `tests-wordpress` (root) because Docker
-	// creates `/var/www/html/wp-content/mu-plugins` owned by root on Linux when
-	// bind-mounting individual files from `.wp-env.json`, whereas `tests-cli`
-	// runs as the non-root host user.
-	runContainerCmd(
-		[ 'mkdir', '-p', '/var/www/html/wp-content/mu-plugins' ],
-		{ container: 'tests-wordpress' }
-	);
-	runContainerCmd( [ 'cp', CONTAINER_MU_SRC, CONTAINER_MU_DST ], {
-		container: 'tests-wordpress',
-	} );
-	runContainerCmd( [ 'chmod', '644', CONTAINER_MU_DST ], {
-		container: 'tests-wordpress',
-	} );
+	wpCli( [ 'option', 'update', 'baton_perf_fixtures_enabled', '1' ] );
 	wpCli( [ 'plugin', 'activate', 'baton' ] );
 	const ipsumRes = wpCli( [ 'theme', 'activate', 'ipsum' ], {
 		allowFailure: true,
@@ -228,9 +210,8 @@ function cleanupPerfFixtures() {
 		],
 		{ allowFailure: true }
 	);
-	runContainerCmd( [ 'rm', '-f', CONTAINER_MU_DST ], {
+	wpCli( [ 'option', 'delete', 'baton_perf_fixtures_enabled' ], {
 		allowFailure: true,
-		container: 'tests-wordpress',
 	} );
 	wpCli( [ 'plugin', 'activate', 'baton' ], { allowFailure: true } );
 }

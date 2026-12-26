@@ -82,7 +82,7 @@ if ( 'frontend-boot' === $baton_perf_action ) {
 	$included    = get_included_files();
 	$baton_files = 0;
 	foreach ( $included as $path ) {
-		if ( false !== strpos( $path, '/plugins/baton/' ) ) {
+		if ( false !== strpos( $path, '/plugins/baton/' ) && false === strpos( $path, '/plugins/baton/tests/' ) ) {
 			++$baton_files;
 		}
 	}
