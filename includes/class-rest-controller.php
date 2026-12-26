@@ -133,17 +133,25 @@ final class Baton_Rest_Controller {
 	public static function handle_list( WP_REST_Request $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- REST dispatch always passes the request.
 		$posts = get_posts(
 			array(
-				'post_type'      => Baton_Workflow_CPT::POST_TYPE,
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'orderby'        => 'title',
-				'order'          => 'ASC',
+				'post_type'              => Baton_Workflow_CPT::POST_TYPE,
+				'post_status'            => 'publish',
+				'posts_per_page'         => -1,
+				'orderby'                => array(
+					'title' => 'ASC',
+					'ID'    => 'ASC',
+				),
+				'no_found_rows'          => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
 			)
 		);
 
 		$items = array();
 
 		foreach ( $posts as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
 			$items[] = array(
 				'id'    => (int) $post->ID,
 				'title' => (string) $post->post_title,

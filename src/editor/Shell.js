@@ -80,6 +80,52 @@ const VIEW_STORAGE_KEY = 'batonEditorView';
 const INSERTER_STORAGE_KEY = 'batonInserterOpen';
 const INSPECTOR_STORAGE_KEY = 'batonInspectorOpen';
 const PALETTE_INTENT_KEY = 'baton_palette_run_intent';
+const PALETTE_CACHE_PREFIX = 'baton_palette_workflows_cache:';
+const SAVE_TIMEOUT_MS = 30000;
+const RUN_TIMEOUT_MS = 120000;
+const TELEMETRY_TIMEOUT_MS = 5000;
+
+function invalidatePaletteCache() {
+	try {
+		const keysToRemove = [];
+		for ( let i = 0; i < window.sessionStorage.length; i += 1 ) {
+			const key = window.sessionStorage.key( i );
+			if ( key && key.startsWith( PALETTE_CACHE_PREFIX ) ) {
+				keysToRemove.push( key );
+			}
+		}
+		keysToRemove.forEach( ( key ) =>
+			window.sessionStorage.removeItem( key )
+		);
+	} catch {
+		// Ignore storage errors (private browsing, disabled storage).
+	}
+	try {
+		window.dispatchEvent(
+			new window.CustomEvent( 'baton:workflows-changed' )
+		);
+	} catch {
+		// Ignore if CustomEvent is unavailable.
+	}
+}
+
+async function parseJsonSafe( response ) {
+	try {
+		return await response.json();
+	} catch {
+		return null;
+	}
+}
+
+function isNetworkFailureError( error ) {
+	if ( ! window.navigator?.onLine ) {
+		return true;
+	}
+	return (
+		Boolean( error ) &&
+		( error.name === 'TypeError' || error.name === 'AbortError' )
+	);
+}
 
 function consumePaletteRunIntent( workflowId ) {
 	if ( ! workflowId ) {
@@ -136,6 +182,14 @@ function reportEditorModeSwitch( telemetryUrl, nonce, mode ) {
 		return;
 	}
 
+	const controller =
+		typeof window.AbortController === 'function'
+			? new window.AbortController()
+			: null;
+	const timeoutId = controller
+		? window.setTimeout( () => controller.abort(), TELEMETRY_TIMEOUT_MS )
+		: null;
+
 	window
 		.fetch( telemetryUrl, {
 			method: 'POST',
@@ -145,9 +199,16 @@ function reportEditorModeSwitch( telemetryUrl, nonce, mode ) {
 			},
 			body: JSON.stringify( { mode } ),
 			credentials: 'same-origin',
+			keepalive: true,
+			signal: controller ? controller.signal : undefined,
 		} )
 		.catch( () => {
 			// Best-effort only; network failures are ignored.
+		} )
+		.finally( () => {
+			if ( timeoutId !== null ) {
+				window.clearTimeout( timeoutId );
+			}
 		} );
 }
 
@@ -389,10 +450,23 @@ export default function EditorShell( {
 
 	const canvasActionsRef = useRef( null );
 	const titleInputRef = useRef( null );
+	const isMountedRef = useRef( true );
 	const savingRef = useRef( false );
 	const runningRef = useRef( false );
+	const saveAbortControllerRef = useRef( null );
+	const runAbortControllerRef = useRef( null );
 	const runRequestIdRef = useRef( 0 );
 	const paletteAutoRunFiredRef = useRef( false );
+
+	// Abort any in-flight Save/Run requests when the Studio unmounts.
+	useEffect( () => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+			saveAbortControllerRef.current?.abort();
+			runAbortControllerRef.current?.abort();
+		};
+	}, [] );
 
 	// Dirty state compares current state against the last-saved fingerprint.
 	const [ savedFingerprint, setSavedFingerprint ] = useState( () =>
@@ -573,6 +647,19 @@ export default function EditorShell( {
 			workflow_id: snap.postId,
 		};
 
+		const controller =
+			typeof window.AbortController === 'function'
+				? new window.AbortController()
+				: null;
+		let timedOut = false;
+		const timeoutId = controller
+			? window.setTimeout( () => {
+					timedOut = true;
+					controller.abort();
+				}, SAVE_TIMEOUT_MS )
+			: null;
+		saveAbortControllerRef.current = controller;
+
 		try {
 			const response = await window.fetch( restRoot, {
 				method: 'POST',
@@ -582,8 +669,13 @@ export default function EditorShell( {
 				},
 				body: JSON.stringify( payload ),
 				credentials: 'same-origin',
+				signal: controller ? controller.signal : undefined,
 			} );
-			const result = await response.json();
+			const result = await parseJsonSafe( response );
+
+			if ( ! isMountedRef.current ) {
+				return null;
+			}
 
 			if ( ! response.ok ) {
 				setSnackbar( {
@@ -591,7 +683,11 @@ export default function EditorShell( {
 					text:
 						result?.message ||
 						result?.data?.message ||
-						__( 'Save failed.', 'baton' ),
+						sprintf(
+							/* translators: %d: HTTP status code */
+							__( 'Save failed (HTTP %d).', 'baton' ),
+							response.status
+						),
 				} );
 				return null;
 			}
@@ -625,6 +721,7 @@ export default function EditorShell( {
 			}
 
 			setSavedFingerprint( snap.currentFingerprint );
+			invalidatePaletteCache();
 			const serverWarnings = Array.isArray( result?.warnings )
 				? result.warnings.filter(
 						( w ) => typeof w === 'string' && w.trim()
@@ -647,15 +744,41 @@ export default function EditorShell( {
 				} );
 			}
 			return result;
-		} catch {
+		} catch ( error ) {
+			if ( ! isMountedRef.current ) {
+				return null;
+			}
+			let errorText = __(
+				'Save failed. Your changes are still in the editor.',
+				'baton'
+			);
+			if ( timedOut ) {
+				errorText = __(
+					'Save timed out — your changes are still in the editor. Check your connection and try again.',
+					'baton'
+				);
+			} else if ( isNetworkFailureError( error ) ) {
+				errorText = __(
+					'Connection lost while saving — your changes are still in the editor. Check your connection and try again.',
+					'baton'
+				);
+			}
 			setSnackbar( {
 				kind: 'error',
-				text: __( 'Save failed.', 'baton' ),
+				text: errorText,
 			} );
 			return null;
 		} finally {
+			if ( timeoutId !== null ) {
+				window.clearTimeout( timeoutId );
+			}
+			if ( saveAbortControllerRef.current === controller ) {
+				saveAbortControllerRef.current = null;
+			}
 			savingRef.current = false;
-			setSaving( false );
+			if ( isMountedRef.current ) {
+				setSaving( false );
+			}
 		}
 	}, [ restRoot, restNonce ] );
 
@@ -685,7 +808,7 @@ export default function EditorShell( {
 			trigger,
 			skipAutoSave = false,
 		} = {} ) => {
-			if ( runningRef.current ) {
+			if ( runningRef.current || savingRef.current ) {
 				return;
 			}
 			runningRef.current = true;
@@ -696,6 +819,9 @@ export default function EditorShell( {
 			setRunError( '' );
 
 			let targetRunUrl = latestRef.current.runUrl;
+			let controller = null;
+			let timeoutId = null;
+			let timedOut = false;
 
 			try {
 				if (
@@ -743,6 +869,18 @@ export default function EditorShell( {
 					body.trigger = trigger;
 				}
 
+				controller =
+					typeof window.AbortController === 'function'
+						? new window.AbortController()
+						: null;
+				timeoutId = controller
+					? window.setTimeout( () => {
+							timedOut = true;
+							controller.abort();
+						}, RUN_TIMEOUT_MS )
+					: null;
+				runAbortControllerRef.current = controller;
+
 				const response = await window.fetch( targetRunUrl, {
 					method: 'POST',
 					headers: {
@@ -751,10 +889,14 @@ export default function EditorShell( {
 					},
 					body: JSON.stringify( body ),
 					credentials: 'same-origin',
+					signal: controller ? controller.signal : undefined,
 				} );
-				const data = await response.json();
+				const data = await parseJsonSafe( response );
 
-				if ( runRequestId !== runRequestIdRef.current ) {
+				if (
+					! isMountedRef.current ||
+					runRequestId !== runRequestIdRef.current
+				) {
 					return;
 				}
 
@@ -762,22 +904,54 @@ export default function EditorShell( {
 					setRunError(
 						data?.message ||
 							data?.data?.message ||
-							__( 'Workflow run failed.', 'baton' )
+							sprintf(
+								/* translators: %d: HTTP status code */
+								__( 'Workflow run failed (HTTP %d).', 'baton' ),
+								response.status
+							)
 					);
 					return;
 				}
 
 				setRunReport( data );
 				setRunVersion( ( v ) => v + 1 );
-			} catch {
-				if ( runRequestId === runRequestIdRef.current ) {
+			} catch ( error ) {
+				if (
+					! isMountedRef.current ||
+					runRequestId !== runRequestIdRef.current
+				) {
+					return;
+				}
+				if ( timedOut ) {
+					setRunError(
+						__(
+							'Workflow run timed out after 2 minutes. Check Saved Values & Logs to see if it finished on the server.',
+							'baton'
+						)
+					);
+				} else if ( isNetworkFailureError( error ) ) {
+					setRunError(
+						__(
+							'Connection lost while running workflow. Check your connection and try again.',
+							'baton'
+						)
+					);
+				} else {
 					setRunError(
 						__( 'Network error while running workflow.', 'baton' )
 					);
 				}
 			} finally {
+				if ( timeoutId !== null ) {
+					window.clearTimeout( timeoutId );
+				}
+				if ( runAbortControllerRef.current === controller ) {
+					runAbortControllerRef.current = null;
+				}
 				runningRef.current = false;
-				setRunning( false );
+				if ( isMountedRef.current ) {
+					setRunning( false );
+				}
 			}
 		},
 		[ saveWorkflow, restNonce ]

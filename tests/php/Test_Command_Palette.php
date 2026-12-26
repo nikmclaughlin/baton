@@ -105,6 +105,64 @@ class Test_Command_Palette extends WP_UnitTestCase {
 	}
 
 	/**
+	 * The list endpoint uses a lean ID + title query and never hydrates postmeta.
+	 */
+	public function test_list_avoids_postmeta_hydration_queries(): void {
+		$first_id  = $this->create_workflow( 'Alpha workflow' );
+		$second_id = $this->create_workflow( 'Beta workflow' );
+
+		Baton_Workflow_CPT::save_definition(
+			$first_id,
+			array(
+				'steps'         => array(
+					array(
+						'ability' => 'baton-test/echo',
+						'input'   => array( 'blob' => str_repeat( 'x', 2048 ) ),
+					),
+				),
+				'initial_input' => array(),
+			)
+		);
+		update_post_meta( $second_id, '_baton_editor_layout', wp_json_encode( array( 'positions' => array( 's-1' => array( 'x' => 10, 'y' => 20 ) ) ) ) );
+
+		// Flush runtime caches so any meta hydration would hit SQL.
+		wp_cache_flush();
+
+		global $wpdb;
+		$queries = array();
+		$capture = static function ( $query ) use ( &$queries ) {
+			$queries[] = (string) $query;
+			return $query;
+		};
+
+		add_filter( 'query', $capture );
+		try {
+			$response = $this->dispatch_list();
+		} finally {
+			remove_filter( 'query', $capture );
+		}
+
+		$this->assertSame( 200, $response->get_status() );
+		$data = $response->get_data();
+		$this->assertCount( 2, $data );
+		$this->assertSame( array( $first_id, $second_id ), array( $data[0]['id'], $data[1]['id'] ) );
+		$this->assertSame( array( 'Alpha workflow', 'Beta workflow' ), array( $data[0]['title'], $data[1]['title'] ) );
+
+		$postmeta_queries = array_filter(
+			$queries,
+			static function ( string $sql ) use ( $wpdb ): bool {
+				return false !== stripos( $sql, $wpdb->postmeta );
+			}
+		);
+
+		$this->assertSame(
+			array(),
+			array_values( $postmeta_queries ),
+			'GET /baton/v1/workflows must not query wp_postmeta.'
+		);
+	}
+
+	/**
 	 * The list endpoint is manage_options-gated.
 	 */
 	public function test_list_requires_manage_options(): void {
