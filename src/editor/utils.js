@@ -209,7 +209,7 @@ export function handleScopedSelectAllKeyDown( event ) {
 }
 
 export function formatStepInput( value, ability ) {
-	if ( value === null || value === '' ) {
+	if ( value === undefined || value === null || value === '' ) {
 		return '';
 	}
 	if ( typeof value === 'number' || typeof value === 'boolean' ) {
@@ -232,11 +232,17 @@ export function formatStepInput( value, ability ) {
 }
 
 export function parseStepInput( text, ability ) {
-	if ( ! text || ! String( text ).trim() ) {
+	let raw = '';
+	if ( typeof text === 'string' ) {
+		raw = text;
+	} else if ( typeof text === 'number' || typeof text === 'boolean' ) {
+		raw = String( text );
+	}
+	if ( ! raw || ! raw.trim() ) {
 		return ability?.input_is_scalar ? '' : {};
 	}
 	try {
-		const parsed = safeJsonParse( text );
+		const parsed = safeJsonParse( raw );
 		if ( ability?.input_is_scalar ) {
 			if ( parsed === null || parsed === '' ) {
 				return '';
@@ -248,12 +254,12 @@ export function parseStepInput( text, ability ) {
 			) {
 				return parsed;
 			}
-			return String( text ).trim();
+			return raw.trim();
 		}
 		return parsed || {};
 	} catch {
 		if ( ability?.input_is_scalar ) {
-			return String( text ).trim();
+			return raw.trim();
 		}
 		// Caller should keep a local draft while typing; do not use this return for live textarea binding.
 		return {};

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
 	defaultLinearEdges,
 	findMappingTargetCollisions,
+	isNonLinearGraph,
 	mappingsForEdge,
 	normalizeEdges,
 	pruneOrphanedMappings,
@@ -308,4 +309,51 @@ test( 'resolveLayout keys fallback positions by stable step IDs without phantom 
 		's-alpha',
 		's-beta',
 	] );
+} );
+
+test( 'regression: isNonLinearGraph flags duplicate edges with missing linear link and malformed entries', () => {
+	// Duplicate `input -> s-a` matching linear.length (2) while `s-a -> s-b` is missing.
+	assert.equal(
+		isNonLinearGraph(
+			[ 's-a', 's-b' ],
+			[
+				{ source: 'input', target: 's-a' },
+				{ source: 'input', target: 's-a' },
+			]
+		),
+		true
+	);
+
+	// Duplicate valid edge on a single-step chain deduplicates cleanly to linear.
+	assert.equal(
+		isNonLinearGraph(
+			[ 's-a' ],
+			[
+				{ source: 'input', target: 's-a' },
+				{ source: 'input', target: 's-a' },
+			]
+		),
+		false
+	);
+
+	// Malformed null edge entry is non-linear without throwing.
+	assert.equal( isNonLinearGraph( [ 's-a' ], [ null ] ), true );
+} );
+
+test( 'regression: topologicalSortSteps and pruneOrphanedMappings tolerate non-array and null inputs', () => {
+	const fromObj = topologicalSortSteps( {}, '' );
+	assert.equal( fromObj.hasCycle, false );
+	assert.deepEqual( fromObj.order, [] );
+
+	const fromNull = topologicalSortSteps( null, null );
+	assert.equal( fromNull.hasCycle, false );
+	assert.deepEqual( fromNull.order, [] );
+
+	assert.deepEqual( pruneOrphanedMappings( null, null, null ), [] );
+	const step = {
+		id: 's-1',
+		input_mappings: [ { source: 'input', path: 'x', target: 'y' } ],
+	};
+	const pruned = pruneOrphanedMappings( [ step ], [ 's-1' ], [ null ] );
+	assert.deepEqual( pruned[ 0 ].input_mappings, [] );
 } );

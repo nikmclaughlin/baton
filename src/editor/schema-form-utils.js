@@ -334,23 +334,34 @@ export function buildTokenTree( items, sourcePrefix = '' ) {
  * @return {Array}
  */
 export function filterTokenTree( nodes, query ) {
-	if ( ! query ) {
+	if ( ! Array.isArray( nodes ) ) {
+		return [];
+	}
+	if ( typeof query !== 'string' || ! query ) {
 		return nodes;
 	}
 	const filtered = [];
 	nodes.forEach( ( node ) => {
+		if ( ! node || typeof node !== 'object' ) {
+			return;
+		}
+		const label = typeof node.label === 'string' ? node.label : '';
+		const path = typeof node.path === 'string' ? node.path : '';
+		const token = typeof node.token === 'string' ? node.token : '';
+		const children = Array.isArray( node.children ) ? node.children : [];
+
 		const selfMatch =
-			node.label.toLowerCase().includes( query ) ||
-			node.path.toLowerCase().includes( query ) ||
-			node.token.toLowerCase().includes( query );
+			label.toLowerCase().includes( query ) ||
+			path.toLowerCase().includes( query ) ||
+			token.toLowerCase().includes( query );
 
 		if ( selfMatch ) {
 			filtered.push( node );
 			return;
 		}
 
-		if ( node.children.length > 0 ) {
-			const matchingChildren = filterTokenTree( node.children, query );
+		if ( children.length > 0 ) {
+			const matchingChildren = filterTokenTree( children, query );
 			if ( matchingChildren.length > 0 ) {
 				filtered.push( {
 					...node,
@@ -399,17 +410,24 @@ export function sanitizeCustomFieldPath(
  * @return {string[]} Ancestor folder node IDs.
  */
 export function getAncestorNodeIdsForPath( nodes, targetPath ) {
-	if ( ! Array.isArray( nodes ) || ! targetPath ) {
+	if (
+		! Array.isArray( nodes ) ||
+		typeof targetPath !== 'string' ||
+		! targetPath
+	) {
 		return [];
 	}
 
 	const walk = ( list, trail ) => {
 		for ( let i = 0; i < list.length; i += 1 ) {
 			const node = list[ i ];
+			if ( ! node || typeof node !== 'object' ) {
+				continue;
+			}
 			if ( node.path === targetPath ) {
 				return trail;
 			}
-			if ( node.children.length > 0 ) {
+			if ( Array.isArray( node.children ) && node.children.length > 0 ) {
 				const found = walk( node.children, [ ...trail, node.id ] );
 				if ( found ) {
 					return found;
@@ -430,15 +448,23 @@ export function getAncestorNodeIdsForPath( nodes, targetPath ) {
  * @return {boolean}
  */
 export function hasTreePath( nodes, targetPath ) {
-	if ( ! Array.isArray( nodes ) || ! targetPath ) {
+	if (
+		! Array.isArray( nodes ) ||
+		typeof targetPath !== 'string' ||
+		! targetPath
+	) {
 		return false;
 	}
 	for ( let i = 0; i < nodes.length; i += 1 ) {
 		const node = nodes[ i ];
+		if ( ! node || typeof node !== 'object' ) {
+			continue;
+		}
 		if ( node.path === targetPath ) {
 			return true;
 		}
 		if (
+			Array.isArray( node.children ) &&
 			node.children.length > 0 &&
 			hasTreePath( node.children, targetPath )
 		) {
@@ -781,26 +807,27 @@ export function insertTemplateToken(
 	selectionEnd = null
 ) {
 	const base = typeof currentValue === 'string' ? currentValue : '';
+	const safeToken = typeof token === 'string' ? token : '';
 	const hasSelection =
 		typeof selectionStart === 'number' &&
 		Number.isFinite( selectionStart ) &&
 		selectionStart >= 0 &&
 		selectionStart <= base.length;
 
-	const start = hasSelection ? selectionStart : base.length;
+	const start = hasSelection ? Math.trunc( selectionStart ) : base.length;
 	const end =
 		hasSelection &&
 		typeof selectionEnd === 'number' &&
 		Number.isFinite( selectionEnd ) &&
-		selectionEnd >= start &&
+		selectionEnd >= selectionStart &&
 		selectionEnd <= base.length
-			? selectionEnd
+			? Math.trunc( selectionEnd )
 			: start;
 
-	const nextValue = base.slice( 0, start ) + token + base.slice( end );
+	const nextValue = base.slice( 0, start ) + safeToken + base.slice( end );
 	return {
 		value: nextValue,
-		cursor: start + token.length,
+		cursor: start + safeToken.length,
 	};
 }
 
@@ -980,7 +1007,7 @@ export function isMultilineStringHint( propSchema, key = '', currentValue ) {
 	) {
 		return true;
 	}
-	if ( MULTILINE_KEY_HINT.test( key ) ) {
+	if ( typeof key === 'string' && MULTILINE_KEY_HINT.test( key ) ) {
 		return true;
 	}
 	return false;
@@ -1119,10 +1146,10 @@ export function formatFieldLabel( key, propSchema ) {
 	if ( typeof propSchema?.title === 'string' && propSchema.title.trim() ) {
 		return propSchema.title.trim();
 	}
-	if ( ! key ) {
+	if ( typeof key !== 'string' || ! key ) {
 		return '';
 	}
-	const spaced = String( key )
+	const spaced = key
 		.replace( /([a-z0-9])([A-Z])/g, '$1 $2' )
 		.replace( /[_-]+/g, ' ' )
 		.trim();
@@ -1221,7 +1248,9 @@ export function getFieldDefault( propSchema, depth = 0 ) {
  */
 export function toPathSegments( path ) {
 	if ( Array.isArray( path ) ) {
-		return path.filter( Boolean );
+		return path.filter(
+			( seg ) => typeof seg === 'string' && seg.length > 0
+		);
 	}
 	if ( typeof path !== 'string' || ! path ) {
 		return [];
@@ -1297,6 +1326,9 @@ export function removePathKey( obj, path, keepEmptySet = null ) {
 			index + 1,
 			childPath
 		);
+		if ( updatedChild === next[ seg ] ) {
+			return current;
+		}
 		if (
 			isPlainObject( updatedChild ) &&
 			Object.keys( updatedChild ).length === 0 &&
@@ -1563,7 +1595,7 @@ export function findWireForPath( fieldPath, wires, isScalar = false ) {
 
 	// Prefer exact match first (last writer wins in deterministic parent order).
 	for ( let i = wires.length - 1; i >= 0; i-- ) {
-		if ( wires[ i ].target === fieldPath ) {
+		if ( wires[ i ]?.target === fieldPath ) {
 			return wires[ i ];
 		}
 	}
@@ -1573,14 +1605,14 @@ export function findWireForPath( fieldPath, wires, isScalar = false ) {
 	for ( let i = segments.length - 1; i >= 1; i-- ) {
 		const ancestor = segments.slice( 0, i ).join( '.' );
 		for ( let j = wires.length - 1; j >= 0; j-- ) {
-			if ( wires[ j ].target === ancestor ) {
+			if ( wires[ j ]?.target === ancestor ) {
 				return { ...wires[ j ], viaAncestor: ancestor };
 			}
 		}
 	}
 
 	// Legacy use_previous_output covers top-level object input.
-	const legacy = wires.find( ( w ) => w.isLegacyPrevious );
+	const legacy = wires.find( ( w ) => w?.isLegacyPrevious );
 	if ( legacy ) {
 		return legacy;
 	}
@@ -1597,11 +1629,18 @@ export function findWireForPath( fieldPath, wires, isScalar = false ) {
  * @return {boolean}
  */
 export function hasDescendantWire( objectPath, wires ) {
-	if ( ! objectPath || ! Array.isArray( wires ) || ! wires.length ) {
+	if (
+		typeof objectPath !== 'string' ||
+		! objectPath ||
+		! Array.isArray( wires ) ||
+		! wires.length
+	) {
 		return false;
 	}
 	const prefix = `${ objectPath }.`;
-	return wires.some( ( w ) => w.target && w.target.startsWith( prefix ) );
+	return wires.some(
+		( w ) => typeof w?.target === 'string' && w.target.startsWith( prefix )
+	);
 }
 
 /**
@@ -2012,7 +2051,8 @@ function isUpstreamOutputNonArray( ability ) {
 		ability.output_paths.length > 0
 	) {
 		return ! ability.output_paths.some( ( p ) => {
-			const first = String( p?.value || '' ).split( '.' )[ 0 ];
+			const first =
+				typeof p?.value === 'string' ? p.value.split( '.' )[ 0 ] : '';
 			return isArrayIndexSegment( first );
 		} );
 	}
@@ -2184,9 +2224,10 @@ export function canAutoFixLoopMismatch( issue ) {
 			return true;
 		}
 		if ( issue.reason === 'stale_loop_prefix' ) {
-			const segments = String( issue.path || '' )
-				.split( '.' )
-				.filter( Boolean );
+			const segments =
+				typeof issue.path === 'string'
+					? issue.path.split( '.' ).filter( Boolean )
+					: [];
 			if ( segments.length > 1 ) {
 				return true;
 			}

@@ -13,17 +13,21 @@ import {
 	filterTokenTree,
 	findLoopMismatchedDownstreamRefs,
 	findLoopMismatchesForStep,
+	findWireForPath,
+	formatFieldLabel,
 	getAncestorNodeIdsForPath,
 	getFieldDefault,
 	getLoopPathMismatch,
 	getRequiredObjectPaths,
 	getTemplateTokenCatalog,
 	getVisibleProperties,
+	hasDescendantWire,
 	hasTemplateTokens,
 	hasTreePath,
 	insertTemplateToken,
 	isFieldOverriddenByWire,
 	isFormCompatibleObjectValue,
+	isMultilineStringHint,
 	isTemplatableStringField,
 	removePathKey,
 	rewriteDownstreamLoopReferences,
@@ -1586,4 +1590,35 @@ test( 'extractRunLoopFailureDiagnostics diagnoses failed runs and tracks when re
 		} ),
 		[]
 	);
+} );
+
+test( 'regression: removePathKey preserves existing empty objects when deleting a non-existent child path', () => {
+	const original = { title: {}, other: 1 };
+	const next = removePathKey( original, 'title.nonexistent', null );
+	assert.deepEqual( next, { title: {}, other: 1 } );
+} );
+
+test( 'regression: insertTemplateToken truncates fractional selection offsets and handles non-string tokens safely', () => {
+	const res = insertTemplateToken(
+		' ',
+		'{{previous.A}}',
+		8.881784197001254e-16,
+		null
+	);
+	assert.equal( res.value, '{{previous.A}} ' );
+	assert.equal( res.cursor, 14 );
+	assert.equal( Number.isInteger( res.cursor ), true );
+
+	const nullToken = insertTemplateToken( 'abc', null, 1, 2 );
+	assert.deepEqual( nullToken, { value: 'ac', cursor: 1 } );
+} );
+
+test( 'regression: tree, wire, and field-label helpers tolerate malformed and non-stringable inputs without throwing', () => {
+	assert.deepEqual( filterTokenTree( null, {} ), [] );
+	assert.equal( hasDescendantWire( [], [ undefined ] ), false );
+	assert.equal( findWireForPath( 'a.b', [ undefined, null ], false ), null );
+	assert.deepEqual( getAncestorNodeIdsForPath( [ null ], 'a' ), [] );
+	assert.equal( hasTreePath( [ null ], 'a' ), false );
+	assert.equal( isMultilineStringHint( '', { toString: 0 }, '' ), false );
+	assert.equal( formatFieldLabel( { toString: 0 }, {} ), '' );
 } );
