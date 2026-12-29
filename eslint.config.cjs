@@ -12,6 +12,7 @@ const config = [
 			'**/build/**',
 			'**/node_modules/**',
 			'**/vendor/**',
+			'**/.cache/**',
 			'assets/**/*.css',
 			'assets/images/**',
 		],

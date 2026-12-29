@@ -6,6 +6,8 @@ vendor/
 node_modules/
 .wp-env.override.json
 release/
+.cache/
+.phpcs.cache
 .phpunit.result.cache
 tests/e2e/.auth/
 tests/e2e/report/

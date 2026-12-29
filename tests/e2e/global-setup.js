@@ -1,13 +1,16 @@
 const fs = require( 'fs' );
 const path = require( 'path' );
+const { execFileSync } = require( 'child_process' );
 const { chromium } = require( '@playwright/test' );
-const { wpCli } = require( './helpers/wp' );
 
 const BASE_URL = process.env.WP_BASE_URL || 'http://localhost:8889';
 const USERNAME = process.env.WP_USERNAME || 'admin';
 const PASSWORD = process.env.WP_PASSWORD || 'password';
 const AUTH_DIR = path.join( __dirname, '.auth' );
 const STORAGE_STATE = path.join( AUTH_DIR, 'admin.json' );
+const LOCAL_WP_ENV = path.resolve( __dirname, '../../node_modules/.bin/wp-env' );
+const WP_ENV_BIN = fs.existsSync( LOCAL_WP_ENV ) ? LOCAL_WP_ENV : 'npx';
+const WP_ENV_PREFIX = WP_ENV_BIN === 'npx' ? [ 'wp-env' ] : [];
 
 module.exports = async function globalSetup() {
 	// Confirm wp-env tests instance is reachable before launching browser.
@@ -24,10 +27,20 @@ module.exports = async function globalSetup() {
 	}
 
 	// Ensure Baton is active (runs DB table install), MCP Adapter starts inactive for default tests,
-	// and pretty permalinks are enabled for /wp-json/.
-	wpCli( [ 'plugin', 'activate', 'baton' ] );
-	wpCli( [ 'plugin', 'deactivate', 'mcp-adapter' ], { allowFailure: true } );
-	wpCli( [ 'rewrite', 'structure', '/%postname%/', '--hard' ] );
+	// and pretty permalinks are enabled for /wp-json/ — batched in one container invocation.
+	execFileSync(
+		WP_ENV_BIN,
+		[
+			...WP_ENV_PREFIX,
+			'run',
+			'tests-cli',
+			'--',
+			'sh',
+			'-c',
+			'wp plugin activate baton && (wp plugin deactivate mcp-adapter || true) && wp rewrite structure "/%postname%/" --hard',
+		],
+		{ encoding: 'utf8', stdio: [ 'ignore', 'pipe', 'pipe' ] }
+	);
 
 	fs.mkdirSync( AUTH_DIR, { recursive: true } );
 

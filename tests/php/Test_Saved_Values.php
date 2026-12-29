@@ -453,13 +453,46 @@ class Test_Saved_Values extends WP_UnitTestCase {
 	}
 
 	public function test_unencodable_value_fails_loud_and_invalid_null_casing_falls_back_to_string(): void {
+		global $wpdb;
+
 		$failed = Baton_Saved_Values::append( Baton_Saved_Values::KIND_SAVE, 7, 'run-nan', 'bad', NAN, '' );
 		$this->assertNull( $failed['id'] );
 
-		$decode = new ReflectionMethod( Baton_Saved_Values::class, 'decode_value' );
-		$decode->setAccessible( true );
-		$this->assertNull( $decode->invoke( null, 'null' ) );
-		$this->assertSame( 'NULL', $decode->invoke( null, 'NULL' ) );
+		$table = Baton_Saved_Values::table_name();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture for raw JSON decoding edge cases.
+		$wpdb->insert(
+			$table,
+			array(
+				'kind'        => Baton_Saved_Values::KIND_SAVE,
+				'workflow_id' => 7,
+				'run_id'      => 'run-null-lower',
+				'label'       => 'json-null',
+				'value'       => 'null',
+				'step_id'     => '',
+				'created_at'  => current_time( 'mysql', true ),
+			)
+		);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Test fixture for raw JSON decoding edge cases.
+		$wpdb->insert(
+			$table,
+			array(
+				'kind'        => Baton_Saved_Values::KIND_SAVE,
+				'workflow_id' => 7,
+				'run_id'      => 'run-null-upper',
+				'label'       => 'raw-null-upper',
+				'value'       => 'NULL',
+				'step_id'     => '',
+				'created_at'  => current_time( 'mysql', true ),
+			)
+		);
+
+		$valid_null = Baton_Saved_Values::find( 'json-null', 7 );
+		$this->assertIsArray( $valid_null );
+		$this->assertNull( $valid_null['value'] );
+
+		$invalid_null = Baton_Saved_Values::find( 'raw-null-upper', 7 );
+		$this->assertIsArray( $invalid_null );
+		$this->assertSame( 'NULL', $invalid_null['value'] );
 	}
 
 	/**

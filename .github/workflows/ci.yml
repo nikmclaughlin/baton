@@ -62,9 +62,18 @@ jobs:
           restore-keys: |
             composer-${{ runner.os }}-
 
+      - name: Cache PHP lint & static analysis results
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .phpcs.cache
+            .cache/phpstan
+          key: php-lint-${{ runner.os }}-php8.2-${{ hashFiles('composer.lock', 'phpcs.xml.dist', 'phpstan.neon.dist', 'phpstan-bootstrap.php', 'phpstan-stubs/**') }}-${{ github.sha }}
+          restore-keys: |
+            php-lint-${{ runner.os }}-php8.2-${{ hashFiles('composer.lock', 'phpcs.xml.dist', 'phpstan.neon.dist', 'phpstan-bootstrap.php', 'phpstan-stubs/**') }}-
+
       - run: composer install --prefer-dist --no-progress
-      - run: composer phpcs
-      - run: composer phpstan
+      - run: composer check
 
   js:
     runs-on: ubuntu-latest
@@ -75,6 +84,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+
+      - name: Cache JS & CSS lint results
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/eslint
+            .cache/stylelint
+          key: js-lint-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.cjs', '.stylelintignore') }}-${{ github.sha }}
+          restore-keys: |
+            js-lint-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.cjs', '.stylelintignore') }}-
 
       - run: npm ci
       - run: npm run build

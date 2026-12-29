@@ -13,9 +13,10 @@ test.describe( '07 · Utility abilities (save-output, save-state, load-output, l
 		resetBatonData();
 	} );
 
-	test( 'persists saved values/state/logs, loads values back mid-run, and supports deleting rows and runs', async ( {
-		page,
-	} ) => {
+	test(
+		'persists saved values/state/logs, loads values back mid-run, and supports deleting rows and runs',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		await openNewWorkflow( page, 'node' );
 		const saved = await saveWorkflowViaRest( page, {
 			workflow_title: 'Saved Values & Logs Tour',

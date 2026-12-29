@@ -12,9 +12,10 @@ test.describe( '04 · Schema-driven step input forms, string templating & wire-a
 		resetBatonData();
 	} );
 
-	test( 'validates missing required fields, inserts template tokens via FieldPathPicker, toggles Form/JSON, and interpolates at runtime', async ( {
-		page,
-	} ) => {
+	test(
+		'validates missing required fields, inserts template tokens via FieldPathPicker, toggles Form/JSON, and interpolates at runtime',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		await openNewWorkflow( page, 'node' );
 		await page.fill( '#workflow_title', 'Rich Form & Templating' );
 

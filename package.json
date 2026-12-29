@@ -9,8 +9,8 @@
   "scripts": {
     "build": "wp-scripts build",
     "start": "wp-scripts start",
-    "lint:js": "wp-scripts lint-js src/ assets/baton-palette.js",
-    "lint:css": "wp-scripts lint-style",
+    "lint:js": "wp-scripts lint-js --cache --cache-location .cache/eslint --cache-strategy content src/ assets/baton-palette.js",
+    "lint:css": "wp-scripts lint-style --cache --cache-location .cache/stylelint --cache-strategy content",
     "test:js": "node --test tests/js/*.test.mjs",
     "check:security": "bash scripts/check-security-guards.sh",
     "check": "npm run check:static && npm run test:js",
@@ -19,6 +19,7 @@
     "wp-env": "wp-env",
     "test:php": "wp-env run tests-cli --env-cwd=wp-content/plugins/baton -- composer test",
     "test:e2e": "playwright test",
+    "test:e2e:smoke": "playwright test --grep @smoke",
     "test:e2e:headed": "playwright test --headed",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",

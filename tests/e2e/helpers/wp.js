@@ -1,5 +1,14 @@
+const fs = require( 'fs' );
+const path = require( 'path' );
 const { execFileSync } = require( 'child_process' );
 const { test: base, expect } = require( '@playwright/test' );
+
+const LOCAL_WP_ENV = path.resolve(
+	__dirname,
+	'../../../node_modules/.bin/wp-env'
+);
+const WP_ENV_BIN = fs.existsSync( LOCAL_WP_ENV ) ? LOCAL_WP_ENV : 'npx';
+const WP_ENV_PREFIX = WP_ENV_BIN === 'npx' ? [ 'wp-env' ] : [];
 
 /**
  * Run a WP-CLI command inside the wp-env tests container.
@@ -12,8 +21,8 @@ const { test: base, expect } = require( '@playwright/test' );
 function wpCli( wpArgs, { allowFailure = false } = {} ) {
 	try {
 		const stdout = execFileSync(
-			'npx',
-			[ 'wp-env', 'run', 'tests-cli', '--', 'wp', ...wpArgs ],
+			WP_ENV_BIN,
+			[ ...WP_ENV_PREFIX, 'run', 'tests-cli', '--', 'wp', ...wpArgs ],
 			{
 				encoding: 'utf8',
 				stdio: [ 'ignore', 'pipe', 'pipe' ],
