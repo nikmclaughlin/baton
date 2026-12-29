@@ -403,19 +403,274 @@ final class Baton_Mcp_Integration {
 			);
 		}
 
-		$result = Baton_Workflow_Abilities::run_workflow( $post_id, $input );
+		$validated_input = self::validate_tool_input( $post_id, $input );
+		if ( is_wp_error( $validated_input ) ) {
+			return $validated_input;
+		}
+
+		$result = Baton_Workflow_Abilities::run_workflow( $post_id, $validated_input );
 		$report = $result['report'];
 
-		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_MCP, $post_id, $input, $report );
+		Baton_External_Execution::log_run( Baton_Workflow_CPT::SURFACE_MCP, $post_id, $validated_input, $report );
 
 		if ( ! $report['success'] ) {
-			return new WP_Error(
-				'baton_workflow_failed',
-				$report['error'] ?? __( 'Workflow failed.', 'baton' )
-			);
+			return self::build_failure_error( $post_id, $report );
 		}
 
 		return self::prepare_tool_result( $result['output'], $post_id );
+	}
+
+	/**
+	 * Validate MCP tool call arguments against the workflow's derived input schema.
+	 *
+	 * Rejects non-object/sequential-list arguments explicitly instead of
+	 * silently dropping them, and validates non-empty objects (or missing
+	 * required keys) against `Baton_Workflow_Abilities::get_input_schema()`.
+	 * Only called AFTER exposure and capability gates pass so unexposed or
+	 * unauthorized callers never see workflow schema details.
+	 *
+	 * @param int   $post_id Workflow post ID.
+	 * @param mixed $input   Raw tool arguments.
+	 * @return array<string, mixed>|WP_Error Normalized object array on success, or WP_Error on validation failure.
+	 */
+	private static function validate_tool_input( int $post_id, $input ) {
+		$tool_name    = self::get_tool_name( $post_id );
+		$input_schema = Baton_Workflow_Abilities::get_input_schema( $post_id );
+		$prop_names   = ( isset( $input_schema['properties'] ) && is_array( $input_schema['properties'] ) )
+			? array_keys( $input_schema['properties'] )
+			: array();
+		$is_zero_arg  = empty( $prop_names ) && false === ( $input_schema['additionalProperties'] ?? true );
+
+		if ( null === $input ) {
+			$normalized = array();
+		} elseif ( $input instanceof stdClass ) {
+			$normalized = get_object_vars( $input );
+		} elseif ( is_array( $input ) ) {
+			if ( ! empty( $input ) && self::is_sequential_list( $input ) ) {
+				return self::build_invalid_input_error(
+					$post_id,
+					$tool_name,
+					'array',
+					$prop_names,
+					$is_zero_arg
+				);
+			}
+			$normalized = $input;
+		} else {
+			return self::build_invalid_input_error(
+				$post_id,
+				$tool_name,
+				gettype( $input ),
+				$prop_names,
+				$is_zero_arg
+			);
+		}
+
+		$has_required = ! empty( $input_schema['required'] ) && is_array( $input_schema['required'] );
+		if ( ! empty( $normalized ) || $has_required ) {
+			$validation_target = empty( $normalized ) ? array() : Baton_Input_Sanitizer::sanitize_input_array( $normalized );
+			$valid             = rest_validate_value_from_schema( $validation_target, $input_schema, 'input' );
+
+			if ( is_wp_error( $valid ) ) {
+				if ( $is_zero_arg ) {
+					$hint = __( 'This workflow does not accept input parameters; invoke it with an empty object {}.', 'baton' );
+				} elseif ( ! empty( $prop_names ) ) {
+					$hint = sprintf(
+						/* translators: %s: comma-separated list of expected property names */
+						__( 'Expected input properties: %s.', 'baton' ),
+						implode( ', ', $prop_names )
+					);
+				} else {
+					$hint = __( 'Pass a JSON object matching the tool inputSchema.', 'baton' );
+				}
+
+				return new WP_Error(
+					'baton_workflow_invalid_input',
+					sprintf(
+						/* translators: 1: workflow ID, 2: MCP tool name, 3: validation detail, 4: recovery hint */
+						__( 'Invalid arguments for workflow #%1$d (%2$s): %3$s %4$s', 'baton' ),
+						$post_id,
+						$tool_name,
+						$valid->get_error_message(),
+						$hint
+					),
+					array(
+						'workflow_id'         => $post_id,
+						'tool_name'           => $tool_name,
+						'expected_properties' => $prop_names,
+					)
+				);
+			}
+		}
+
+		return $normalized;
+	}
+
+	/**
+	 * Build an actionable WP_Error when MCP tool arguments are not a JSON object.
+	 *
+	 * @param int                $post_id       Workflow post ID.
+	 * @param string             $tool_name     MCP tool name.
+	 * @param string             $received_type Received PHP/JSON type name.
+	 * @param array<int, string> $prop_names    Declared input property names.
+	 * @param bool               $is_zero_arg   Whether the workflow takes no inputs.
+	 * @return WP_Error
+	 */
+	private static function build_invalid_input_error(
+		int $post_id,
+		string $tool_name,
+		string $received_type,
+		array $prop_names,
+		bool $is_zero_arg
+	): WP_Error {
+		if ( $is_zero_arg ) {
+			$hint = __( 'This workflow does not accept input parameters; invoke it with an empty object {}.', 'baton' );
+		} elseif ( ! empty( $prop_names ) ) {
+			$hint = sprintf(
+				/* translators: %s: comma-separated list of expected property names */
+				__( 'Pass a JSON object with keys matching inputSchema (%s).', 'baton' ),
+				implode( ', ', $prop_names )
+			);
+		} else {
+			$hint = __( 'Pass a JSON object such as {}.', 'baton' );
+		}
+
+		return new WP_Error(
+			'baton_workflow_invalid_input',
+			sprintf(
+				/* translators: 1: workflow ID, 2: MCP tool name, 3: received type, 4: recovery hint */
+				__( 'Invalid arguments for workflow #%1$d (%2$s): expected a JSON object, got %3$s. %4$s', 'baton' ),
+				$post_id,
+				$tool_name,
+				$received_type,
+				$hint
+			),
+			array(
+				'workflow_id'         => $post_id,
+				'tool_name'           => $tool_name,
+				'expected_type'       => 'object',
+				'received_type'       => $received_type,
+				'expected_properties' => $prop_names,
+			)
+		);
+	}
+
+	/**
+	 * Build an enriched `baton_workflow_failed` WP_Error for MCP tool calls,
+	 * preserving the existing error code while surfacing workflow ID, failing
+	 * step/loop context, mapping warnings, recovery guidance, and run_id.
+	 *
+	 * @param int                  $post_id Workflow post ID.
+	 * @param array<string, mixed> $report  Failed runner report.
+	 * @return WP_Error
+	 */
+	private static function build_failure_error( int $post_id, array $report ): WP_Error {
+		$tool_name   = self::get_tool_name( $post_id );
+		$run_id      = isset( $report['run_id'] ) && is_string( $report['run_id'] ) ? $report['run_id'] : '';
+		$base_error  = isset( $report['error'] ) && is_string( $report['error'] ) && '' !== trim( $report['error'] )
+			? trim( $report['error'] )
+			: __( 'Workflow failed.', 'baton' );
+		$steps       = isset( $report['steps'] ) && is_array( $report['steps'] ) ? $report['steps'] : array();
+		$failed_step = null;
+
+		for ( $i = count( $steps ) - 1; $i >= 0; --$i ) {
+			if ( is_array( $steps[ $i ] ) && empty( $steps[ $i ]['success'] ) ) {
+				$failed_step = $steps[ $i ];
+				break;
+			}
+		}
+
+		$data = array(
+			'workflow_id' => $post_id,
+			'tool_name'   => $tool_name,
+			'run_id'      => $run_id,
+			'step_count'  => count( $steps ),
+		);
+
+		$has_warnings = false;
+		if ( null !== $failed_step ) {
+			$step_warnings = isset( $failed_step['warnings'] ) && is_array( $failed_step['warnings'] )
+				? array_values( $failed_step['warnings'] )
+				: array();
+			$failed_data   = array(
+				'index'    => (int) ( $failed_step['index'] ?? 0 ),
+				'step_id'  => (string) ( $failed_step['step_id'] ?? '' ),
+				'ability'  => (string) ( $failed_step['ability'] ?? '' ),
+				'warnings' => $step_warnings,
+			);
+
+			if ( ! empty( $step_warnings ) ) {
+				$has_warnings = true;
+			}
+
+			if ( isset( $failed_step['loop'] ) && is_array( $failed_step['loop'] ) ) {
+				$loop_fields = array_intersect_key(
+					$failed_step['loop'],
+					array_flip(
+						array(
+							'field',
+							'iterations',
+							'input_count',
+							'failed_iteration',
+							'failed_step_id',
+							'failed_ability',
+							'failed_warnings',
+						)
+					)
+				);
+				if ( ! empty( $loop_fields['failed_warnings'] ) ) {
+					$has_warnings = true;
+				}
+				$failed_data['loop'] = $loop_fields;
+			}
+
+			$data['failed_step'] = $failed_data;
+		}
+
+		$message = sprintf(
+			/* translators: 1: workflow ID, 2: MCP tool name, 3: contextual failure detail */
+			__( 'Workflow #%1$d (%2$s) failed: %3$s', 'baton' ),
+			$post_id,
+			$tool_name,
+			$base_error
+		);
+
+		if ( $has_warnings ) {
+			$message .= ' ' . __( 'Check that your tool arguments match the tool inputSchema and that upstream fields resolve.', 'baton' );
+		} elseif ( false === stripos( $base_error, 'Tools → Baton' ) && false === stripos( $base_error, 'Verify ' ) ) {
+			$message .= ' ' . __( 'Verify the tool arguments against inputSchema or inspect this run in Tools → Baton.', 'baton' );
+		}
+
+		if ( '' !== $run_id ) {
+			$message .= ' ' . sprintf(
+				/* translators: %s: run UUID */
+				__( 'Run ID: %s.', 'baton' ),
+				$run_id
+			);
+		}
+
+		return new WP_Error( 'baton_workflow_failed', $message, $data );
+	}
+
+	/**
+	 * PHP 7.4-compatible sequential list check (`0..n-1`).
+	 *
+	 * @param array<mixed> $value Array to check.
+	 * @return bool
+	 */
+	private static function is_sequential_list( array $value ): bool {
+		if ( function_exists( 'array_is_list' ) ) {
+			return array_is_list( $value );
+		}
+
+		$expected = 0;
+		foreach ( $value as $key => $_unused ) {
+			if ( $key !== $expected ) {
+				return false;
+			}
+			++$expected;
+		}
+		return true;
 	}
 
 	/**
