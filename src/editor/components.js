@@ -23,6 +23,7 @@ import {
 import { applyMappingRowUpdate, useEdgeFilterContext } from './hooks';
 import {
 	getAbility,
+	getAbilitySafetyBadgeKeys,
 	sanitizeMappingsForSave,
 	groupAbilitiesByCategory,
 	stringifyJson,
@@ -122,6 +123,93 @@ export function IoChip( { label, sublabel, summary, isSingleValue, onClick } ) {
 			) }
 			<span className="baton-io-chip__value">{ summary }</span>
 		</button>
+	);
+}
+
+/**
+ * Compact safety-profile badges for declared ability annotations.
+ *
+ * @param {Object}      props                Component props.
+ * @param {Object|null} props.ability        Catalog ability entry.
+ * @param {string}      [props.variant]      Visual style: `'badge'` (default), `'chip'` (canvas node meta), or `'mini'` (compact).
+ * @param {boolean}     [props.showExtended] Whether to include `Idempotent` and `Open-world` badges alongside `Read-only` / `Destructive`.
+ * @param {boolean}     [props.inline]       When true, returns bare badge spans without a wrapper element (for embedding in an existing chip row).
+ */
+export function AbilityAnnotationBadges( {
+	ability,
+	variant = 'badge',
+	showExtended = false,
+	inline = false,
+} ) {
+	const keys = getAbilitySafetyBadgeKeys( ability, { showExtended } );
+	if ( ! keys.length ) {
+		return null;
+	}
+
+	const meta = {
+		destructive: {
+			label: __( 'Destructive', 'baton' ),
+			title: __(
+				'Destructive — may permanently modify or delete data',
+				'baton'
+			),
+			modifier: 'destructive',
+		},
+		readonly: {
+			label: __( 'Read-only', 'baton' ),
+			title: __( 'Read-only — does not modify site data', 'baton' ),
+			modifier: 'readonly',
+		},
+		idempotent: {
+			label: __( 'Idempotent', 'baton' ),
+			title: __(
+				'Idempotent — repeating with the same input has no additional effect',
+				'baton'
+			),
+			modifier: 'idempotent',
+		},
+		open_world: {
+			label: __( 'Open-world', 'baton' ),
+			title: __(
+				'Open-world — interacts with external systems outside this site',
+				'baton'
+			),
+			modifier: 'open-world',
+		},
+	};
+
+	const badges = keys.map( ( key ) => {
+		const item = meta[ key ];
+		if ( ! item ) {
+			return null;
+		}
+		const baseClass =
+			variant === 'chip'
+				? 'baton-compact-node__chip'
+				: 'baton-annotation-badge';
+		const sizeClass =
+			variant === 'mini' ? ' baton-annotation-badge--mini' : '';
+		return (
+			<span
+				key={ key }
+				className={ `${ baseClass } baton-annotation-badge--${ item.modifier }${ sizeClass }` }
+				title={ item.title }
+			>
+				{ item.label }
+			</span>
+		);
+	} );
+
+	if ( inline ) {
+		return badges;
+	}
+
+	return (
+		<span
+			className={ `baton-annotation-badges baton-annotation-badges--${ variant }` }
+		>
+			{ badges }
+		</span>
 	);
 }
 

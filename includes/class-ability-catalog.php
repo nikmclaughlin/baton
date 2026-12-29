@@ -189,6 +189,7 @@ final class Baton_Ability_Catalog {
 			'label'           => $ability->get_label(),
 			'description'     => $ability->get_description(),
 			'category'        => self::get_category_label( $ability, $category_cache ),
+			'annotations'     => self::get_ability_annotations( $ability ),
 			'input_is_scalar' => Baton_Input_Mapper::is_scalar_input_schema( $input_schema ),
 			'input_summary'   => Baton_Schema_Paths::io_summary( $input_schema ),
 			'output_summary'  => Baton_Schema_Paths::io_summary( $output_schema ),
@@ -220,6 +221,7 @@ final class Baton_Ability_Catalog {
 			'label'             => $ability->get_label(),
 			'description'       => $ability->get_description(),
 			'category'          => self::get_category_label( $ability, $category_cache ),
+			'annotations'       => self::get_ability_annotations( $ability ),
 			'input_schema'      => $input_schema,
 			'output_schema'     => $output_schema,
 			'input_is_scalar'   => $is_scalar,
@@ -235,6 +237,67 @@ final class Baton_Ability_Catalog {
 			'example_input'     => self::generate_example_input( $input_schema ),
 			'hydrated'          => true,
 		);
+	}
+
+	/**
+	 * Read and normalize declared annotations for a WP_Ability instance.
+	 *
+	 * @param WP_Ability $ability Ability instance.
+	 * @return array{readonly: bool|null, destructive: bool|null, idempotent: bool|null, open_world: bool|null}
+	 */
+	public static function get_ability_annotations( WP_Ability $ability ): array {
+		return self::normalize_annotations( $ability->get_meta_item( 'annotations' ) );
+	}
+
+	/**
+	 * Normalize raw ability annotation metadata into canonical three-state flags.
+	 *
+	 * Preserves WordPress Core Abilities API three-state semantics (`true`,
+	 * `false`, or `null` when undeclared/non-boolean) and accepts both WP core
+	 * keys (`readonly`, `destructive`, `idempotent`, `open_world`) and MCP-style
+	 * hint aliases (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+	 * `openWorldHint`) when the canonical key is absent or non-boolean.
+	 *
+	 * @param mixed $raw Raw annotations value (array, stdClass, or unknown shape).
+	 * @return array{readonly: bool|null, destructive: bool|null, idempotent: bool|null, open_world: bool|null}
+	 */
+	public static function normalize_annotations( $raw ): array {
+		if ( $raw instanceof stdClass ) {
+			$raw = get_object_vars( $raw );
+		}
+
+		if ( ! is_array( $raw ) ) {
+			return array(
+				'readonly'    => null,
+				'destructive' => null,
+				'idempotent'  => null,
+				'open_world'  => null,
+			);
+		}
+
+		return array(
+			'readonly'    => self::resolve_annotation_bool( $raw, array( 'readonly', 'read_only', 'readOnlyHint', 'readOnly' ) ),
+			'destructive' => self::resolve_annotation_bool( $raw, array( 'destructive', 'destructiveHint' ) ),
+			'idempotent'  => self::resolve_annotation_bool( $raw, array( 'idempotent', 'idempotentHint' ) ),
+			'open_world'  => self::resolve_annotation_bool( $raw, array( 'open_world', 'openWorldHint', 'openWorld', 'open_world_hint' ) ),
+		);
+	}
+
+	/**
+	 * Resolve the first strict boolean value from a prioritized list of keys.
+	 *
+	 * @param array<string|int, mixed> $data Raw annotations map.
+	 * @param array<int, string>       $keys Candidate keys in priority order.
+	 * @return bool|null
+	 */
+	private static function resolve_annotation_bool( array $data, array $keys ): ?bool {
+		foreach ( $keys as $key ) {
+			if ( array_key_exists( $key, $data ) && is_bool( $data[ $key ] ) ) {
+				return $data[ $key ];
+			}
+		}
+
+		return null;
 	}
 
 	/**

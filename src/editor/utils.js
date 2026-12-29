@@ -397,3 +397,99 @@ export function applyAbilityChange( step, slug, abilities ) {
 		loop: null,
 	};
 }
+
+function resolveAnnotationBool( raw, keys ) {
+	if ( ! raw || typeof raw !== 'object' || Array.isArray( raw ) ) {
+		return null;
+	}
+	for ( let i = 0; i < keys.length; i += 1 ) {
+		const key = keys[ i ];
+		if (
+			Object.prototype.hasOwnProperty.call( raw, key ) &&
+			typeof raw[ key ] === 'boolean'
+		) {
+			return raw[ key ];
+		}
+	}
+	return null;
+}
+
+/**
+ * Normalize declared ability annotations into three-state boolean flags.
+ *
+ * Accepts either a catalog ability object (`ability.annotations`) or a raw
+ * annotations object. Undeclared or non-boolean values resolve to `null`.
+ *
+ * @param {Object|null|undefined} abilityOrAnnotations Ability entry or raw annotations object.
+ * @return {{ readonly: boolean|null, destructive: boolean|null, idempotent: boolean|null, open_world: boolean|null }} Normalized flags.
+ */
+export function normalizeAbilityAnnotations( abilityOrAnnotations ) {
+	const raw =
+		abilityOrAnnotations &&
+		typeof abilityOrAnnotations === 'object' &&
+		Object.prototype.hasOwnProperty.call(
+			abilityOrAnnotations,
+			'annotations'
+		)
+			? abilityOrAnnotations.annotations
+			: abilityOrAnnotations;
+
+	return {
+		readonly: resolveAnnotationBool( raw, [
+			'readonly',
+			'read_only',
+			'readOnlyHint',
+			'readOnly',
+		] ),
+		destructive: resolveAnnotationBool( raw, [
+			'destructive',
+			'destructiveHint',
+		] ),
+		idempotent: resolveAnnotationBool( raw, [
+			'idempotent',
+			'idempotentHint',
+		] ),
+		open_world: resolveAnnotationBool( raw, [
+			'open_world',
+			'openWorldHint',
+			'openWorld',
+			'open_world_hint',
+		] ),
+	};
+}
+
+/**
+ * Compute ordered UI badge keys for an ability's safety annotations.
+ *
+ * Fail-safe: if an ability declares both `destructive: true` and
+ * `readonly: true`, `destructive` takes precedence and `readonly` is omitted.
+ *
+ * @param {Object|null|undefined} abilityOrAnnotations         Ability entry or raw annotations object.
+ * @param {Object}                [options]                    Display options.
+ * @param {boolean}               [options.showExtended=false] Include `idempotent` and `open_world` when true.
+ * @return {string[]} Ordered badge keys (`'destructive'`, `'readonly'`, `'idempotent'`, `'open_world'`).
+ */
+export function getAbilitySafetyBadgeKeys(
+	abilityOrAnnotations,
+	{ showExtended = false } = {}
+) {
+	const annotations = normalizeAbilityAnnotations( abilityOrAnnotations );
+	const badges = [];
+
+	if ( annotations.destructive === true ) {
+		badges.push( 'destructive' );
+	} else if ( annotations.readonly === true ) {
+		badges.push( 'readonly' );
+	}
+
+	if ( showExtended ) {
+		if ( annotations.idempotent === true ) {
+			badges.push( 'idempotent' );
+		}
+		if ( annotations.open_world === true ) {
+			badges.push( 'open_world' );
+		}
+	}
+
+	return badges;
+}

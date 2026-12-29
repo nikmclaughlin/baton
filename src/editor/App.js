@@ -27,6 +27,7 @@ import {
 	validateStepInputs,
 } from './schema-form-utils';
 import {
+	AbilityAnnotationBadges,
 	AbilitySelect,
 	IoChip,
 	LoopPanel,
@@ -321,6 +322,10 @@ const StepCard = memo( function StepCardInner( {
 						{ ability && (
 							<div className="baton-step-card__slug">
 								<code>{ ability.slug }</code>
+								<AbilityAnnotationBadges
+									ability={ ability }
+									variant="badge"
+								/>
 							</div>
 						) }
 						{ ! isLinear && (

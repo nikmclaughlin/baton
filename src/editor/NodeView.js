@@ -35,8 +35,10 @@ import {
 	defaultStep,
 	defaultStepId,
 	getAbility,
+	getAbilitySafetyBadgeKeys,
 	groupAbilitiesByCategory,
 } from './utils';
+import { AbilityAnnotationBadges } from './components';
 import {
 	defaultLinearEdges,
 	getCycleBlockingNodeIds,
@@ -387,6 +389,7 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 	const filterCount = ( step.input_mappings || [] ).length;
 	const hasMissing = missingCount > 0;
 	const hasLoopMismatch = Boolean( loopMismatchKind );
+	const hasAnnotationBadge = getAbilitySafetyBadgeKeys( ability ).length > 0;
 	const missingTooltip = hasMissing
 		? sprintf(
 				/* translators: %s: comma-separated list of missing required input paths */
@@ -496,12 +499,18 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 				</code>
 			) }
 
-			{ ( hasLoop ||
+			{ ( hasAnnotationBadge ||
+				hasLoop ||
 				hasInput ||
 				filterCount > 0 ||
 				hasMissing ||
 				hasLoopMismatch ) && (
 				<div className="baton-compact-node__meta">
+					<AbilityAnnotationBadges
+						ability={ ability }
+						variant="chip"
+						inline
+					/>
 					{ hasMissing && (
 						<span
 							className="baton-compact-node__chip baton-compact-node__chip--warn"
