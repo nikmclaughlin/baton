@@ -110,11 +110,15 @@ test.describe( '08 · Error diagnostics & nested workflow execution (baton/workf
 		).toHaveCount( 1 );
 		await abilitySelect.selectOption( childAbilitySlug );
 
-		// Pass { "number": 6 } as static input to the nested workflow step.
-		await page
-			.locator( 'aside.baton-studio-inspector' )
-			.getByLabel( 'JSON input' )
-			.fill( '{"number":6}' );
+		// Derived workflow input_schema exposes `number` in Form mode; add it and set 6.
+		const inspector = page.locator( 'aside.baton-studio-inspector' );
+		await inspector.getByRole( 'button', { name: 'Number' } ).click();
+		await inspector
+			.locator( '.baton-schema-field' )
+			.filter( { hasText: /Number/i } )
+			.locator( 'input' )
+			.first()
+			.fill( '6' );
 
 		// Save & Run parent workflow and confirm nested child returned result: 60.
 		await page.locator( '.baton-studio__run-btn' ).click();
