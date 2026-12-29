@@ -28,6 +28,7 @@ import {
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import {
+	AbilityAnnotationBadges,
 	AbilitySelect,
 	LoopPanel,
 	MappingLoopWarning,
@@ -562,6 +563,11 @@ function StepTab( {
 							applyAbilityChange( step, slug, abilities )
 						)
 					}
+				/>
+				<AbilityAnnotationBadges
+					ability={ ability }
+					variant="badge"
+					showExtended
 				/>
 				{ ability?.description && (
 					<p className="baton-inspector__help">

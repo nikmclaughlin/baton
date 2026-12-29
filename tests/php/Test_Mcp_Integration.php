@@ -232,6 +232,111 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 	}
 
 	/**
+	 * MCP tools advertise derived workflow inputSchema and step-composed
+	 * annotations while core REST workflow abilities stay POST-safe.
+	 */
+	public function test_mcp_tool_advertises_derived_schema_and_annotations_while_rest_stays_post_safe(): void {
+		$this->ensure_adapter_stub();
+
+		// 1) Read-only zero-input workflow exposed on both REST and MCP.
+		$ro_id = $this->create_published_workflow(
+			array( 'rest', 'mcp' ),
+			array(
+				'initial_input' => array(),
+				'steps'         => array(
+					array(
+						'id'      => 's-load',
+						'ability' => 'baton/load-output',
+						'input'   => array(
+							'label'       => 'cursor',
+							'from_run_id' => '',
+						),
+					),
+				),
+			)
+		);
+
+		// 2) Additive typed-input workflow (per-step loop iterating initial.messages -> baton/log + {{initial.tag}}).
+		$typed_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'initial_input' => array(),
+				'steps'         => array(
+					array(
+						'id'             => 's-log-batch',
+						'ability'        => 'baton/log',
+						'input'          => array(),
+						'loop'           => array( 'field' => 'message' ),
+						'input_mappings' => array(
+							array(
+								'source' => 'initial',
+								'path'   => 'messages',
+								'target' => 'message',
+							),
+						),
+					),
+					array(
+						'id'      => 's-log-summary',
+						'ability' => 'baton/log',
+						'input'   => array( 'message' => 'Batch tag: {{initial.tag}}' ),
+					),
+				),
+			)
+		);
+
+		$config = Baton_Mcp_Integration::add_workflow_tools( array( 'tools' => array() ) );
+		$this->assertCount( 2, $config['tools'] );
+
+		$by_name = array();
+		foreach ( \WP\MCP\Domain\Tools\McpTool::$from_array_calls as $call ) {
+			$by_name[ $call['name'] ] = $call;
+		}
+
+		// Read-only zero-input tool.
+		$ro_tool = $by_name[ Baton_Mcp_Integration::get_tool_name( $ro_id ) ];
+		$this->assertSame( 'object', $ro_tool['inputSchema']['type'] );
+		$this->assertInstanceOf( 'stdClass', $ro_tool['inputSchema']['properties'] );
+		$this->assertFalse( $ro_tool['inputSchema']['additionalProperties'] );
+		$this->assertSame(
+			array(
+				'readOnlyHint'    => true,
+				'destructiveHint' => false,
+				'idempotentHint'  => true,
+			),
+			$ro_tool['annotations']
+		);
+
+		// Core REST ability remains POST-safe (readonly=false, destructive=true, idempotent=false).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
+		do_action( 'wp_abilities_api_init' );
+		$rest_ability = wp_get_ability( Baton_Workflow_Abilities::get_ability_name( $ro_id ) );
+		$this->assertInstanceOf( WP_Ability::class, $rest_ability );
+		$this->assertSame(
+			array(
+				'readonly'    => false,
+				'destructive' => true,
+				'idempotent'  => false,
+			),
+			$rest_ability->get_meta_item( 'annotations' )
+		);
+
+		// Additive typed-input tool.
+		$typed_tool = $by_name[ Baton_Mcp_Integration::get_tool_name( $typed_id ) ];
+		$this->assertFalse( $typed_tool['inputSchema']['additionalProperties'] );
+		$this->assertSame( 'array', $typed_tool['inputSchema']['properties']['messages']['type'] ?? null );
+		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['messages']['items']['type'] ?? null );
+		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['tag']['type'] ?? null );
+		$this->assertSame(
+			array(
+				'readOnlyHint'    => false,
+				'destructiveHint' => false,
+				'idempotentHint'  => false,
+			),
+			$typed_tool['annotations']
+		);
+	}
+
+	/**
 	 * Tool permission tracks manage_options: subscribers are refused, and a
 	 * WP_Error-shaped false result mirrors the adapter's boolean coercion.
 	 */
@@ -417,6 +522,169 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertInstanceOf( 'WP_Error', $result );
 		$this->assertSame( 'baton_workflow_not_exposed', $result->get_error_code() );
 		$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $post_id ) );
+	}
+
+	/**
+	 * Non-object / list / schema-invalid MCP tool arguments are rejected
+	 * explicitly with actionable validation messages before running.
+	 */
+	public function test_tool_call_rejects_malformed_and_schema_invalid_inputs_explicitly(): void {
+		$this->ensure_adapter_stub();
+
+		// Zero-input workflow.
+		$zero_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'steps' => array(
+					array(
+						'id'      => 's-orders',
+						'ability' => 'baton-test/order-producer',
+						'input'   => array( 'count' => 2 ),
+					),
+				),
+			)
+		);
+
+		// Typed-input workflow (`order_id: integer`).
+		$typed_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'steps' => array(
+					array(
+						'id'             => 's-proc',
+						'ability'        => 'baton-test/process-order',
+						'input'          => array( 'action' => 'ship' ),
+						'input_mappings' => array(
+							array(
+								'source' => 'initial',
+								'path'   => 'order_id',
+								'target' => 'order_id',
+							),
+						),
+					),
+				),
+			)
+		);
+
+		// Scalar string, integer, and sequential list are all rejected.
+		foreach ( array( 'not-an-object', 42, array( 'a', 'b' ) ) as $bad_arg ) {
+			$err = Baton_Mcp_Integration::run_workflow_tool_call( $typed_id, $bad_arg );
+			$this->assertInstanceOf( 'WP_Error', $err );
+			$this->assertSame( 'baton_workflow_invalid_input', $err->get_error_code() );
+			$this->assertStringContainsString( 'expected a JSON object', $err->get_error_message() );
+			$this->assertStringContainsString( 'order_id', $err->get_error_message() );
+		}
+
+		// Passing an unknown parameter to a zero-input workflow is rejected with `{}` guidance.
+		$extra_err = Baton_Mcp_Integration::run_workflow_tool_call( $zero_id, array( 'unexpected' => 1 ) );
+		$this->assertInstanceOf( 'WP_Error', $extra_err );
+		$this->assertSame( 'baton_workflow_invalid_input', $extra_err->get_error_code() );
+		$this->assertStringContainsString( 'empty object {}', $extra_err->get_error_message() );
+
+		// Passing wrong type for a typed parameter is rejected before execution.
+		$type_err = Baton_Mcp_Integration::run_workflow_tool_call( $typed_id, array( 'order_id' => 'not-an-int' ) );
+		$this->assertInstanceOf( 'WP_Error', $type_err );
+		$this->assertSame( 'baton_workflow_invalid_input', $type_err->get_error_code() );
+		$this->assertStringContainsString( 'Expected input properties: order_id', $type_err->get_error_message() );
+
+		// None of the rejected calls ran or logged rows.
+		$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $zero_id ) );
+		$this->assertCount( 0, Baton_Saved_Values::rows_for_workflow( $typed_id ) );
+	}
+
+	/**
+	 * Actionable MCP failure errors include workflow ID, tool name, step/loop
+	 * iteration context, ability slug, recovery hint, run_id, and structured
+	 * WP_Error data.
+	 */
+	public function test_failed_mcp_tool_call_includes_loop_context_warnings_and_run_id(): void {
+		$this->ensure_adapter_stub();
+
+		$post_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'steps' => array(
+					array(
+						'id'      => 's_prep',
+						'ability' => 'baton-test/echo',
+						'input'   => array( 'items' => array( 'ok', '', 'later' ) ),
+					),
+					array(
+						'id'             => 's_log',
+						'ability'        => 'baton/log',
+						'input'          => array(),
+						'loop'           => array( 'field' => 'message' ),
+						'input_mappings' => array(
+							array(
+								'source' => 's_prep',
+								'path'   => 'items',
+								'target' => 'message',
+							),
+						),
+					),
+				),
+			)
+		);
+
+		$result = Baton_Mcp_Integration::run_workflow_tool_call( $post_id, array() );
+
+		$this->assertInstanceOf( 'WP_Error', $result );
+		$this->assertSame( 'baton_workflow_failed', $result->get_error_code() );
+
+		$msg = $result->get_error_message();
+		$this->assertStringContainsString( 'Workflow #' . $post_id, $msg );
+		$this->assertStringContainsString( Baton_Mcp_Integration::get_tool_name( $post_id ), $msg );
+		$this->assertStringContainsString( 'Step 2 of 2', $msg );
+		$this->assertStringContainsString( 'baton/log', $msg );
+		$this->assertStringContainsString( 'loop field "message"', $msg );
+		$this->assertStringContainsString( 'iteration 2 of 3', $msg );
+		$this->assertStringContainsString( 'Run ID:', $msg );
+
+		$data = $result->get_error_data();
+		$this->assertIsArray( $data );
+		$this->assertSame( $post_id, $data['workflow_id'] ?? null );
+		$this->assertSame( Baton_Mcp_Integration::get_tool_name( $post_id ), $data['tool_name'] ?? null );
+		$this->assertNotEmpty( $data['run_id'] ?? '' );
+		$this->assertArrayNotHasKey( 'status', $data );
+		$this->assertSame( 'message', $data['failed_step']['loop']['field'] ?? null );
+		$this->assertSame( 2, $data['failed_step']['loop']['failed_iteration'] ?? null );
+		$this->assertSame( 's_log', $data['failed_step']['loop']['failed_step_id'] ?? null );
+		$this->assertSame( 'baton/log', $data['failed_step']['loop']['failed_ability'] ?? null );
+	}
+
+	/**
+	 * Security boundary: unexposed, nonexistent, draft, and unauthorized MCP
+	 * calls stay completely opaque even when passed malformed arguments.
+	 */
+	public function test_security_boundary_keeps_unexposed_and_unauthorized_errors_opaque(): void {
+		$this->ensure_adapter_stub();
+
+		$unexposed_id = $this->create_published_workflow( array( 'rest' ) );
+		$exposed_id   = $this->create_published_workflow( array( 'mcp' ) );
+
+		// Unexposed workflow with bad input still returns opaque not-exposed error.
+		$unexposed_err = Baton_Mcp_Integration::run_workflow_tool_call( $unexposed_id, 'bad-string' );
+		$this->assertInstanceOf( 'WP_Error', $unexposed_err );
+		$this->assertSame( 'baton_workflow_not_exposed', $unexposed_err->get_error_code() );
+		$this->assertStringNotContainsString( (string) $unexposed_id, $unexposed_err->get_error_message() );
+		$this->assertEmpty( $unexposed_err->get_error_data() );
+
+		// Nonexistent workflow ID returns identical opaque error.
+		$missing_err = Baton_Mcp_Integration::run_workflow_tool_call( 999999, 'bad-string' );
+		$this->assertInstanceOf( 'WP_Error', $missing_err );
+		$this->assertSame( 'baton_workflow_not_exposed', $missing_err->get_error_code() );
+		$this->assertSame( $unexposed_err->get_error_message(), $missing_err->get_error_message() );
+
+		// Non-admin caller with bad input returns opaque forbidden error (never schema hints).
+		$admin_id = get_current_user_id();
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		$forbidden_err = Baton_Mcp_Integration::run_workflow_tool_call( $exposed_id, 'bad-string' );
+		$this->assertInstanceOf( 'WP_Error', $forbidden_err );
+		$this->assertSame( 'baton_workflow_forbidden', $forbidden_err->get_error_code() );
+		$this->assertSame( 'Insufficient permissions.', $forbidden_err->get_error_message() );
+		$this->assertEmpty( $forbidden_err->get_error_data() );
+
+		wp_set_current_user( $admin_id );
 	}
 
 	/**

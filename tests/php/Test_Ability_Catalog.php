@@ -442,4 +442,171 @@ class Test_Ability_Catalog extends WP_UnitTestCase {
 
 		wp_set_current_user( 0 );
 	}
+
+	public function test_normalize_annotations_handles_explicit_partial_aliases_and_invalid_shapes(): void {
+		$all_null = array(
+			'readonly'    => null,
+			'destructive' => null,
+			'idempotent'  => null,
+			'open_world'  => null,
+		);
+
+		// Missing / non-array shapes.
+		$this->assertSame( $all_null, Baton_Ability_Catalog::normalize_annotations( null ) );
+		$this->assertSame( $all_null, Baton_Ability_Catalog::normalize_annotations( 'readonly' ) );
+		$this->assertSame( $all_null, Baton_Ability_Catalog::normalize_annotations( 42 ) );
+		$this->assertSame( $all_null, Baton_Ability_Catalog::normalize_annotations( array() ) );
+
+		// Explicit WP core booleans.
+		$this->assertSame(
+			array(
+				'readonly'    => true,
+				'destructive' => false,
+				'idempotent'  => true,
+				'open_world'  => false,
+			),
+			Baton_Ability_Catalog::normalize_annotations(
+				array(
+					'readonly'    => true,
+					'destructive' => false,
+					'idempotent'  => true,
+					'open_world'  => false,
+				)
+			)
+		);
+
+		// Partial annotations preserve null for omitted keys.
+		$this->assertSame(
+			array(
+				'readonly'    => null,
+				'destructive' => true,
+				'idempotent'  => null,
+				'open_world'  => null,
+			),
+			Baton_Ability_Catalog::normalize_annotations(
+				array( 'destructive' => true )
+			)
+		);
+
+		// MCP-style hint aliases work when canonical WP core keys are absent or null.
+		$this->assertSame(
+			array(
+				'readonly'    => true,
+				'destructive' => false,
+				'idempotent'  => true,
+				'open_world'  => true,
+			),
+			Baton_Ability_Catalog::normalize_annotations(
+				array(
+					'readonly'        => null,
+					'readOnlyHint'    => true,
+					'destructiveHint' => false,
+					'idempotentHint'  => true,
+					'openWorldHint'   => true,
+				)
+			)
+		);
+
+		// Canonical keys win over MCP aliases when both carry booleans.
+		$this->assertSame(
+			array(
+				'readonly'    => false,
+				'destructive' => true,
+				'idempotent'  => false,
+				'open_world'  => false,
+			),
+			Baton_Ability_Catalog::normalize_annotations(
+				array(
+					'readonly'        => false,
+					'readOnlyHint'    => true,
+					'destructive'     => true,
+					'destructiveHint' => false,
+					'idempotent'      => false,
+					'idempotentHint'  => true,
+					'open_world'      => false,
+					'openWorldHint'   => true,
+				)
+			)
+		);
+
+		// Non-boolean garbage values are rejected as null.
+		$this->assertSame(
+			$all_null,
+			Baton_Ability_Catalog::normalize_annotations(
+				array(
+					'readonly'    => 'true',
+					'destructive' => 1,
+					'idempotent'  => 0,
+					'open_world'  => array( true ),
+				)
+			)
+		);
+
+		// stdClass input is accepted.
+		$obj                = new stdClass();
+		$obj->readonly      = true;
+		$obj->openWorldHint = true;
+		$this->assertSame(
+			array(
+				'readonly'    => true,
+				'destructive' => null,
+				'idempotent'  => null,
+				'open_world'  => true,
+			),
+			Baton_Ability_Catalog::normalize_annotations( $obj )
+		);
+	}
+
+	public function test_catalog_exposes_annotations_in_summary_full_bootstrap_and_rest(): void {
+		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin_id );
+
+		$load = wp_get_ability( 'baton/load-output' );
+		$this->assertInstanceOf( WP_Ability::class, $load );
+
+		$expected_load = array(
+			'readonly'    => true,
+			'destructive' => false,
+			'idempotent'  => true,
+			'open_world'  => null,
+		);
+
+		$summary = Baton_Ability_Catalog::format_summary( $load );
+		$full    = Baton_Ability_Catalog::format_ability( $load );
+		$this->assertSame( $expected_load, $summary['annotations'] );
+		$this->assertSame( $expected_load, $full['annotations'] );
+
+		// Thin bootstrap summaries preserve annotations before lazy hydration.
+		$lazy   = Baton_Ability_Catalog::get_editor_bootstrap( array( 'baton/log' ), 1 );
+		$by_key = array();
+		foreach ( $lazy as $item ) {
+			$by_key[ $item['slug'] ] = $item;
+		}
+		$this->assertArrayHasKey( 'baton/load-output', $by_key );
+		$this->assertFalse( $by_key['baton/load-output']['hydrated'] );
+		$this->assertSame( $expected_load, $by_key['baton/load-output']['annotations'] );
+
+		// Unannotated ability emits all-null flags.
+		$echo = wp_get_ability( 'baton-test/echo' );
+		$this->assertInstanceOf( WP_Ability::class, $echo );
+		$this->assertSame(
+			array(
+				'readonly'    => null,
+				'destructive' => null,
+				'idempotent'  => null,
+				'open_world'  => null,
+			),
+			Baton_Ability_Catalog::format_summary( $echo )['annotations']
+		);
+
+		// REST ability-detail includes normalized annotations.
+		$server = rest_get_server();
+		$req    = new WP_REST_Request( 'GET', '/baton/v1/ability-detail' );
+		$req->set_param( 'name', 'baton/load-output' );
+		$res = $server->dispatch( $req );
+		$this->assertSame( 200, $res->get_status() );
+		$this->assertSame( $expected_load, $res->get_data()['annotations'] );
+
+		wp_set_current_user( 0 );
+	}
 }

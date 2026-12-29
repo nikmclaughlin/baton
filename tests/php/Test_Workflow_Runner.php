@@ -1747,4 +1747,92 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		wp_delete_post( $inner_id, true );
 	}
 
+	// ──────────────────────────────────────────────────────────────
+	// Actionable error messages (#21)
+	// ──────────────────────────────────────────────────────────────
+
+	public function test_step_failure_error_includes_step_position_ability_and_mapping_warnings(): void {
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 's_first',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'ok' => true ),
+				),
+				array(
+					'id'             => 's_second',
+					'ability'        => 'baton-test/fail',
+					'input'          => array(),
+					'input_mappings' => array(
+						array(
+							'source' => 'previous',
+							'path'   => 'missing.field',
+							'target' => 'target_key',
+						),
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition );
+
+		$this->assertFalse( $report['success'] );
+		$this->assertSame( array( 'success', 'steps', 'run_id', 'error' ), array_keys( $report ) );
+		$error = (string) $report['error'];
+		$this->assertStringContainsString( 'Step 2 of 2', $error );
+		$this->assertStringContainsString( 'baton-test/fail', $error );
+		$this->assertStringContainsString( 'Ability intentionally failed.', $error );
+		$this->assertStringContainsString( 'Input warnings:', $error );
+		$this->assertStringContainsString( 'missing.field', $error );
+	}
+
+	public function test_per_step_loop_failure_records_unconditional_scalar_context_without_step_payloads(): void {
+		$definition = array(
+			'steps' => array(
+				array(
+					'id'      => 's_prep',
+					'ability' => 'baton-test/echo',
+					'input'   => array( 'items' => array( 'first', '', 'third' ) ),
+				),
+				array(
+					'id'             => 's_log',
+					'ability'        => 'baton/log',
+					'input'          => array(),
+					'loop'           => array( 'field' => 'message' ),
+					'input_mappings' => array(
+						array(
+							'source' => 's_prep',
+							'path'   => 'items',
+							'target' => 'message',
+						),
+					),
+				),
+			),
+		);
+
+		$report = Baton_Workflow_Runner::run(
+			$definition,
+			0,
+			array(),
+			array( 'include_step_payloads' => false )
+		);
+
+		$this->assertFalse( $report['success'] );
+		$this->assertArrayNotHasKey( 'input', $report['steps'][1] );
+		$this->assertArrayNotHasKey( 'output', $report['steps'][1] );
+		$loop_meta = $report['steps'][1]['loop'] ?? array();
+		$this->assertSame( 'message', $loop_meta['field'] ?? null );
+		$this->assertSame( 3, $loop_meta['input_count'] ?? null );
+		$this->assertSame( 2, $loop_meta['failed_iteration'] ?? null );
+		$this->assertSame( 's_log', $loop_meta['failed_step_id'] ?? null );
+		$this->assertSame( 'baton/log', $loop_meta['failed_ability'] ?? null );
+
+		$error = (string) $report['error'];
+		$this->assertStringContainsString( 'Step 2 of 2', $error );
+		$this->assertStringContainsString( 'baton/log', $error );
+		$this->assertStringContainsString( 'loop field "message"', $error );
+		$this->assertStringContainsString( 'iteration 2 of 3', $error );
+		$this->assertStringContainsString( 'Logging requires a non-empty message.', $error );
+	}
+
 }
