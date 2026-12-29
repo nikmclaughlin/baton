@@ -14,9 +14,10 @@ test.describe( '06 · Structural DAG (fan-out / fan-in), cycle guard & branched 
 		resetBatonData();
 	} );
 
-	test( 'blocks cycle wiring on canvas, executes a diamond DAG, and opens edge-scoped filters in branched Stack view', async ( {
-		page,
-	} ) => {
+	test(
+		'blocks cycle wiring on canvas, executes a diamond DAG, and opens edge-scoped filters in branched Stack view',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		// Seed a diamond DAG:
 		// input -> s-root (order-producer)
 		//   s-root -> s-left  (append-tag: text=order.status, tag='left')

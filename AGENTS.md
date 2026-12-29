@@ -263,9 +263,17 @@ npm run check                  # static only (matches php-lint + js CI jobs)
 npx wp-env start               # Docker required
 npm run test:php               # wp-env phpunit
 npx playwright install chromium # one-time browser install for E2E
-npm run test:e2e               # Playwright E2E suite against wp-env :8889 (or :headed / :ui)
+npm run test:e2e:smoke         # fast @smoke E2E inner loop (6 core flows, ~19s)
+npm run test:e2e               # full Playwright E2E suite against wp-env :8889 (pre-PR & CI; or :headed / :ui)
 npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --aria # ad-hoc agent browser check
 ```
+
+### Verification & Testing Discipline
+
+- **Fast cached static inner loop (`npm run check`):** Run `npm run check` (parallel `php-syntax`, cached/parallel `phpcs`, repo-cached `phpstan`, content-cached `lint:js` and `lint:css`, `check:security`, and `test:js`) continuously while iterating. Local cache artifacts live in `.phpcs.cache` and `.cache/` (`phpstan`, `eslint`, `stylelint`) — all gitignored, distignored, and content-hash validated so edits are never masked; wipe `.cache/` and `.phpcs.cache` if you ever want a forced cold check.
+- **Two-tier E2E loop (`test:e2e:smoke` vs. `test:e2e`):** During development, iterate with `npm run test:e2e:smoke` (6 `@smoke`-tagged flows covering workflow CRUD, chaining/Data Filters, schema forms/templating, loops/diagnostics, diamond DAG/Stack sync, and saved values/logs in ~19s) or `npm run e2e:probe` for targeted checks. Run the full `npm run test:e2e` (15 specs / 26 tests) and `npm run test:php` before opening a PR; CI runs both against WP 6.9 and WP 7.2.
+- **Why E2E stays `workers: 1` locally:** Every spec resets shared WordPress state via `resetBatonData()` (deleting all `baton_workflow` posts and truncating `baton_saved_values`), and specs 10/12/14/15 mutate global WP options, activate/deactivate `mcp-adapter`, or drop/recreate `baton_saved_values`. Keep `workers: 1` against a single `wp-env` instance so runs remain 100% deterministic.
+- **Behavioral assertions over brittle mocks:** Keep `tests/js/` pure contract tests (zero snapshot bloat or React-internal mocks) and `tests/php/` real WordPress integration tests against public APIs (`WP_Ability`, `WP_REST_Request`, `Baton_Workflow_Runner`, `Baton_Saved_Values`). Avoid `ReflectionMethod` or private-method coupling unless WordPress core's lifecycle leaves no public seam (e.g., WP 6.9's `wp_abilities_api_init` registration gate).
 
 ### Node/npm environment (local/CI parity)
 

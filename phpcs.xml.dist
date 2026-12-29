@@ -6,6 +6,9 @@
 	<file>includes</file>
 	<file>uninstall.php</file>
 
+	<arg name="cache" value=".phpcs.cache"/>
+	<arg name="parallel" value="8"/>
+
 	<exclude-pattern>*/vendor/*</exclude-pattern>
 	<exclude-pattern>*/node_modules/*</exclude-pattern>
 	<exclude-pattern>*/build/*</exclude-pattern>

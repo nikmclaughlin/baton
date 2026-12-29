@@ -13,9 +13,10 @@ test.describe( '05 · Array loops, wildcard mapping & loop-mismatch guided fixes
 		resetBatonData();
 	} );
 
-	test( 'runs a looped step over an upstream array and guides fixing a downstream loop mismatch', async ( {
-		page,
-	} ) => {
+	test(
+		'runs a looped step over an upstream array and guides fixing a downstream loop mismatch',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		// Seed a 3-step linear workflow:
 		// Step 1: Orders Producer -> outputs { orders: [{id: 101}, {id: 202}, {id: 303}], total: 3 }
 		// Step 2: Process Order (initially NOT looped, mapped orders.*.id -> order_id)

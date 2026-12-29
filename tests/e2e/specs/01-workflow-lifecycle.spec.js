@@ -14,9 +14,10 @@ test.describe( '01 · Workflow lifecycle (CRUD, validation, search & delete)', (
 		resetBatonData();
 	} );
 
-	test( 'validates title, creates, persists across reload, searches, and deletes a workflow', async ( {
-		page,
-	} ) => {
+	test(
+		'validates title, creates, persists across reload, searches, and deletes a workflow',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		// Start from an empty list screen.
 		await openWorkflowList( page );
 		await expect(

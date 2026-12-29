@@ -23,7 +23,8 @@ npx wp-env start
 
 | Goal | Command |
 |------|---------|
-| Run the full suite headless (same as CI) | `npm run test:e2e` |
+| **Fast inner-loop smoke suite** (6 high-signal `@smoke` flows: CRUD, chaining/filters, schema forms/templating, loops/diagnostics, DAG/Stack view, saved values/logs) | `npm run test:e2e:smoke` |
+| Run the full suite headless (pre-PR & CI; all 15 specs / 26 tests) | `npm run test:e2e` |
 | **Interactive UI mode** (pick individual flows, watch live, inspect time-travel snapshots) | `npm run test:e2e:ui` |
 | **Headed mode** (watch Chromium execute in a visible window) | `npm run test:e2e:headed` |
 | **Step-by-step debugger** (Playwright Inspector) | `npm run test:e2e:debug` |
@@ -31,7 +32,7 @@ npx wp-env start
 | Open the last HTML report | `npm run test:e2e:report` |
 | **Ad-hoc browser probe** (for quick UI/agent checks) | `npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --screenshot /tmp/studio.png --aria` |
 
-## Covered core user flows (15 specs / 23 tests)
+## Covered core user flows (15 specs / 26 tests)
 
 1. **`01-workflow-lifecycle.spec.js`** — Empty list → Add Workflow → missing-title validation → REST save + URL transition + registered ability slug → reload persistence → list search filtering → Danger Zone delete + confirmation notice.
 2. **`02-canvas-and-stack-views.spec.js`** — Node canvas Ability Inserter search & click-to-add, Options menu blank step, Undo/Redo, Auto-arrange & Zoom controls, lossless sync to Stack view, step reordering, and persisted view preference.

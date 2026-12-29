@@ -14,9 +14,10 @@ test.describe( '03 · Multi-step chaining, Data Filters & Per-run test input ove
 		resetBatonData();
 	} );
 
-	test( 'chains nested outputs via Data Filter pickers and executes with Console trace', async ( {
-		page,
-	} ) => {
+	test(
+		'chains nested outputs via Data Filter pickers and executes with Console trace',
+		{ tag: '@smoke' },
+		async ( { page } ) => {
 		await openNewWorkflow( page, 'node' );
 		await page.fill( '#workflow_title', 'Order Data Filter Pipeline' );
 
