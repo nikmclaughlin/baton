@@ -41,8 +41,9 @@ export function sanitizeStepId( raw ) {
  * @return {string[]} Ordered node ids matching each step index.
  */
 export function resolveStepNodeIds( steps ) {
+	const safeSteps = Array.isArray( steps ) ? steps : [];
 	const used = new Set( [ 'input' ] );
-	return ( steps || [] ).map( ( step, index ) => {
+	return safeSteps.map( ( step, index ) => {
 		const stable = sanitizeStepId( step?.id );
 		let id;
 		if ( stable && ! used.has( stable ) ) {
@@ -67,9 +68,10 @@ export function resolveStepNodeIds( steps ) {
  * @return {Array<{ id: string, source: string, target: string }>}
  */
 export function defaultLinearEdges( stepNodeIds ) {
+	const safeIds = Array.isArray( stepNodeIds ) ? stepNodeIds : [];
 	const edges = [];
 	let prev = 'input';
-	( stepNodeIds || [] ).forEach( ( nodeId ) => {
+	safeIds.forEach( ( nodeId ) => {
 		edges.push( {
 			id: `edge-${ prev }-to-${ nodeId }`,
 			source: prev,
@@ -152,7 +154,7 @@ export function wouldCreateCycle( edges, source, target ) {
 	}
 
 	const adjacency = new Map();
-	( edges || [] ).forEach( ( edge ) => {
+	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
 		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
 			return;
 		}
@@ -209,7 +211,7 @@ export function getCycleBlockingNodeIds( edges, fromNodeId, fromSide ) {
 	blocked.add( fromNodeId );
 
 	const adjacency = new Map();
-	( edges || [] ).forEach( ( edge ) => {
+	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
 		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
 			return;
 		}
@@ -297,15 +299,25 @@ export function buildGraphIndex( steps, edges ) {
  */
 export function isNonLinearGraph( stepNodeIds, edges ) {
 	const linear = defaultLinearEdges( stepNodeIds );
-	if ( ( edges || [] ).length !== linear.length ) {
-		return true;
-	}
 	const expected = new Set(
 		linear.map( ( e ) => `${ e.source }->${ e.target }` )
 	);
-	return ( edges || [] ).some(
-		( e ) => ! expected.has( `${ e.source }->${ e.target }` )
-	);
+	const actual = new Set();
+	const list = Array.isArray( edges ) ? edges : [];
+
+	for ( let i = 0; i < list.length; i += 1 ) {
+		const e = list[ i ];
+		if ( ! e || typeof e !== 'object' || ! e.source || ! e.target ) {
+			return true;
+		}
+		const pair = `${ e.source }->${ e.target }`;
+		if ( ! expected.has( pair ) ) {
+			return true;
+		}
+		actual.add( pair );
+	}
+
+	return actual.size !== expected.size;
 }
 
 /**
@@ -317,13 +329,15 @@ export function isNonLinearGraph( stepNodeIds, edges ) {
  * @return {Object} Topological sort & structural metadata.
  */
 export function topologicalSortSteps( stepNodeIds, edges ) {
+	const safeIds = Array.isArray( stepNodeIds ) ? stepNodeIds : [];
+	const safeEdges = Array.isArray( edges ) ? edges : [];
 	const indexById = new Map();
 	const parentsByStep = Object.create( null );
 	const childrenByStep = Object.create( null );
 	const inDegree = Object.create( null );
 	const hasInputEdge = Object.create( null );
 
-	( stepNodeIds || [] ).forEach( ( id, idx ) => {
+	safeIds.forEach( ( id, idx ) => {
 		indexById.set( id, idx );
 		parentsByStep[ id ] = [];
 		childrenByStep[ id ] = [];
@@ -332,7 +346,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 	} );
 
 	const seen = new Set();
-	( edges || [] ).forEach( ( edge ) => {
+	safeEdges.forEach( ( edge ) => {
 		if ( ! edge?.source || ! edge?.target || edge.source === edge.target ) {
 			return;
 		}
@@ -363,7 +377,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 	// index as deterministic tie-breaker within each wave, so sibling branches
 	// at depth k execute together before depth k+1 (matching canvas layers & PHP).
 	let wave = [];
-	stepNodeIds.forEach( ( id ) => {
+	safeIds.forEach( ( id ) => {
 		if ( inDegree[ id ] === 0 ) {
 			wave.push( indexById.get( id ) );
 		}
@@ -377,7 +391,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		const nextWave = [];
 
 		wave.forEach( ( nextIdx ) => {
-			const currentId = stepNodeIds[ nextIdx ];
+			const currentId = safeIds[ nextIdx ];
 			order.push( currentId );
 			orderedIndices.push( nextIdx );
 
@@ -392,7 +406,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		wave = nextWave;
 	}
 
-	const hasCycle = order.length !== stepNodeIds.length;
+	const hasCycle = order.length !== safeIds.length;
 	const topoPos = new Map();
 	order.forEach( ( id, pos ) => topoPos.set( id, pos ) );
 
@@ -411,7 +425,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		}
 	} );
 
-	const scanOrder = hasCycle ? stepNodeIds : order;
+	const scanOrder = hasCycle ? safeIds : order;
 	const roots = [];
 	const disconnected = [];
 	const sinks = [];
@@ -432,7 +446,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		hasCycle,
 		order: hasCycle ? [] : order,
 		orderedIndices: hasCycle
-			? stepNodeIds.map( ( _, idx ) => idx )
+			? safeIds.map( ( _, idx ) => idx )
 			: orderedIndices,
 		parentsByStep,
 		childrenByStep,
@@ -440,7 +454,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		roots,
 		disconnected,
 		sinks,
-		isLinear: ! isNonLinearGraph( stepNodeIds, edges ),
+		isLinear: ! isNonLinearGraph( safeIds, safeEdges ),
 	};
 }
 
@@ -669,13 +683,16 @@ export function findMappingTargetCollisions(
  * @return {Object[]} Steps array (original reference if nothing changed).
  */
 export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
+	if ( ! Array.isArray( steps ) ) {
+		return [];
+	}
+	const safeIds = Array.isArray( stepNodeIds ) ? stepNodeIds : [];
+	const safeEdges = Array.isArray( edges ) ? edges : [];
 	const incomingSourcesByTarget = new Map();
-	stepNodeIds.forEach( ( id ) =>
-		incomingSourcesByTarget.set( id, new Set() )
-	);
+	safeIds.forEach( ( id ) => incomingSourcesByTarget.set( id, new Set() ) );
 
-	( edges || [] ).forEach( ( edge ) => {
-		if ( incomingSourcesByTarget.has( edge.target ) ) {
+	safeEdges.forEach( ( edge ) => {
+		if ( edge?.target && incomingSourcesByTarget.has( edge.target ) ) {
 			incomingSourcesByTarget.get( edge.target ).add( edge.source );
 		}
 	} );
@@ -687,18 +704,18 @@ export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
 			return step;
 		}
 
-		const targetId = stepNodeIds[ idx ];
+		const targetId = safeIds[ idx ];
 		const incomingSet =
 			incomingSourcesByTarget.get( targetId ) || new Set();
-		const incomingEdges = ( edges || [] ).filter(
-			( e ) => e.target === targetId
+		const incomingEdges = safeEdges.filter(
+			( e ) => e?.target === targetId
 		);
 
 		const kept = mappings.filter( ( row ) => {
 			const resolved = resolveMappingSourceNodeId(
 				row,
 				idx,
-				stepNodeIds,
+				safeIds,
 				incomingEdges
 			);
 			return Boolean( resolved && incomingSet.has( resolved ) );

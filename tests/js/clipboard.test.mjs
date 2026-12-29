@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
 	copyTextToClipboard,
+	formatStepInput,
 	handleScopedSelectAllKeyDown,
 	mappingRowLabel,
 	parseStepInput,
@@ -239,5 +240,18 @@ test( 'mappingRowLabel formats root scalar sentinel path as output value', () =>
 			{ target_selectable: true }
 		),
 		'output value → message'
+	);
+} );
+
+test( 'regression: formatStepInput returns empty string for undefined and parseStepInput tolerates non-stringable objects', () => {
+	assert.equal( formatStepInput( undefined, { input_is_scalar: false } ), '' );
+	assert.equal( formatStepInput( undefined, { input_is_scalar: true } ), '' );
+	assert.equal(
+		parseStepInput( { toString: 0 }, { input_is_scalar: true } ),
+		''
+	);
+	assert.deepEqual(
+		parseStepInput( Object.create( null ), { input_is_scalar: false } ),
+		{}
 	);
 } );

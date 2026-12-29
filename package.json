@@ -11,7 +11,8 @@
     "start": "wp-scripts start",
     "lint:js": "wp-scripts lint-js --cache --cache-location .cache/eslint --cache-strategy content src/ assets/baton-palette.js",
     "lint:css": "wp-scripts lint-style --cache --cache-location .cache/stylelint --cache-strategy content",
-    "test:js": "node --test tests/js/*.test.mjs",
+    "test:js": "node --test tests/js/*.test.mjs tests/js/properties/*.prop.test.mjs",
+    "test:properties": "FC_NUM_RUNS=2000 node --test tests/js/properties/*.prop.test.mjs",
     "check:security": "bash scripts/check-security-guards.sh",
     "check": "npm run check:static && npm run test:js",
     "check:static": "composer check && npm run lint:js && npm run lint:css && npm run check:security",
@@ -31,7 +32,8 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@wordpress/env": "^12.4.1",
-    "@wordpress/scripts": "^38.0.1"
+    "@wordpress/scripts": "^38.0.1",
+    "fast-check": "^5.0.1"
   },
   "dependencies": {
     "@ui-sdk/core": "0.1.0-beta.26",
