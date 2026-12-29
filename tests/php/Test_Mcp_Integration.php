@@ -232,6 +232,111 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 	}
 
 	/**
+	 * MCP tools advertise derived workflow inputSchema and step-composed
+	 * annotations while core REST workflow abilities stay POST-safe.
+	 */
+	public function test_mcp_tool_advertises_derived_schema_and_annotations_while_rest_stays_post_safe(): void {
+		$this->ensure_adapter_stub();
+
+		// 1) Read-only zero-input workflow exposed on both REST and MCP.
+		$ro_id = $this->create_published_workflow(
+			array( 'rest', 'mcp' ),
+			array(
+				'initial_input' => array(),
+				'steps'         => array(
+					array(
+						'id'      => 's-load',
+						'ability' => 'baton/load-output',
+						'input'   => array(
+							'label'       => 'cursor',
+							'from_run_id' => '',
+						),
+					),
+				),
+			)
+		);
+
+		// 2) Additive typed-input workflow (per-step loop iterating initial.messages -> baton/log + {{initial.tag}}).
+		$typed_id = $this->create_published_workflow(
+			array( 'mcp' ),
+			array(
+				'initial_input' => array(),
+				'steps'         => array(
+					array(
+						'id'             => 's-log-batch',
+						'ability'        => 'baton/log',
+						'input'          => array(),
+						'loop'           => array( 'field' => 'message' ),
+						'input_mappings' => array(
+							array(
+								'source' => 'initial',
+								'path'   => 'messages',
+								'target' => 'message',
+							),
+						),
+					),
+					array(
+						'id'      => 's-log-summary',
+						'ability' => 'baton/log',
+						'input'   => array( 'message' => 'Batch tag: {{initial.tag}}' ),
+					),
+				),
+			)
+		);
+
+		$config = Baton_Mcp_Integration::add_workflow_tools( array( 'tools' => array() ) );
+		$this->assertCount( 2, $config['tools'] );
+
+		$by_name = array();
+		foreach ( \WP\MCP\Domain\Tools\McpTool::$from_array_calls as $call ) {
+			$by_name[ $call['name'] ] = $call;
+		}
+
+		// Read-only zero-input tool.
+		$ro_tool = $by_name[ Baton_Mcp_Integration::get_tool_name( $ro_id ) ];
+		$this->assertSame( 'object', $ro_tool['inputSchema']['type'] );
+		$this->assertInstanceOf( 'stdClass', $ro_tool['inputSchema']['properties'] );
+		$this->assertFalse( $ro_tool['inputSchema']['additionalProperties'] );
+		$this->assertSame(
+			array(
+				'readOnlyHint'    => true,
+				'destructiveHint' => false,
+				'idempotentHint'  => true,
+			),
+			$ro_tool['annotations']
+		);
+
+		// Core REST ability remains POST-safe (readonly=false, destructive=true, idempotent=false).
+		$this->setExpectedIncorrectUsage( 'WP_Abilities_Registry::register' );
+		do_action( 'wp_abilities_api_init' );
+		$rest_ability = wp_get_ability( Baton_Workflow_Abilities::get_ability_name( $ro_id ) );
+		$this->assertInstanceOf( WP_Ability::class, $rest_ability );
+		$this->assertSame(
+			array(
+				'readonly'    => false,
+				'destructive' => true,
+				'idempotent'  => false,
+			),
+			$rest_ability->get_meta_item( 'annotations' )
+		);
+
+		// Additive typed-input tool.
+		$typed_tool = $by_name[ Baton_Mcp_Integration::get_tool_name( $typed_id ) ];
+		$this->assertFalse( $typed_tool['inputSchema']['additionalProperties'] );
+		$this->assertSame( 'array', $typed_tool['inputSchema']['properties']['messages']['type'] ?? null );
+		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['messages']['items']['type'] ?? null );
+		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['tag']['type'] ?? null );
+		$this->assertSame(
+			array(
+				'readOnlyHint'    => false,
+				'destructiveHint' => false,
+				'idempotentHint'  => false,
+			),
+			$typed_tool['annotations']
+		);
+	}
+
+	/**
 	 * Tool permission tracks manage_options: subscribers are refused, and a
 	 * WP_Error-shaped false result mirrors the adapter's boolean coercion.
 	 */

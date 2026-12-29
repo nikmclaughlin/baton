@@ -295,16 +295,16 @@ final class Baton_Mcp_Integration {
 	private static function build_workflow_tool( WP_Post $post ): ?object {
 		$post_id = (int) $post->ID;
 
-		// Mirror the adapter's own ability-tool construction: same input
-		// schema as the backing ability, with the empty-object properties
-		// shape abilities tools also send.
+		$input_schema = self::format_mcp_input_schema(
+			Baton_Workflow_Abilities::get_input_schema( $post_id )
+		);
+
 		$tool = WP\MCP\Domain\Tools\McpTool::fromArray(
 			array(
 				'name'        => self::get_tool_name( $post_id ),
 				'title'       => self::normalize_tool_text( (string) $post->post_title, self::MAX_TOOL_TITLE_CHARS ),
 				'description' => self::get_tool_description( $post ),
-				'inputSchema' => Baton_Workflow_Abilities::get_input_schema()
-					+ array( 'properties' => new stdClass() ),
+				'inputSchema' => $input_schema,
 				'handler'     => static function ( $args, $context = null ) use ( $post_id ) {
 					unset( $context );
 					return Baton_Mcp_Integration::run_workflow_tool_call( $post_id, $args );
@@ -312,15 +312,7 @@ final class Baton_Mcp_Integration {
 				'permission'  => static function (): bool {
 					return current_user_can( 'manage_options' );
 				},
-				// Until step-level annotation derivation lands, workflows can chain
-				// arbitrary mutating/deleting abilities, so default destructiveHint
-				// to true (matching MCP's fail-safe default) so clients prompt
-				// before executing them.
-				'annotations' => array(
-					'readOnlyHint'    => false,
-					'destructiveHint' => true,
-					'idempotentHint'  => false,
-				),
+				'annotations' => Baton_Workflow_Abilities::get_derived_annotations( $post_id ),
 			)
 		);
 
@@ -329,6 +321,43 @@ final class Baton_Mcp_Integration {
 		}
 
 		return $tool;
+	}
+
+	/**
+	 * Prepare a derived workflow JSON Schema for MCP wire projection.
+	 *
+	 * PHP encodes empty arrays as `[]`, whereas MCP JSON Schema requires
+	 * `"properties": {}` (JSON object). Convert any empty `properties` arrays
+	 * recursively to `stdClass` while keeping populated property maps intact.
+	 *
+	 * @param array<string, mixed> $schema Derived workflow input schema.
+	 * @param int                  $depth  Current recursion depth.
+	 * @return array<string, mixed>
+	 */
+	private static function format_mcp_input_schema( array $schema, int $depth = 0 ): array {
+		if ( $depth >= 10 ) {
+			return $schema;
+		}
+
+		if ( 0 === $depth && ! array_key_exists( 'properties', $schema ) ) {
+			$schema['properties'] = new stdClass();
+		} elseif ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) ) {
+			if ( empty( $schema['properties'] ) ) {
+				$schema['properties'] = new stdClass();
+			} else {
+				foreach ( $schema['properties'] as $key => $prop_schema ) {
+					if ( is_array( $prop_schema ) ) {
+						$schema['properties'][ $key ] = self::format_mcp_input_schema( $prop_schema, $depth + 1 );
+					}
+				}
+			}
+		}
+
+		if ( isset( $schema['items'] ) && is_array( $schema['items'] ) ) {
+			$schema['items'] = self::format_mcp_input_schema( $schema['items'], $depth + 1 );
+		}
+
+		return $schema;
 	}
 
 	/**
