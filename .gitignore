@@ -13,3 +13,4 @@ tests/e2e/.auth/
 tests/e2e/report/
 tests/e2e/test-results/
 tests/perf/results/
+tests/visual/out/

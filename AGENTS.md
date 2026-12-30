@@ -245,8 +245,14 @@ tests/
     mu-plugins/baton-e2e-fixtures.php # Mounted in env.tests only (hermetic telemetry + deterministic test abilities)
     specs/                          # 15 Playwright E2E user-flow specs (01..15)
     README.md                       # E2E tooling rationale, anti-flake rules, and run commands
+  visual/
+    scenarios.mjs                   # Declarative Visual QA Kitchen-Sink states (extensible)
+    checks.mjs                      # Automated DOM, overflow, top-bar, landmark & console checks
+    report.mjs                      # Self-contained Visual Contact Sheet + manifest generator
+    out/                            # Gitignored PNGs, index.html contact sheet, manifest.json
 scripts/
   e2e-probe.mjs                     # Ad-hoc authenticated browser probe for agents & devs (`npm run e2e:probe`)
+  visual-qa.mjs                     # Visual QA Kitchen-Sink runner (`npm run qa:visual`)
 ```
 
 ## Development commands
@@ -265,6 +271,7 @@ npm run test:php               # wp-env phpunit
 npx playwright install chromium # one-time browser install for E2E
 npm run test:e2e:smoke         # fast @smoke E2E inner loop (6 core flows, ~19s)
 npm run test:e2e               # full Playwright E2E suite against wp-env :8889 (pre-PR & CI; or :headed / :ui)
+npm run qa:visual              # Visual QA Kitchen-Sink: 7 Studio PNGs + DOM sanity checks + tests/visual/out/index.html
 npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --aria # ad-hoc agent browser check
 ```
 
@@ -274,6 +281,18 @@ npm run e2e:probe -- --path "/wp-admin/tools.php?page=baton&action=new" --aria #
 - **Two-tier E2E loop (`test:e2e:smoke` vs. `test:e2e`):** During development, iterate with `npm run test:e2e:smoke` (6 `@smoke`-tagged flows covering workflow CRUD, chaining/Data Filters, schema forms/templating, loops/diagnostics, diamond DAG/Stack sync, and saved values/logs in ~19s) or `npm run e2e:probe` for targeted checks. Run the full `npm run test:e2e` (15 specs / 26 tests) and `npm run test:php` before opening a PR; CI runs both against WP 6.9 and WP 7.2.
 - **Why E2E stays `workers: 1` locally:** Every spec resets shared WordPress state via `resetBatonData()` (deleting all `baton_workflow` posts and truncating `baton_saved_values`), and specs 10/12/14/15 mutate global WP options, activate/deactivate `mcp-adapter`, or drop/recreate `baton_saved_values`. Keep `workers: 1` against a single `wp-env` instance so runs remain 100% deterministic.
 - **Behavioral assertions over brittle mocks:** Keep `tests/js/` pure contract tests (zero snapshot bloat or React-internal mocks) and `tests/php/` real WordPress integration tests against public APIs (`WP_Ability`, `WP_REST_Request`, `Baton_Workflow_Runner`, `Baton_Saved_Values`). Avoid `ReflectionMethod` or private-method coupling unless WordPress core's lifecycle leaves no public seam (e.g., WP 6.9's `wp_abilities_api_init` registration gate).
+
+### Visual Self-QA Protocol
+
+- **When to run `npm run qa:visual`:** Mandatory before opening or updating any PR that touches `src/editor/*` or `assets/*.css` (and recommended whenever changing schema rendering, safety badges, channels, or console diagnostics). Run against `wp-env` (`npx wp-env start` if not running); `npm run qa:visual` seeds deterministic workflows, captures 7 labeled Studio states into gitignored `tests/visual/out/`, writes a self-contained filterable contact sheet (`tests/visual/out/index.html`) + `tests/visual/out/manifest.json`, and exits non-zero if any automated check fails (`console.error`, uncaught `pageerror`, HTTP 5xx, horizontal overflow, top-bar bounds/clipping/overlap, or zero-size Studio landmarks).
+- **Mandatory vision inspection before PR:** Automated DOM checks do not catch aesthetics or subtle visual regressions. Open and inspect every generated PNG in `tests/visual/out/` with vision (e.g. `read_file` on `tests/visual/out/*.png`) and actively verify:
+  - **Spacing & hierarchy:** balanced padding, no cramped or colliding controls, clean node/wire separation on Canvas and card rhythm in Stack view.
+  - **Truncation & wrapping:** titles, slugs, schema labels, channel snippets, and top-bar buttons wrap or ellipsize gracefully (especially at `1024×768`) without broken clipping.
+  - **Contrast & legibility:** text, muted help copy, borders, and dark/light pill badges remain clearly legible.
+  - **WP-native alignment:** Gutenberg/Site Editor grammar — sticky top bar, collapsible panels, native `@wordpress/components` controls, no rogue styling.
+  - **Safety & status badges:** `#19` safety annotations (`Read-only`, `Destructive`, `Idempotent`, `Open-world`), pre-run validation pills, and run status badges (`✓`, `!`, `✗`) render crisply and stay aligned.
+- **Extending states:** Add new UI concepts (e.g., `#5` Loop Containers) by appending one ~10–15 line scenario entry to `tests/visual/scenarios.mjs`.
+- **What to include in the PR description:** Every UI PR must include a short **Visual Self-QA** block listing: (1) the exact states inspected in `tests/visual/out/`, (2) the automated sanity-check summary (`X/Y states passed, A/B checks passed`), and (3) any visual polish applied or pre-existing issues noted during inspection.
 
 ### Node/npm environment (local/CI parity)
 

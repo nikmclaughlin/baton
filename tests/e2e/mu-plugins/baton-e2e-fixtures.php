@@ -190,6 +190,84 @@ function baton_e2e_register_complex_schema_ability(): void {
 add_action( 'wp_abilities_api_init', 'baton_e2e_register_complex_schema_ability', 5 );
 
 /**
+ * Register a destructive + open-world annotated ability with a typed schema
+ * so E2E and Visual QA flows can exercise safety badges alongside SchemaInputForm.
+ */
+function baton_e2e_register_destructive_sync_ability(): void {
+	if ( ! function_exists( 'wp_register_ability' ) ) {
+		return;
+	}
+
+	wp_register_ability(
+		'baton-test/destructive-sync',
+		array(
+			'label'               => 'Purge Remote Index',
+			'description'         => 'Replaces records at an external webhook endpoint. Exercises Destructive and Open-world safety badges.',
+			'category'            => 'baton-test',
+			'input_schema'        => array(
+				'type'       => 'object',
+				'required'   => array( 'endpoint_url', 'scope' ),
+				'properties' => array(
+					'endpoint_url' => array(
+						'type'        => 'string',
+						'description' => 'External destination URL (supports {{...}} templates).',
+					),
+					'scope'        => array(
+						'type'        => 'string',
+						'enum'        => array( 'stale-only', 'full-rebuild', 'single-tenant' ),
+						'description' => 'Index purge scope.',
+					),
+					'batch_limit'  => array(
+						'type'        => 'integer',
+						'minimum'     => 1,
+						'maximum'     => 500,
+						'description' => 'Maximum records purged per batch.',
+					),
+					'dry_run'      => array(
+						'type'        => 'boolean',
+						'description' => 'Preview purge counts without deleting remote entries.',
+					),
+					'audit_reason' => array(
+						'type'        => 'string',
+						'description' => 'Optional operator reason logged with the purge request.',
+					),
+				),
+			),
+			'output_schema'       => array(
+				'type'       => 'object',
+				'properties' => array(
+					'purged'       => array( 'type' => 'boolean' ),
+					'endpoint_url' => array( 'type' => 'string' ),
+					'scope'        => array( 'type' => 'string' ),
+				),
+			),
+			'execute_callback'    => static function ( $input = null ): array {
+				$data = is_array( $input ) ? $input : array();
+				return array(
+					'purged'       => empty( $data['dry_run'] ),
+					'endpoint_url' => isset( $data['endpoint_url'] ) ? (string) $data['endpoint_url'] : '',
+					'scope'        => isset( $data['scope'] ) ? (string) $data['scope'] : 'stale-only',
+				);
+			},
+			'permission_callback' => static function (): bool {
+				return true;
+			},
+			'meta'                => array(
+				'show_in_rest' => false,
+				'annotations'  => array(
+					'readonly'    => false,
+					'destructive' => true,
+					'idempotent'  => false,
+					'open_world'  => true,
+				),
+			),
+		)
+	);
+}
+
+add_action( 'wp_abilities_api_init', 'baton_e2e_register_destructive_sync_ability', 5 );
+
+/**
  * Optional E2E override for Baton_Ability_Catalog's eager hydration threshold.
  * Inactive unless `baton_e2e_catalog_eager_limit` option is explicitly set.
  *

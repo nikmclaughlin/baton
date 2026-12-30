@@ -26,6 +26,7 @@
     "test:e2e:debug": "playwright test --debug",
     "test:e2e:report": "playwright show-report tests/e2e/report",
     "e2e:probe": "node scripts/e2e-probe.mjs",
+    "qa:visual": "node scripts/visual-qa.mjs",
     "perf": "node tests/perf/run.mjs",
     "perf:compare": "node tests/perf/compare.mjs"
   },
