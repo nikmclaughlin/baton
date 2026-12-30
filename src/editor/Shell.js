@@ -1881,6 +1881,16 @@ export default function EditorShell( {
 					<Button
 						variant="secondary"
 						size="compact"
+						onClick={ () =>
+							canvasActionsRef.current?.autoArrange()
+						}
+						title={ __( 'Auto-arrange nodes and loops', 'baton' ) }
+					>
+						{ __( 'Arrange', 'baton' ) }
+					</Button>
+					<Button
+						variant="secondary"
+						size="compact"
 						onClick={ () => canvasActionsRef.current?.fit() }
 					>
 						{ __( 'Fit', 'baton' ) }
