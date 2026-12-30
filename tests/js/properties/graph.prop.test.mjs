@@ -26,6 +26,7 @@ import {
 	normalizeStepsWithIds,
 	safeJsonParse,
 } from '../../../src/editor/utils.js';
+import { pushDownBelowLoopContainers } from '../../../src/editor/canvas-engine.js';
 import {
 	DANGEROUS_IDS,
 	RESERVED_NODE_IDS,
@@ -1935,6 +1936,150 @@ describe( 'Graph engine property-based invariants (src/editor/graph.js)', () => 
 				};
 				fc.modelRun( () => ( { model, real } ), cmds );
 			} ),
+			fcOptions()
+		);
+	} );
+
+	it( 'pushDownBelowLoopContainers eliminates downstream overlaps, preserves upstream nodes, keeps inner offsets intact, and is idempotent', async () => {
+		const nodeSpecArb = fc.record( {
+			x: fc.integer( { min: 100, max: 600 } ),
+			y: fc.integer( { min: 100, max: 1200 } ),
+			height: fc.integer( { min: 70, max: 260 } ),
+			isLoop: fc.boolean(),
+		} );
+
+		await fc.assert(
+			fc.property(
+				fc.array( nodeSpecArb, { minLength: 2, maxLength: 8 } ),
+				fc.integer( { min: 0, max: 7 } ),
+				fc.integer( { min: 80, max: 400 } ),
+				( specs, growPick, extraHeight ) => {
+					const grownIdx = growPick % specs.length;
+					const outerIds = specs.map( ( _, idx ) =>
+						specs[ idx ].isLoop || idx === grownIdx
+							? `loop-${ idx }`
+							: `s-${ idx }`
+					);
+					const positions = { input: { x: 300, y: 20 } };
+					const sizes = {};
+					const containerRects = new Map();
+					const innerIdsByContainer = new Map();
+
+					specs.forEach( ( spec, idx ) => {
+						const id = outerIds[ idx ];
+						const isLoop = spec.isLoop || idx === grownIdx;
+						const height =
+							idx === grownIdx
+								? spec.height + extraHeight
+								: spec.height;
+						positions[ id ] = { x: spec.x, y: spec.y };
+						if ( isLoop ) {
+							const innerId = `inner-${ idx }`;
+							positions[ innerId ] = {
+								x: spec.x + 36,
+								y: spec.y + 130,
+							};
+							innerIdsByContainer.set( id, [ innerId ] );
+							containerRects.set( id, {
+								x: spec.x,
+								y: spec.y,
+								width: 340,
+								height,
+							} );
+						} else {
+							sizes[ id ] = { width: 228, height };
+						}
+					} );
+
+					const grownId = outerIds[ grownIdx ];
+					const grownY = specs[ grownIdx ].y;
+					const minGapY = 64;
+					const padX = 24;
+
+					const next = pushDownBelowLoopContainers( {
+						positions,
+						outerNodeIds: outerIds,
+						grownContainerIds: [ grownId ],
+						containerRects,
+						innerIdsByContainer,
+						sizes,
+						minGapY,
+						padX,
+						snapStep: 16,
+					} );
+
+					// 1. Input, the grown container itself, and every strictly-upstream node never move.
+					assert.deepEqual( next.input, positions.input );
+					assert.deepEqual( next[ grownId ], positions[ grownId ] );
+					specs.forEach( ( spec, idx ) => {
+						const id = outerIds[ idx ];
+						if ( spec.y < grownY ) {
+							assert.deepEqual( next[ id ], positions[ id ] );
+						}
+						// No node ever moves upward.
+						assert.ok( next[ id ].y >= positions[ id ].y );
+						// Pushed Loop Containers preserve exact relative inner step offsets.
+						const innerIds = innerIdsByContainer.get( id );
+						if ( innerIds ) {
+							const dy = next[ id ].y - positions[ id ].y;
+							innerIds.forEach( ( iid ) => {
+								assert.equal(
+									next[ iid ].y,
+									positions[ iid ].y + dy
+								);
+							} );
+						}
+					} );
+
+					// 2. Zero vertical overlaps below the grown container in its horizontal column.
+					const grownRect = containerRects.get( grownId );
+					outerIds.forEach( ( otherId, idx ) => {
+						if ( otherId === grownId ) {
+							return;
+						}
+						if (
+							specs[ idx ].y < grownY ||
+							( specs[ idx ].y === grownY && idx <= grownIdx )
+						) {
+							return;
+						}
+						const otherW = containerRects.has( otherId )
+							? containerRects.get( otherId ).width
+							: sizes[ otherId ].width;
+						const horizOverlap =
+							next[ otherId ].x <
+								grownRect.x + grownRect.width + padX &&
+							next[ otherId ].x + otherW + padX > grownRect.x;
+						if ( horizOverlap ) {
+							assert.ok(
+								next[ otherId ].y >=
+									grownRect.y + grownRect.height + minGapY
+							);
+						}
+					} );
+
+					// 3. Idempotent on a second pass with updated container rects.
+					const updatedRects = new Map();
+					containerRects.forEach( ( r, cId ) => {
+						updatedRects.set( cId, {
+							...r,
+							y: next[ cId ].y,
+						} );
+					} );
+					const second = pushDownBelowLoopContainers( {
+						positions: next,
+						outerNodeIds: outerIds,
+						grownContainerIds: [ grownId ],
+						containerRects: updatedRects,
+						innerIdsByContainer,
+						sizes,
+						minGapY,
+						padX,
+						snapStep: 16,
+					} );
+					assert.equal( second, next );
+				}
+			),
 			fcOptions()
 		);
 	} );

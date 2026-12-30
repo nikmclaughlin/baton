@@ -71,6 +71,7 @@ import {
 	getNodeSize,
 	normalizeConnection,
 	parsePortKey,
+	pushDownBelowLoopContainers,
 } from './canvas-engine';
 
 const INTERACTIVE_SELECTOR =
@@ -1820,6 +1821,7 @@ function NodeView( {
 						let workingSteps = curSteps;
 						let workingEdges = curEdges;
 						let mutated = false;
+						const grownContainerIds = new Set();
 
 						const findContainerAtPoint = ( cx, cy ) => {
 							for ( const [ cId, rect ] of curRects.entries() ) {
@@ -1910,6 +1912,7 @@ function NodeView( {
 										};
 									} );
 								mutated = true;
+								grownContainerIds.add( targetCId );
 								announce(
 									__(
 										'Moved step into Loop Container.',
@@ -2028,6 +2031,7 @@ function NodeView( {
 										return s;
 									} );
 									mutated = true;
+									grownContainerIds.add( otherCId );
 									announce(
 										__(
 											'Moved step to another Loop Container.',
@@ -2104,12 +2108,50 @@ function NodeView( {
 								nextOuterIds,
 								workingEdges
 							);
-							setPositions( nextPositions );
+							let finalPositions = nextPositions;
+							if ( grownContainerIds.size > 0 ) {
+								const nextCMap = new Map();
+								const innerIdsByContainer = new Map();
+								const reserved = [ ...nextOuterIds ];
+								prunedOuterSteps.forEach( ( s, idx ) => {
+									const id = nextOuterIds[ idx ];
+									if ( isLoopContainer( s ) ) {
+										const innerSteps = Array.isArray(
+											s.steps
+										)
+											? s.steps
+											: [];
+										const innerIds = resolveStepNodeIds(
+											innerSteps,
+											reserved
+										);
+										innerIds.forEach( ( iid ) =>
+											reserved.push( iid )
+										);
+										nextCMap.set( id, { innerIds } );
+										innerIdsByContainer.set( id, innerIds );
+									}
+								} );
+								const nextRects = computeContainerRects(
+									nextCMap,
+									nextPositions,
+									curSizes
+								);
+								finalPositions = pushDownBelowLoopContainers( {
+									positions: nextPositions,
+									outerNodeIds: nextOuterIds,
+									grownContainerIds,
+									containerRects: nextRects,
+									innerIdsByContainer,
+									sizes: curSizes,
+								} );
+							}
+							setPositions( finalPositions );
 							setSteps( prunedOuterSteps );
 							setEdges( workingEdges );
 							recordHistory( {
 								steps: prunedOuterSteps,
-								positions: nextPositions,
+								positions: finalPositions,
 								edges: workingEdges,
 							} );
 							return;
@@ -2117,11 +2159,55 @@ function NodeView( {
 					}
 				}
 
-				setPositions( nextPositions );
+				// If an inner step was dragged/nudged inside its Loop Container,
+				// push down any outer nodes below the expanded frame to prevent overlap.
+				let committedPositions = nextPositions;
+				if (
+					'move-drag' === details?.reason ||
+					'move-key' === details?.reason
+				) {
+					const curIMap = latestRef.current.innerMetaById;
+					const curCMap = latestRef.current.containerMetaById;
+					const curSizes = latestRef.current.nodeSizes;
+					const curIds = latestRef.current.stepNodeIds;
+					const movedContainerIds = new Set();
+					( details?.keys || [] ).forEach( ( id ) => {
+						const iMeta = curIMap?.get( id );
+						if (
+							iMeta &&
+							! ( details?.keys || [] ).includes(
+								iMeta.containerId
+							)
+						) {
+							movedContainerIds.add( iMeta.containerId );
+						}
+					} );
+					if ( movedContainerIds.size > 0 && curCMap?.size > 0 ) {
+						const innerIdsByContainer = new Map();
+						curCMap.forEach( ( meta, cId ) => {
+							innerIdsByContainer.set( cId, meta.innerIds );
+						} );
+						const updatedRects = computeContainerRects(
+							curCMap,
+							nextPositions,
+							curSizes
+						);
+						committedPositions = pushDownBelowLoopContainers( {
+							positions: nextPositions,
+							outerNodeIds: curIds,
+							grownContainerIds: movedContainerIds,
+							containerRects: updatedRects,
+							innerIdsByContainer,
+							sizes: curSizes,
+						} );
+					}
+				}
+
+				setPositions( committedPositions );
 				recordHistory(
 					{
 						steps: latestRef.current.steps,
-						positions: nextPositions,
+						positions: committedPositions,
 						edges: latestRef.current.edges,
 					},
 					'move-key' === details?.reason ? 'nudge' : undefined
@@ -2290,6 +2376,7 @@ function NodeView( {
 				}
 			} );
 			// Place any newly added inner steps neatly inside their Loop Container.
+			const grownContainerIds = new Set();
 			containerMetaById.forEach( ( meta, cId ) => {
 				const cPos = next[ cId ] || { x: 40, y: 120 };
 				let innerBottomY = cPos.y + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP;
@@ -2319,10 +2406,33 @@ function NodeView( {
 						};
 						innerBottomY =
 							next[ innerId ].y + DEFAULT_NODE_HEIGHT + 64;
+						grownContainerIds.add( cId );
 						changed = true;
 					}
 				} );
 			} );
+			if ( grownContainerIds.size > 0 ) {
+				const innerIdsByContainer = new Map();
+				containerMetaById.forEach( ( meta, cId ) => {
+					innerIdsByContainer.set( cId, meta.innerIds );
+				} );
+				const nextRects = computeContainerRects(
+					containerMetaById,
+					next,
+					nodeSizes
+				);
+				const resolved = pushDownBelowLoopContainers( {
+					positions: next,
+					outerNodeIds: stepNodeIds,
+					grownContainerIds,
+					containerRects: nextRects,
+					innerIdsByContainer,
+					sizes: nodeSizes,
+				} );
+				if ( resolved !== next ) {
+					return resolved;
+				}
+			}
 			return changed ? next : prev;
 		} );
 

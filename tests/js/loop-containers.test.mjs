@@ -24,6 +24,7 @@ import {
 	getTemplateTokenCatalog,
 	hasTemplateTokens,
 } from '../../src/editor/schema-form-utils.js';
+import { pushDownBelowLoopContainers } from '../../src/editor/canvas-engine.js';
 
 const fetchOrdersAbility = {
 	slug: 'shop/fetch-orders',
@@ -796,4 +797,79 @@ test( 'explicit loop_output edges override automatic sinks in graph analysis and
 	// Output paths come from inner-query (mail/send -> message_id), NOT inner-log (entry_id).
 	assert.equal( paths.includes( 'results.*.message_id' ), true );
 	assert.equal( paths.includes( 'results.*.entry_id' ), false );
+} );
+
+test( 'pushDownBelowLoopContainers cascades downward pushes, moves nested loop children together, and preserves upstream/side nodes', () => {
+	const positions = {
+		input: { x: 320, y: 32 },
+		's-above': { x: 320, y: 144 },
+		'loop-1': { x: 260, y: 288 },
+		'inner-1a': { x: 320, y: 420 },
+		'inner-1b': { x: 320, y: 580 },
+		's-below': { x: 320, y: 620 },
+		'loop-2': { x: 260, y: 760 },
+		'inner-2a': { x: 320, y: 890 },
+		's-side': { x: 960, y: 620 },
+	};
+	const outerNodeIds = [ 's-above', 'loop-1', 's-below', 'loop-2', 's-side' ];
+	const containerRects = new Map( [
+		[ 'loop-1', { x: 260, y: 288, width: 340, height: 420 } ], // bottom = 708
+		[ 'loop-2', { x: 260, y: 760, width: 340, height: 240 } ], // bottom = 1000
+	] );
+	const innerIdsByContainer = new Map( [
+		[ 'loop-1', [ 'inner-1a', 'inner-1b' ] ],
+		[ 'loop-2', [ 'inner-2a' ] ],
+	] );
+	const sizes = {
+		's-above': { width: 228, height: 80 },
+		's-below': { width: 228, height: 80 },
+		's-side': { width: 228, height: 80 },
+	};
+
+	const next = pushDownBelowLoopContainers( {
+		positions,
+		outerNodeIds,
+		grownContainerIds: [ 'loop-1' ],
+		containerRects,
+		innerIdsByContainer,
+		sizes,
+		minGapY: 64,
+		snapStep: 16,
+	} );
+
+	// Upstream and unrelated horizontal-column nodes never move.
+	assert.deepEqual( next.input, positions.input );
+	assert.deepEqual( next[ 's-above' ], positions[ 's-above' ] );
+	assert.deepEqual( next[ 's-side' ], positions[ 's-side' ] );
+	assert.deepEqual( next[ 'loop-1' ], positions[ 'loop-1' ] );
+	assert.deepEqual( next[ 'inner-1a' ], positions[ 'inner-1a' ] );
+
+	// s-below clears loop-1 bottom (708 + 64 = 772 -> snapped up to 784).
+	assert.equal( next[ 's-below' ].y, 784 );
+
+	// loop-2 cascades below s-below (784 + 80 + 64 = 928) AND inner-2a shifts by the exact same delta.
+	const loop2Delta = next[ 'loop-2' ].y - positions[ 'loop-2' ].y;
+	assert.equal( next[ 'loop-2' ].y, 928 );
+	assert.equal( loop2Delta, 168 );
+	assert.equal( next[ 'inner-2a' ].y, positions[ 'inner-2a' ].y + loop2Delta );
+
+	// Re-running with updated rects is a strict no-op (returns original reference).
+	const updatedRects = new Map( [
+		[ 'loop-1', { x: 260, y: 288, width: 340, height: 420 } ],
+		[
+			'loop-2',
+			{ x: 260, y: next[ 'loop-2' ].y, width: 340, height: 240 },
+		],
+	] );
+	const secondPass = pushDownBelowLoopContainers( {
+		positions: next,
+		outerNodeIds,
+		grownContainerIds: [ 'loop-1' ],
+		containerRects: updatedRects,
+		innerIdsByContainer,
+		sizes,
+		minGapY: 64,
+		snapStep: 16,
+	} );
+	assert.equal( secondPass, next );
 } );
