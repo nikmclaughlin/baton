@@ -6,17 +6,19 @@ This guide defines Baton's versioning scheme, pre-release rules, and step-by-ste
 
 Baton uses **bare [Semantic Versioning](https://semver.org/) without a `v` prefix** everywhere — git tags, GitHub Release titles, plugin headers, `readme.txt`, and npm metadata:
 
-| Channel | Format | Example | GitHub Pre-release | Telemetry default (`Baton_Telemetry::DEFAULT_ENABLED`) |
+| Channel | Format | Example | GitHub Release | Telemetry default (`Baton_Telemetry::DEFAULT_ENABLED`) |
 |---|---|---|---|---|
-| Alpha | `X.Y.Z-alpha` or `X.Y.Z-alpha.N` | `0.6.0-alpha` | Yes | `true` (opt-out card on **Tools → Baton**) |
-| Beta / RC | `X.Y.Z-beta.N` / `X.Y.Z-rc.N` | `0.7.0-beta.1` | Yes | **`false`** (explicit opt-in required) |
-| Stable | `X.Y.Z` | `1.0.0` | No (except `0.x`) | **`false`** (explicit opt-in required) |
+| Alpha | `X.Y.Z-alpha` or `X.Y.Z-alpha.N` | `0.6.0-alpha` | `Latest` (`prerelease: false`) | `true` (opt-out card on **Tools → Baton**) |
+| Beta / RC | `X.Y.Z-beta.N` / `X.Y.Z-rc.N` | `0.7.0-beta.1` | `Latest` (`prerelease: false`) | **`false`** (explicit opt-in required) |
+| Stable | `X.Y.Z` | `1.0.0` | `Latest` (`prerelease: false`) | **`false`** (explicit opt-in required) |
+
+All GitHub Releases are published as **Latest** (`prerelease: false`, `make_latest: true`) so `batonwp.com`'s `/releases/latest` download link and GitHub's Latest badge always resolve to the current release. Pre-release channel status is communicated via the `-alpha`/`-beta`/`-rc` semver tag and the `== Upgrade Notice ==` summary (while the Alpha vs. Beta/Stable `Baton_Telemetry::DEFAULT_ENABLED` rules above remain strictly enforced).
 
 ### Why no `v` prefix?
 
 - WordPress.org SVN expects `tags/{version}/` to match `readme.txt` `Stable tag:` and `baton.php` `Version:` verbatim (e.g., `0.6.0`, not `v0.6.0`).
 - [`scripts/build-wordpress-org-release.sh`](../scripts/build-wordpress-org-release.sh), [`.github/workflows/release.yml`](../.github/workflows/release.yml), and [`.github/workflows/deploy.yml.example`](../.github/workflows/deploy.yml.example) (`10up/action-wordpress-plugin-deploy`) all use bare version strings.
-- `.github/workflows/release.yml` enforces that the pushed git tag matches `baton.php`'s `Version:` header and automatically marks `0.*` tags and any tag containing `-` as GitHub pre-releases.
+- `.github/workflows/release.yml` enforces that the pushed git tag matches `baton.php`'s `Version:` header, extracts the GitHub Release body from `readme.txt`, and publishes the release as `Latest` (`prerelease: false`, `make_latest: true`).
 
 > **Historical note:** Release `0.5.0` had a manually edited GitHub Release title (`v0.5.0-alpha`) on tag `0.5.0`. All releases from `0.5.1-alpha` onward use bare semver for both the git tag and the GitHub Release title.
 
@@ -63,7 +65,7 @@ Confirm all CI checks (`php-lint`, `js`, `phpunit` matrix) are passing on `main`
 
 #### Changelog style rules
 
-Keep `readme.txt` changelogs crisp and user-scannable (use `0.8.0-alpha` and `0.10.0-alpha` as style references):
+Keep `readme.txt` changelogs crisp and user-scannable — `readme.txt` is the single source of truth for both WordPress.org and GitHub Releases (use `0.8.0-alpha` and `0.10.0-alpha` as style references):
 
 - **One short, single-beat sentence per bullet** (roughly 8–15 words) stating *what* was added, changed, or fixed — not a recap of every PR detail.
 - **Give major features their own focused line** instead of tacking smaller additions onto the end with "and ...".
@@ -122,9 +124,10 @@ git push origin {version}
 ```
 
 Pushing the tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
-1. Verifies the pushed tag matches `baton.php` `Version:` (catching accidental `v` prefixes or version drift).
-2. Runs `composer install`, `npm ci`, `npm run build`, `npm run check`, and `npm run release:org -- --check`.
-3. Creates the GitHub Release titled `{version}`, attaches `baton-{version}.zip`, generates release notes, and sets the pre-release flag automatically for `0.*` or `-*` versions.
+1. Runs `composer install`, `npm ci`, and `npm run build`, then verifies the pushed tag matches `baton.php` `Version:` (catching accidental `v` prefixes or version drift).
+2. Extracts the GitHub Release body from `readme.txt` (`== Upgrade Notice ==` + `== Changelog ==` for `{version}`) plus the GitHub compare link (`Full Changelog`) via [`scripts/extract-release-notes.mjs`](../scripts/extract-release-notes.mjs), failing the workflow if `{version}` is missing from `== Changelog ==`. This keeps `readme.txt` as the single source of truth for both WordPress.org and GitHub Releases.
+3. Runs `npm run release:org -- --check` (which runs `npm run check` and builds `release/baton-{version}.zip`).
+4. Creates the GitHub Release titled `{version}` marked `Latest` (`prerelease: false`, `make_latest: true`), attaches `baton-{version}.zip`, and populates the release body from the extracted `readme.txt` notes.
 
 ### 6. Verify the GitHub Release
 
@@ -135,9 +138,9 @@ gh release view {version}
 
 Check that:
 - The **Release** workflow succeeded.
-- The GitHub Release title matches `{version}` (no `v` prefix) and has the expected pre-release status.
+- The GitHub Release title matches `{version}` (no `v` prefix) and is marked **Latest** (`prerelease: false`).
+- The GitHub Release body matches the `readme.txt` Upgrade Notice, `## What's Changed` changelog bullets, and `Full Changelog` compare link (no manual post-release edit needed).
 - `baton-{version}.zip` is attached.
-- Optionally polish the GitHub Release body (for example, adding a summary from `readme.txt` above the auto-generated PR list).
 
 ## WordPress.org SVN deployment
 
