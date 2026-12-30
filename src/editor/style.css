@@ -162,9 +162,10 @@ body.admin-bar .baton-studio {
 	display: inline-flex;
 }
 
-.baton-studio__run-btn.has-icon.has-text {
-	padding-right: 10px;
-	gap: 4px;
+.components-button.baton-studio__run-btn.has-icon.has-text {
+	padding-left: 6px;
+	padding-right: 12px;
+	gap: 2px;
 }
 
 /* ---- Main Workspace Body (Center + Right Inspector) ---- */
@@ -450,6 +451,14 @@ body.admin-bar .baton-studio {
 	padding-right: 2px;
 }
 
+.baton-palette-item__body {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+	flex: 1;
+}
+
 .baton-palette-item__label {
 	font-size: 12px;
 	font-weight: 500;
@@ -459,6 +468,10 @@ body.admin-bar .baton-studio {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	min-width: 0;
+}
+
+.baton-palette-item .baton-annotation-badges--mini {
+	gap: 3px;
 }
 
 .baton-canvas-palette__empty {
@@ -672,6 +685,10 @@ body.admin-bar .baton-studio {
 }
 
 .baton-freeform__edge-delete {
+	position: absolute;
+	left: calc(100% + 2px);
+	top: 50%;
+	transform: translateY(-50%);
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -687,6 +704,12 @@ body.admin-bar .baton-studio {
 	cursor: pointer;
 	opacity: 0;
 	transition: opacity 0.12s ease, background-color 0.12s ease;
+}
+
+.baton-freeform__edge-delete::before {
+	content: "";
+	position: absolute;
+	inset: -4px;
 }
 
 .baton-freeform__edge-delete:hover {

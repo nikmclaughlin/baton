@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	connectorSummary,
 	copyTextToClipboard,
 	formatStepInput,
 	handleScopedSelectAllKeyDown,
@@ -240,6 +241,66 @@ test( 'mappingRowLabel formats root scalar sentinel path as output value', () =>
 			{ target_selectable: true }
 		),
 		'output value → message'
+	);
+} );
+
+test( 'mappingRowLabel and connectorSummary preserve named targets on additionalProperties-only object abilities', () => {
+	const openObjectAbility = {
+		input_is_scalar: false,
+		target_selectable: false,
+		input_schema: { type: 'object', additionalProperties: true },
+	};
+	const scalarAbility = {
+		input_is_scalar: true,
+		target_selectable: false,
+	};
+	const unhydratedSummary = {
+		input_is_scalar: false,
+		hydrated: false,
+	};
+
+	// Named target on additionalProperties-only object renders cleanly instead of "entire input".
+	assert.equal(
+		mappingRowLabel(
+			{ path: 'text', target: 'left_branch' },
+			openObjectAbility
+		),
+		'text → left_branch'
+	);
+	assert.equal(
+		connectorSummary(
+			[
+				{ path: 'text', target: 'left_branch' },
+				{ path: 'status', target: 'right_branch' },
+			],
+			openObjectAbility
+		),
+		'text → left_branch, status → right_branch'
+	);
+
+	// Empty target on additionalProperties-only object still labels as "entire input".
+	assert.equal(
+		mappingRowLabel( { path: 'text', target: '' }, openObjectAbility ),
+		'text → entire input'
+	);
+
+	// Scalar abilities always target the entire input even if a stale target string is present.
+	assert.equal(
+		mappingRowLabel( { path: 'order.id', target: '' }, scalarAbility ),
+		'order.id → entire input'
+	);
+	assert.equal(
+		mappingRowLabel( { path: 'order.id', target: 'stale' }, scalarAbility ),
+		'order.id → entire input'
+	);
+
+	// Unhydrated object summaries (where target_selectable is omitted) preserve named targets.
+	assert.equal(
+		mappingRowLabel(
+			{ path: 'text', target: 'left_branch' },
+			unhydratedSummary
+		),
+		'text → left_branch'
 	);
 } );
 

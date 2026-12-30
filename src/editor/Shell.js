@@ -1685,11 +1685,14 @@ export default function EditorShell( {
 							disabled={ running || saving }
 							onClick={ () => runWorkflow() }
 						>
-							{ running && __( 'Running…', 'baton' ) }
-							{ ! running &&
-								isDirty &&
-								__( 'Save & Run', 'baton' ) }
-							{ ! running && ! isDirty && __( 'Run', 'baton' ) }
+							{ ( () => {
+								if ( running ) {
+									return __( 'Running…', 'baton' );
+								}
+								return isDirty
+									? __( 'Save & Run', 'baton' )
+									: __( 'Run', 'baton' );
+							} )() }
 						</Button>
 
 						<Button

@@ -129,19 +129,24 @@ export function IoChip( { label, sublabel, summary, isSingleValue, onClick } ) {
 /**
  * Compact safety-profile badges for declared ability annotations.
  *
- * @param {Object}      props                Component props.
- * @param {Object|null} props.ability        Catalog ability entry.
- * @param {string}      [props.variant]      Visual style: `'badge'` (default), `'chip'` (canvas node meta), or `'mini'` (compact).
- * @param {boolean}     [props.showExtended] Whether to include `Idempotent` and `Open-world` badges alongside `Read-only` / `Destructive`.
- * @param {boolean}     [props.inline]       When true, returns bare badge spans without a wrapper element (for embedding in an existing chip row).
+ * @param {Object}      props                 Component props.
+ * @param {Object|null} props.ability         Catalog ability entry.
+ * @param {string}      [props.variant]       Visual style: `'badge'` (default), `'chip'` (canvas node meta), or `'mini'` (compact).
+ * @param {boolean}     [props.showExtended]  Whether to include `Idempotent` and `Open-world` badges alongside `Read-only` / `Destructive`.
+ * @param {boolean}     [props.showOpenWorld] Whether to include `Open-world` alongside `Read-only` / `Destructive` (without `Idempotent`).
+ * @param {boolean}     [props.inline]        When true, returns bare badge spans without a wrapper element (for embedding in an existing chip row).
  */
 export function AbilityAnnotationBadges( {
 	ability,
 	variant = 'badge',
 	showExtended = false,
+	showOpenWorld = false,
 	inline = false,
 } ) {
-	const keys = getAbilitySafetyBadgeKeys( ability, { showExtended } );
+	const keys = getAbilitySafetyBadgeKeys( ability, {
+		showExtended,
+		showOpenWorld,
+	} );
 	if ( ! keys.length ) {
 		return null;
 	}
