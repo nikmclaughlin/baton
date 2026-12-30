@@ -1281,4 +1281,88 @@ class Test_Loop_Containers extends WP_UnitTestCase {
 			array_keys( $pruned )
 		);
 	}
+
+	/**
+	 * Wiring a specific inner step to `loop_output` returns that step's output
+	 * directly in `results` even when a downstream side-effect step (e.g.
+	 * `baton/log`) also runs inside the loop, and schema inference matches it.
+	 */
+	public function test_explicit_loop_output_edge_returns_selected_step_and_ignores_side_effects(): void {
+		$definition = Baton_Workflow_CPT::sanitize_definition(
+			array(
+				'steps' => array(
+					array(
+						'id'    => 'loop_query',
+						'type'  => 'loop',
+						'loop'  => array(
+							'source' => 'static',
+							'static' => array( 101, 202 ),
+						),
+						'steps' => array(
+							array(
+								'id'             => 'inner_process',
+								'ability'        => 'baton-test/process-order',
+								'input'          => array(),
+								'input_mappings' => array(
+									array(
+										'source' => 'loop',
+										'path'   => 'item',
+										'target' => 'order_id',
+									),
+								),
+							),
+							array(
+								'id'      => 'inner_log',
+								'ability' => 'baton/log',
+								'input'   => array(
+									'message' => 'Processed {{previous.processed_id}}',
+								),
+							),
+						),
+						'edges' => array(
+							array(
+								'source' => 'loop',
+								'target' => 'inner_process',
+							),
+							array(
+								'source' => 'inner_process',
+								'target' => 'inner_log',
+							),
+							array(
+								'source' => 'inner_process',
+								'target' => 'loop_output',
+							),
+						),
+					),
+				),
+			)
+		);
+
+		$report = Baton_Workflow_Runner::run( $definition, 55 );
+		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
+
+		$output = $report['steps'][0]['output'];
+		$this->assertSame( 2, $output['input_count'] );
+		$this->assertSame( 2, $output['iteration_count'] );
+		$this->assertSame( 2, $output['results_count'] );
+		// Results come from `inner_process` (not `inner_log`), while `inner_log` still ran twice.
+		$this->assertSame( 101, $output['results'][0]['processed_id'] );
+		$this->assertSame( 202, $output['results'][1]['processed_id'] );
+		$this->assertCount( 2, Baton_Saved_Values::rows_for_workflow( 55 ) );
+
+		// Output schema inference mirrors the explicit `loop_output` source (`process-order`).
+		$post_id = self::factory()->post->create(
+			array(
+				'post_type'   => Baton_Workflow_CPT::POST_TYPE,
+				'post_status' => 'draft',
+				'post_title'  => 'Explicit Loop Output Schema',
+			)
+		);
+		Baton_Workflow_CPT::save_definition( $post_id, $definition );
+
+		$schema = Baton_Workflow_Abilities::get_output_schema( $post_id );
+		$this->assertArrayHasKey( 'processed_id', $schema['properties']['results']['items']['properties'] ?? array() );
+		$this->assertArrayNotHasKey( 'logged', $schema['properties']['results']['items']['properties'] ?? array() );
+		wp_delete_post( $post_id, true );
+	}
 }

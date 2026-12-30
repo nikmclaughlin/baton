@@ -51,6 +51,7 @@ import {
 	pruneOrphanedMappings,
 	resolveLayout,
 	resolveStepNodeIds,
+	topologicalSortSteps,
 	wouldCreateCycle,
 } from './graph';
 import {
@@ -74,6 +75,124 @@ import {
 
 const INTERACTIVE_SELECTOR =
 	'button, input, select, textarea, label, a[href], [data-port], [data-no-drag]';
+
+const LOOP_MIN_WIDTH = 340;
+const LOOP_MIN_HEIGHT = 240;
+const LOOP_HEADER_HEIGHT = 76;
+const LOOP_FOOTER_HEIGHT = 40;
+const LOOP_PAD_X = 36;
+const LOOP_PAD_TOP = 54;
+const LOOP_PAD_BOTTOM = 54;
+const LOOP_EJECT_MARGIN = 48;
+
+const LOOP_ENTRY_PREFIX = 'loop-entry|';
+const LOOP_EXIT_PREFIX = 'loop-exit|';
+
+function isLoopEntryNode( nodeId ) {
+	return typeof nodeId === 'string' && nodeId.startsWith( LOOP_ENTRY_PREFIX );
+}
+
+function isLoopExitNode( nodeId ) {
+	return typeof nodeId === 'string' && nodeId.startsWith( LOOP_EXIT_PREFIX );
+}
+
+function getLoopPortContainerId( nodeId ) {
+	if ( isLoopEntryNode( nodeId ) ) {
+		return nodeId.slice( LOOP_ENTRY_PREFIX.length );
+	}
+	if ( isLoopExitNode( nodeId ) ) {
+		return nodeId.slice( LOOP_EXIT_PREFIX.length );
+	}
+	return '';
+}
+
+function makeInnerEdgeKey( containerId, edgeId ) {
+	return `inner::${ containerId }::${ edgeId }`;
+}
+
+function parseInnerEdgeKey( key ) {
+	if ( typeof key !== 'string' || ! key.startsWith( 'inner::' ) ) {
+		return null;
+	}
+	const rest = key.slice( 'inner::'.length );
+	const sep = rest.indexOf( '::' );
+	if ( sep <= 0 ) {
+		return null;
+	}
+	return {
+		containerId: rest.slice( 0, sep ),
+		edgeId: rest.slice( sep + 2 ),
+	};
+}
+
+function computeContainerRects(
+	containerMetaById,
+	positions,
+	nodeSizes,
+	movedKeySet = null,
+	moveDraft = null
+) {
+	const rects = new Map();
+	containerMetaById.forEach( ( meta, cId ) => {
+		const cMoved = Boolean( movedKeySet?.has( cId ) );
+		const cDx = cMoved && moveDraft ? moveDraft.dx : 0;
+		const cDy = cMoved && moveDraft ? moveDraft.dy : 0;
+		const cBase = positions[ cId ] || { x: 40, y: 40 };
+
+		if ( meta.innerIds.length === 0 ) {
+			rects.set( cId, {
+				x: cBase.x + cDx,
+				y: cBase.y + cDy,
+				width: LOOP_MIN_WIDTH,
+				height: LOOP_MIN_HEIGHT,
+			} );
+			return;
+		}
+
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+
+		meta.innerIds.forEach( ( innerId, idx ) => {
+			const iBase = positions[ innerId ] || {
+				x: cBase.x + LOOP_PAD_X,
+				y:
+					cBase.y +
+					LOOP_HEADER_HEIGHT +
+					LOOP_PAD_TOP +
+					idx * ( DEFAULT_NODE_HEIGHT + 72 ),
+			};
+			const iMoved = Boolean( movedKeySet?.has( innerId ) );
+			const iX = iBase.x + ( iMoved && moveDraft ? moveDraft.dx : 0 );
+			const iY = iBase.y + ( iMoved && moveDraft ? moveDraft.dy : 0 );
+			const sz = getNodeSize( nodeSizes, innerId );
+			minX = Math.min( minX, iX );
+			maxX = Math.max( maxX, iX + sz.width );
+			minY = Math.min( minY, iY );
+			maxY = Math.max( maxY, iY + sz.height );
+		} );
+
+		const rawW = maxX - minX + LOOP_PAD_X * 2;
+		const rawH =
+			maxY -
+			minY +
+			LOOP_HEADER_HEIGHT +
+			LOOP_PAD_TOP +
+			LOOP_PAD_BOTTOM +
+			LOOP_FOOTER_HEIGHT;
+		const width = Math.max( LOOP_MIN_WIDTH, rawW );
+		const height = Math.max( LOOP_MIN_HEIGHT, rawH );
+		let x = minX - LOOP_PAD_X;
+		if ( rawW < LOOP_MIN_WIDTH ) {
+			x -= ( LOOP_MIN_WIDTH - rawW ) / 2;
+		}
+		const y = minY - LOOP_HEADER_HEIGHT - LOOP_PAD_TOP;
+
+		rects.set( cId, { x, y, width, height } );
+	} );
+	return rects;
+}
 
 function isTypingTarget( target ) {
 	if ( ! target || ! target.closest ) {
@@ -379,6 +498,7 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 	firstMissingPath,
 	missingPathsStr,
 	loopMismatchKind,
+	isLoopOutput = false,
 	nodeRef,
 	registerPort,
 	onNodePointerDown,
@@ -389,7 +509,6 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 	onPortClick,
 } ) {
 	const hasInput = hasStaticInput( step.input );
-	const hasLoop = Boolean( step.loop?.field );
 	const filterCount = ( step.input_mappings || [] ).length;
 	const hasMissing = missingCount > 0;
 	const hasLoopMismatch = Boolean( loopMismatchKind );
@@ -504,7 +623,7 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 			) }
 
 			{ ( hasAnnotationBadge ||
-				hasLoop ||
+				isLoopOutput ||
 				hasInput ||
 				filterCount > 0 ||
 				hasMissing ||
@@ -546,9 +665,9 @@ const CanvasStepNode = memo( function CanvasStepNodeInner( {
 							{ __( 'Update for loop', 'baton' ) }
 						</span>
 					) }
-					{ hasLoop && (
+					{ isLoopOutput && (
 						<span className="baton-compact-node__chip baton-compact-node__chip--loop">
-							{ __( '↻ Loop', 'baton' ) }
+							{ __( 'Loop output', 'baton' ) }
 						</span>
 					) }
 					{ hasInput && (
@@ -603,19 +722,20 @@ function formatCanvasLoopSource( loopCfg ) {
 	return loopCfg.path || '$';
 }
 
-const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
+const CanvasLoopFrame = memo( function CanvasLoopFrameInner( {
 	nodeId,
 	stepIndex,
 	step,
-	abilities,
-	baseX,
-	baseY,
-	dragDx,
-	dragDy,
+	rect,
+	innerCount,
+	explicitOutputCount,
 	isSelected,
 	isDragging,
+	isDropTarget,
 	inRole,
 	outRole,
+	innerEntryRole,
+	innerExitRole,
 	runStep,
 	nodeRef,
 	registerPort,
@@ -625,24 +745,8 @@ const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
 	onPortPointerDown,
 	onPortKeyDown,
 	onPortClick,
-	onSelectInnerStep,
-	onSelectInnerEdge,
 	onAddInnerStep,
-	onRemoveInnerStep,
 } ) {
-	const innerSteps = useMemo(
-		() => ( Array.isArray( step?.steps ) ? step.steps : [] ),
-		[ step?.steps ]
-	);
-	const innerNodeIds = useMemo(
-		() => resolveStepNodeIds( innerSteps ),
-		[ innerSteps ]
-	);
-	const innerEdges = useMemo(
-		() => normalizeEdges( step?.edges, innerNodeIds, 'loop' ),
-		[ step?.edges, innerNodeIds ]
-	);
-
 	const title =
 		step?.label ||
 		sprintf(
@@ -653,7 +757,7 @@ const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
 	const sourceLabel = formatCanvasLoopSource( step?.loop );
 
 	return (
-		// eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Canvas node handles drag/selection/keyboard nudging
+		// eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Freeform canvas Loop Container frame handles drag/selection/keyboard nudging
 		<div
 			ref={ nodeRef }
 			data-node-id={ nodeId }
@@ -663,15 +767,18 @@ const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
 				/* translators: 1: loop title, 2: inner step count */
 				__( '%1$s loop container (%2$d steps)', 'baton' ),
 				title,
-				innerSteps.length
+				innerCount
 			) }
-			className={ `baton-freeform__node baton-loop-node${
+			className={ `baton-freeform__node baton-loop-frame${
 				isSelected ? ' is-selected' : ''
-			}${ isDragging ? ' is-dragging' : '' }` }
+			}${ isDragging ? ' is-dragging' : '' }${
+				isDropTarget ? ' is-drop-target' : ''
+			}` }
 			style={ {
-				transform: `translate3d(${ baseX + dragDx }px, ${
-					baseY + dragDy
-				}px, 0)`,
+				left: `${ rect.x }px`,
+				top: `${ rect.y }px`,
+				width: `${ rect.width }px`,
+				height: `${ rect.height }px`,
 			} }
 			onPointerDown={ ( event ) => onNodePointerDown( event, nodeId ) }
 			onDoubleClick={ () => onRequestInspector?.() }
@@ -692,180 +799,99 @@ const CanvasLoopNode = memo( function CanvasLoopNodeInner( {
 				onClick={ onPortClick }
 			/>
 
-			<div className="baton-loop-node__header">
-				<div className="baton-loop-node__title-row">
+			<div className="baton-loop-frame__header">
+				<div className="baton-loop-frame__title-row">
 					<span className="baton-loop-node__badge">
 						{ __( '↻ Loop', 'baton' ) }
 					</span>
 					<strong className="baton-loop-node__title">
 						{ title }
 					</strong>
-					{ runStep && <RunBadge runStep={ runStep } /> }
-				</div>
-				<div className="baton-loop-node__meta">
 					<span className="baton-compact-node__chip baton-compact-node__chip--loop">
 						{ sourceLabel }
 					</span>
-					<span className="baton-compact-node__chip">
-						{ sprintf(
-							/* translators: %d: number of inner steps */
-							_n(
-								'%d step',
-								'%d steps',
-								innerSteps.length,
-								'baton'
-							),
-							innerSteps.length
-						) }
+					{ runStep && <RunBadge runStep={ runStep } /> }
+					<button
+						type="button"
+						className="baton-loop-frame__add-btn"
+						data-no-drag="1"
+						onClick={ ( event ) => {
+							event.stopPropagation();
+							onAddInnerStep?.( stepIndex );
+						} }
+					>
+						{ __( '+ Add step', 'baton' ) }
+					</button>
+				</div>
+
+				<div className="baton-loop-frame__entry-bar">
+					<span className="baton-loop-frame__port-label">
+						<code>loop.item</code>
+						<span>
+							{ __( 'drag wire to inner steps', 'baton' ) }
+						</span>
 					</span>
+					<PortHandle
+						portKey={ `${ LOOP_ENTRY_PREFIX }${ nodeId }:out` }
+						side="out"
+						label={ sprintf(
+							/* translators: %s: loop title */
+							__( '%s loop item entry port', 'baton' ),
+							title
+						) }
+						roleState={ innerEntryRole }
+						registerPort={ registerPort }
+						onPointerDown={ onPortPointerDown }
+						onKeyDown={ onPortKeyDown }
+						onClick={ onPortClick }
+					/>
 				</div>
 			</div>
 
-			<div className="baton-loop-node__body" data-no-drag="1">
-				<div className="baton-loop-node__entry">
-					<code>loop.item</code>
-					<span>{ __( 'per item', 'baton' ) }</span>
+			{ innerCount === 0 && (
+				<div className="baton-loop-frame__empty">
+					{ __(
+						'Drag steps from the canvas or palette here, or click + Add step',
+						'baton'
+					) }
 				</div>
+			) }
 
-				{ innerSteps.length === 0 ? (
-					<div className="baton-loop-node__empty">
-						{ __( 'Drop or add a step inside', 'baton' ) }
-					</div>
-				) : (
-					<div className="baton-loop-node__inner-list">
-						{ innerSteps.map( ( innerStep, innerIdx ) => {
-							const innerId = innerNodeIds[ innerIdx ];
-							const innerAbility = getAbility(
-								abilities,
-								innerStep?.ability
-							);
-							const incomingForInner = innerEdges.filter(
-								( e ) => e.target === innerId
-							);
-							const edgeSource =
-								innerIdx === 0
-									? 'loop'
-									: innerNodeIds[ innerIdx - 1 ] || 'loop';
-							const scopedMappings = mappingsForEdge(
-								innerStep?.input_mappings,
-								edgeSource,
-								innerIdx,
-								innerNodeIds,
-								incomingForInner,
-								'loop'
-							);
-							const filterLabel = connectorSummary(
-								scopedMappings,
-								innerAbility
-							);
-
-							return (
-								<div
-									key={ innerId || `inner-${ innerIdx }` }
-									className="baton-loop-node__inner-slot"
-								>
-									<button
-										type="button"
-										className={ `baton-loop-node__filter-chip${
-											filterLabel ? ' is-configured' : ''
-										}` }
-										onClick={ ( event ) => {
-											event.stopPropagation();
-											onSelectInnerEdge?.( {
-												type: 'innerEdge',
-												containerIndex: stepIndex,
-												edgeId: `edge-${ edgeSource }-to-${ innerId }`,
-												source: edgeSource,
-												target: innerId,
-												targetStepIndex: innerIdx,
-											} );
-										} }
-									>
-										{ filterLabel ||
-											__( '+ Data filter', 'baton' ) }
-									</button>
-
-									<div
-										className="baton-loop-node__inner-card"
-										role="button"
-										tabIndex={ 0 }
-										onClick={ ( event ) => {
-											event.stopPropagation();
-											onSelectInnerStep?.(
-												stepIndex,
-												innerIdx
-											);
-										} }
-										onKeyDown={ ( event ) => {
-											if (
-												event.key === 'Enter' ||
-												event.key === ' '
-											) {
-												event.preventDefault();
-												event.stopPropagation();
-												onSelectInnerStep?.(
-													stepIndex,
-													innerIdx
-												);
-											}
-										} }
-									>
-										<div className="baton-loop-node__inner-card-head">
-											<span className="baton-loop-node__inner-index">
-												{ innerIdx + 1 }
-											</span>
-											<span className="baton-loop-node__inner-title">
-												{ innerAbility?.label ||
-													innerStep?.ability ||
-													__(
-														'Choose an ability',
-														'baton'
-													) }
-											</span>
-											<button
-												type="button"
-												className="baton-loop-node__inner-remove"
-												aria-label={ __(
-													'Remove inner step',
-													'baton'
-												) }
-												title={ __(
-													'Remove step from loop',
-													'baton'
-												) }
-												onClick={ ( event ) => {
-													event.stopPropagation();
-													onRemoveInnerStep?.(
-														stepIndex,
-														innerIdx
-													);
-												} }
-											>
-												×
-											</button>
-										</div>
-										{ innerAbility?.slug && (
-											<div className="baton-loop-node__inner-slug">
-												{ innerAbility.slug }
-											</div>
-										) }
-									</div>
-								</div>
-							);
-						} ) }
-					</div>
-				) }
-
-				<button
-					type="button"
-					className="baton-loop-node__add-btn"
-					onClick={ ( event ) => {
-						event.stopPropagation();
-						onAddInnerStep?.( stepIndex );
-					} }
-				>
-					{ __( '+ Add step', 'baton' ) }
-				</button>
+			<div className="baton-loop-frame__footer">
+				<PortHandle
+					portKey={ `${ LOOP_EXIT_PREFIX }${ nodeId }:in` }
+					side="in"
+					label={ sprintf(
+						/* translators: %s: loop title */
+						__( '%s loop result output port', 'baton' ),
+						title
+					) }
+					roleState={ innerExitRole }
+					registerPort={ registerPort }
+					onPointerDown={ onPortPointerDown }
+					onKeyDown={ onPortKeyDown }
+					onClick={ onPortClick }
+				/>
+				<span className="baton-loop-frame__port-label">
+					<code>results</code>
+					<span>
+						{ explicitOutputCount > 0
+							? sprintf(
+									/* translators: %d: number of wired output steps */
+									_n(
+										'%d step wired to output',
+										'%d steps wired to output',
+										explicitOutputCount,
+										'baton'
+									),
+									explicitOutputCount
+								)
+							: __(
+									'automatic (end steps) — or wire a step here',
+									'baton'
+								) }
+					</span>
+				</span>
 			</div>
 
 			<PortHandle
@@ -1153,10 +1179,62 @@ function NodeView( {
 		[ steps, edges, abilities ]
 	);
 	const stepNodeIds = workflowIndex.stepNodeIds;
-	const allNodeIds = useMemo(
-		() => [ 'input', ...stepNodeIds ],
-		[ stepNodeIds ]
-	);
+
+	// Index every Loop Container's inner sub-DAG and every inner step for O(1)
+	// canvas layout, scoped wiring, selection, and drag-to-adopt/eject.
+	const { containerMetaById, innerMetaById, allNodeIds } = useMemo( () => {
+		const cMap = new Map();
+		const iMap = new Map();
+		const allIds = [ 'input', ...stepNodeIds ];
+		const reserved = [ ...stepNodeIds ];
+
+		steps.forEach( ( step, cIdx ) => {
+			if ( ! isLoopContainer( step ) ) {
+				return;
+			}
+			const cId = stepNodeIds[ cIdx ];
+			const innerSteps = Array.isArray( step.steps ) ? step.steps : [];
+			const innerIds = resolveStepNodeIds( innerSteps, reserved );
+			innerIds.forEach( ( id ) => {
+				reserved.push( id );
+				allIds.push( id );
+			} );
+			const innerEdges = normalizeEdges( step.edges, innerIds, 'loop' );
+			const innerGraph = topologicalSortSteps(
+				innerIds,
+				innerEdges,
+				'loop'
+			);
+			const explicitOutputSet = new Set( innerGraph.outputSources || [] );
+			cMap.set( cId, {
+				containerIndex: cIdx,
+				containerId: cId,
+				container: step,
+				innerSteps,
+				innerIds,
+				innerEdges,
+				innerGraph,
+				explicitOutputSet,
+			} );
+			innerSteps.forEach( ( innerStep, iIdx ) => {
+				const innerId = innerIds[ iIdx ];
+				iMap.set( innerId, {
+					containerIndex: cIdx,
+					containerId: cId,
+					container: step,
+					innerIndex: iIdx,
+					innerId,
+					step: innerStep,
+				} );
+			} );
+		} );
+
+		return {
+			containerMetaById: cMap,
+			innerMetaById: iMap,
+			allNodeIds: allIds,
+		};
+	}, [ steps, stepNodeIds ] );
 
 	const [ positions, setPositions ] = useState( () => {
 		const hasSaved =
@@ -1166,7 +1244,8 @@ function NodeView( {
 		if ( hasSaved ) {
 			return resolveLayout( steps, savedLayout );
 		}
-		return autoArrangeGraph( [ 'input', ...stepNodeIds ], edges, {} );
+		const base = autoArrangeGraph( [ 'input', ...stepNodeIds ], edges, {} );
+		return resolveLayout( steps, base );
 	} );
 
 	const [ nodeSizes, setNodeSizes ] = useState( {} );
@@ -1198,11 +1277,26 @@ function NodeView( {
 	const paletteDragCleanupRef = useRef( null );
 	const hasFittedRef = useRef( false );
 
+	const baseContainerRects = useMemo(
+		() =>
+			computeContainerRects(
+				containerMetaById,
+				positions,
+				nodeSizes,
+				null,
+				null
+			),
+		[ containerMetaById, positions, nodeSizes ]
+	);
+
 	const latestRef = useRef( {} );
 	latestRef.current = {
 		steps,
 		stepNodeIds,
 		allNodeIds,
+		containerMetaById,
+		innerMetaById,
+		baseContainerRects,
 		positions,
 		edges,
 		nodeSizes,
@@ -1211,6 +1305,7 @@ function NodeView( {
 		abilities,
 		onCycleBlocked,
 		onAddInnerStep,
+		onRemoveInnerStep,
 	};
 
 	const undoStackRef = useRef( null );
@@ -1285,20 +1380,49 @@ function NodeView( {
 		}
 		let next = null;
 		if ( selectedEdgeId ) {
-			const edge = edges.find( ( e ) => e.id === selectedEdgeId );
-			if ( edge ) {
-				next = {
-					type: 'edge',
-					edgeId: edge.id,
-					source: edge.source,
-					target: edge.target,
-					targetStepIndex: stepNodeIds.indexOf( edge.target ),
-				};
+			const parsedInner = parseInnerEdgeKey( selectedEdgeId );
+			if ( parsedInner ) {
+				const cMeta = containerMetaById.get( parsedInner.containerId );
+				const edge = cMeta?.innerEdges.find(
+					( e ) => e.id === parsedInner.edgeId
+				);
+				if ( cMeta && edge ) {
+					next = {
+						type: 'innerEdge',
+						containerIndex: cMeta.containerIndex,
+						edgeId: edge.id,
+						source: edge.source,
+						target: edge.target,
+						targetStepIndex:
+							edge.target === 'loop_output'
+								? -1
+								: cMeta.innerIds.indexOf( edge.target ),
+					};
+				}
+			} else {
+				const edge = edges.find( ( e ) => e.id === selectedEdgeId );
+				if ( edge ) {
+					next = {
+						type: 'edge',
+						edgeId: edge.id,
+						source: edge.source,
+						target: edge.target,
+						targetStepIndex: stepNodeIds.indexOf( edge.target ),
+					};
+				}
 			}
 		} else if ( selectedIds.length === 1 ) {
 			const id = selectedIds[ 0 ];
 			if ( 'input' === id ) {
 				next = { type: 'input', nodeId: 'input' };
+			} else if ( innerMetaById.has( id ) ) {
+				const iMeta = innerMetaById.get( id );
+				next = {
+					type: 'innerStep',
+					containerIndex: iMeta.containerIndex,
+					innerIndex: iMeta.innerIndex,
+					nodeId: id,
+				};
 			} else {
 				const stepIndex = stepNodeIds.indexOf( id );
 				if ( stepIndex >= 0 ) {
@@ -1312,10 +1436,29 @@ function NodeView( {
 		}
 		lastEmittedSelRef.current = key;
 		onSelectionChange( next );
-	}, [ selectedIds, selectedEdgeId, edges, stepNodeIds, onSelectionChange ] );
+	}, [
+		selectedIds,
+		selectedEdgeId,
+		edges,
+		stepNodeIds,
+		containerMetaById,
+		innerMetaById,
+		onSelectionChange,
+	] );
 
 	const engineRef = useRef( null );
 	if ( ! engineRef.current ) {
+		const scopeOfPortNode = ( nodeId ) => {
+			if ( isLoopEntryNode( nodeId ) || isLoopExitNode( nodeId ) ) {
+				return getLoopPortContainerId( nodeId );
+			}
+			const iMeta = latestRef.current.innerMetaById?.get( nodeId );
+			if ( iMeta ) {
+				return iMeta.containerId;
+			}
+			return 'outer';
+		};
+
 		engineRef.current = createCanvasEngine( {
 			initialViewport: { x: 48, y: 32, zoom: 1 },
 			initialPositions: positions,
@@ -1325,17 +1468,53 @@ function NodeView( {
 			getSelectedIds: () => latestRef.current.selectedIds,
 			getMoveGroup: ( key ) => {
 				const sel = latestRef.current.selectedIds;
-				return sel.includes( key ) ? sel : [ key ];
+				const base = sel.includes( key ) ? [ ...sel ] : [ key ];
+				const expanded = new Set( base );
+				base.forEach( ( id ) => {
+					const cMeta =
+						latestRef.current.containerMetaById?.get( id );
+					if ( cMeta ) {
+						cMeta.innerIds.forEach( ( innerId ) =>
+							expanded.add( innerId )
+						);
+					}
+				} );
+				return Array.from( expanded );
 			},
 			getNodeLabel: ( key ) => {
 				if ( 'input' === key ) {
 					return __( 'Workflow input', 'baton' );
+				}
+				const iMeta = latestRef.current.innerMetaById?.get( key );
+				if ( iMeta ) {
+					const ability = getAbility(
+						latestRef.current.abilities,
+						iMeta.step?.ability
+					);
+					return (
+						ability?.label ||
+						sprintf(
+							/* translators: %d: 1-based inner step number */
+							__( 'Loop Step %d', 'baton' ),
+							iMeta.innerIndex + 1
+						)
+					);
 				}
 				const idx = latestRef.current.stepNodeIds.indexOf( key );
 				if ( idx < 0 ) {
 					return key;
 				}
 				const step = latestRef.current.steps[ idx ];
+				if ( isLoopContainer( step ) ) {
+					return (
+						step.label ||
+						sprintf(
+							/* translators: %d: 1-based step number */
+							__( 'Loop %d', 'baton' ),
+							idx + 1
+						)
+					);
+				}
 				const ability = getAbility(
 					latestRef.current.abilities,
 					step?.ability
@@ -1353,6 +1532,12 @@ function NodeView( {
 				const parsed = parsePortKey( portKey );
 				if ( ! parsed ) {
 					return portKey;
+				}
+				if ( isLoopEntryNode( parsed.nodeId ) ) {
+					return __( 'Loop item entry port', 'baton' );
+				}
+				if ( isLoopExitNode( parsed.nodeId ) ) {
+					return __( 'Loop result output port', 'baton' );
 				}
 				const sideLabel =
 					'in' === parsed.side
@@ -1382,6 +1567,52 @@ function NodeView( {
 				if ( ! normalized || 'input' === normalized.target ) {
 					return false;
 				}
+				const srcScope = scopeOfPortNode( normalized.source );
+				const tgtScope = scopeOfPortNode( normalized.target );
+				if ( srcScope !== tgtScope ) {
+					return false;
+				}
+
+				if ( 'outer' !== srcScope ) {
+					if (
+						isLoopExitNode( normalized.source ) ||
+						isLoopEntryNode( normalized.target )
+					) {
+						return false;
+					}
+					if (
+						isLoopEntryNode( normalized.source ) &&
+						isLoopExitNode( normalized.target )
+					) {
+						return false;
+					}
+					const cMeta =
+						latestRef.current.containerMetaById?.get( srcScope );
+					if ( ! cMeta ) {
+						return false;
+					}
+					const mappedSrc = isLoopEntryNode( normalized.source )
+						? 'loop'
+						: normalized.source;
+					const mappedTgt = isLoopExitNode( normalized.target )
+						? 'loop_output'
+						: normalized.target;
+					if (
+						cMeta.innerEdges.some(
+							( e ) =>
+								e.source === mappedSrc && e.target === mappedTgt
+						)
+					) {
+						return false;
+					}
+					return ! wouldCreateCycle(
+						cMeta.innerEdges,
+						mappedSrc,
+						mappedTgt,
+						'loop'
+					);
+				}
+
 				const curEdges = latestRef.current.edges;
 				let cache = connectCycleCacheRef.current;
 				if ( cache.fromKey !== fromKey || cache.edges !== curEdges ) {
@@ -1425,6 +1656,49 @@ function NodeView( {
 				if ( ! normalized || 'input' === normalized.target ) {
 					return false;
 				}
+				const srcScope = scopeOfPortNode( normalized.source );
+				const tgtScope = scopeOfPortNode( normalized.target );
+				if ( srcScope !== tgtScope ) {
+					return false;
+				}
+
+				if ( 'outer' !== srcScope ) {
+					const cMeta =
+						latestRef.current.containerMetaById?.get( srcScope );
+					if ( ! cMeta ) {
+						return false;
+					}
+					const mappedSrc = isLoopEntryNode( normalized.source )
+						? 'loop'
+						: normalized.source;
+					const mappedTgt = isLoopExitNode( normalized.target )
+						? 'loop_output'
+						: normalized.target;
+					const newEdge = {
+						id: `edge-${ mappedSrc }-to-${ mappedTgt }`,
+						source: mappedSrc,
+						target: mappedTgt,
+					};
+					const nextInnerEdges = [ ...cMeta.innerEdges, newEdge ];
+					const nextSteps = latestRef.current.steps.map(
+						( s, idx ) =>
+							idx === cMeta.containerIndex
+								? { ...s, edges: nextInnerEdges }
+								: s
+					);
+					setSteps( nextSteps );
+					setSelectedEdgeId(
+						makeInnerEdgeKey( srcScope, newEdge.id )
+					);
+					setSelectedIds( [] );
+					recordHistory( {
+						steps: nextSteps,
+						positions: latestRef.current.positions,
+						edges: latestRef.current.edges,
+					} );
+					return true;
+				}
+
 				const newEdge = {
 					id: `edge-${ normalized.source }-to-${ normalized.target }`,
 					source: normalized.source,
@@ -1442,6 +1716,325 @@ function NodeView( {
 				return true;
 			},
 			onPositionsCommit: ( nextPositions, details ) => {
+				if (
+					'move-key' !== details?.reason &&
+					Array.isArray( details?.keys ) &&
+					details.keys.length > 0
+				) {
+					const curSteps = latestRef.current.steps;
+					const curIds = latestRef.current.stepNodeIds;
+					const curEdges = latestRef.current.edges;
+					const curSizes = latestRef.current.nodeSizes;
+					const curRects = latestRef.current.baseContainerRects;
+					const curCMap = latestRef.current.containerMetaById;
+					const curIMap = latestRef.current.innerMetaById;
+
+					const draggedKeys = details.keys;
+					const draggingAnyContainer = draggedKeys.some( ( k ) =>
+						curCMap.has( k )
+					);
+
+					if ( ! draggingAnyContainer ) {
+						let workingSteps = curSteps;
+						let workingEdges = curEdges;
+						let mutated = false;
+
+						const findContainerAtPoint = ( cx, cy ) => {
+							for ( const [ cId, rect ] of curRects.entries() ) {
+								if (
+									cx >= rect.x &&
+									cx <= rect.x + rect.width &&
+									cy >= rect.y &&
+									cy <= rect.y + rect.height
+								) {
+									return cId;
+								}
+							}
+							return null;
+						};
+
+						draggedKeys.forEach( ( draggedId ) => {
+							if ( 'input' === draggedId ) {
+								return;
+							}
+							const dropPos = nextPositions[ draggedId ];
+							if ( ! dropPos ) {
+								return;
+							}
+							const sz = getNodeSize( curSizes, draggedId );
+							const cx = dropPos.x + sz.width / 2;
+							const cy = dropPos.y + sz.height / 2;
+
+							const outerIdx = curIds.indexOf( draggedId );
+							if (
+								outerIdx >= 0 &&
+								! isLoopContainer( curSteps[ outerIdx ] )
+							) {
+								const targetCId = findContainerAtPoint(
+									cx,
+									cy
+								);
+								if ( ! targetCId ) {
+									return;
+								}
+								const movedStep = {
+									...curSteps[ outerIdx ],
+									id: draggedId,
+									input_mappings: [],
+								};
+								workingEdges = workingEdges.filter(
+									( e ) =>
+										e.source !== draggedId &&
+										e.target !== draggedId
+								);
+								workingSteps = workingSteps
+									.filter( ( s ) => s?.id !== draggedId )
+									.map( ( s ) => {
+										if (
+											s?.id !== targetCId ||
+											! isLoopContainer( s )
+										) {
+											return s;
+										}
+										const existingInner = Array.isArray(
+											s.steps
+										)
+											? s.steps
+											: [];
+										const existingIds =
+											resolveStepNodeIds( existingInner );
+										const existingEdges = normalizeEdges(
+											s.edges,
+											existingIds,
+											'loop'
+										);
+										const nextInnerEdges =
+											existingInner.length === 0
+												? [
+														{
+															id: `edge-loop-to-${ draggedId }`,
+															source: 'loop',
+															target: draggedId,
+														},
+													]
+												: existingEdges;
+										return {
+											...s,
+											steps: [
+												...existingInner,
+												movedStep,
+											],
+											edges: nextInnerEdges,
+										};
+									} );
+								mutated = true;
+								announce(
+									__(
+										'Moved step into Loop Container.',
+										'baton'
+									)
+								);
+								return;
+							}
+
+							const iMeta = curIMap.get( draggedId );
+							if ( iMeta ) {
+								const ownRect = curRects.get(
+									iMeta.containerId
+								);
+								const insideOwnWithGrace =
+									ownRect &&
+									cx >= ownRect.x - LOOP_EJECT_MARGIN &&
+									cx <=
+										ownRect.x +
+											ownRect.width +
+											LOOP_EJECT_MARGIN &&
+									cy >= ownRect.y - LOOP_EJECT_MARGIN &&
+									cy <=
+										ownRect.y +
+											ownRect.height +
+											LOOP_EJECT_MARGIN;
+								const otherCId = findContainerAtPoint( cx, cy );
+
+								if (
+									otherCId &&
+									otherCId !== iMeta.containerId
+								) {
+									const movedStep = {
+										...iMeta.step,
+										id: draggedId,
+										input_mappings: [],
+									};
+									workingSteps = workingSteps.map( ( s ) => {
+										if (
+											s?.id === iMeta.containerId &&
+											isLoopContainer( s )
+										) {
+											const keptInner = (
+												s.steps || []
+											).filter(
+												( inner ) =>
+													inner?.id !== draggedId
+											);
+											const keptIds =
+												resolveStepNodeIds( keptInner );
+											const nextEdges = normalizeEdges(
+												s.edges,
+												resolveStepNodeIds(
+													s.steps || []
+												),
+												'loop'
+											).filter(
+												( e ) =>
+													e.source !== draggedId &&
+													e.target !== draggedId
+											);
+											return {
+												...s,
+												steps: pruneOrphanedMappings(
+													keptInner,
+													keptIds,
+													nextEdges,
+													'loop',
+													new Set( [
+														'input',
+														'loop',
+														...curIds,
+													] )
+												),
+												edges: nextEdges,
+											};
+										}
+										if (
+											s?.id === otherCId &&
+											isLoopContainer( s )
+										) {
+											const existingInner = Array.isArray(
+												s.steps
+											)
+												? s.steps
+												: [];
+											const existingIds =
+												resolveStepNodeIds(
+													existingInner
+												);
+											const existingEdges =
+												normalizeEdges(
+													s.edges,
+													existingIds,
+													'loop'
+												);
+											const nextInnerEdges =
+												existingInner.length === 0
+													? [
+															{
+																id: `edge-loop-to-${ draggedId }`,
+																source: 'loop',
+																target: draggedId,
+															},
+														]
+													: existingEdges;
+											return {
+												...s,
+												steps: [
+													...existingInner,
+													movedStep,
+												],
+												edges: nextInnerEdges,
+											};
+										}
+										return s;
+									} );
+									mutated = true;
+									announce(
+										__(
+											'Moved step to another Loop Container.',
+											'baton'
+										)
+									);
+								} else if ( ! insideOwnWithGrace ) {
+									const ejectedStep = {
+										...iMeta.step,
+										id: draggedId,
+										input_mappings: [],
+									};
+									workingSteps = [
+										...workingSteps.map( ( s ) => {
+											if (
+												s?.id !== iMeta.containerId ||
+												! isLoopContainer( s )
+											) {
+												return s;
+											}
+											const keptInner = (
+												s.steps || []
+											).filter(
+												( inner ) =>
+													inner?.id !== draggedId
+											);
+											const keptIds =
+												resolveStepNodeIds( keptInner );
+											const nextEdges = normalizeEdges(
+												s.edges,
+												resolveStepNodeIds(
+													s.steps || []
+												),
+												'loop'
+											).filter(
+												( e ) =>
+													e.source !== draggedId &&
+													e.target !== draggedId
+											);
+											return {
+												...s,
+												steps: pruneOrphanedMappings(
+													keptInner,
+													keptIds,
+													nextEdges,
+													'loop',
+													new Set( [
+														'input',
+														'loop',
+														...curIds,
+													] )
+												),
+												edges: nextEdges,
+											};
+										} ),
+										ejectedStep,
+									];
+									mutated = true;
+									announce(
+										__(
+											'Moved step out of Loop Container.',
+											'baton'
+										)
+									);
+								}
+							}
+						} );
+
+						if ( mutated ) {
+							const nextOuterIds =
+								resolveStepNodeIds( workingSteps );
+							const prunedOuterSteps = pruneOrphanedMappings(
+								workingSteps,
+								nextOuterIds,
+								workingEdges
+							);
+							setPositions( nextPositions );
+							setSteps( prunedOuterSteps );
+							setEdges( workingEdges );
+							recordHistory( {
+								steps: prunedOuterSteps,
+								positions: nextPositions,
+								edges: workingEdges,
+							} );
+							return;
+						}
+					}
+				}
+
 				setPositions( nextPositions );
 				recordHistory(
 					{
@@ -1606,17 +2199,57 @@ function NodeView( {
 						x: next.input.x - 10,
 						y: Math.round( ( maxY + 64 ) / GRID_STEP ) * GRID_STEP,
 					};
-					maxY = next[ id ].y + DEFAULT_NODE_HEIGHT;
+					maxY =
+						next[ id ].y +
+						( containerMetaById.has( id )
+							? LOOP_MIN_HEIGHT
+							: DEFAULT_NODE_HEIGHT );
 					changed = true;
 				}
+			} );
+			// Place any newly added inner steps neatly inside their Loop Container.
+			containerMetaById.forEach( ( meta, cId ) => {
+				const cPos = next[ cId ] || { x: 40, y: 120 };
+				let innerBottomY = cPos.y + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP;
+				let innerBaseX =
+					cPos.x + ( LOOP_MIN_WIDTH - DEFAULT_NODE_WIDTH ) / 2;
+				let hasExisting = false;
+				meta.innerIds.forEach( ( innerId ) => {
+					if ( next[ innerId ] ) {
+						const sz = getNodeSize( nodeSizes, innerId );
+						innerBottomY = Math.max(
+							innerBottomY,
+							next[ innerId ].y + sz.height + 64
+						);
+						if ( ! hasExisting ) {
+							innerBaseX = next[ innerId ].x;
+							hasExisting = true;
+						}
+					}
+				} );
+				meta.innerIds.forEach( ( innerId ) => {
+					if ( ! next[ innerId ] ) {
+						next[ innerId ] = {
+							x: Math.round( innerBaseX / GRID_STEP ) * GRID_STEP,
+							y:
+								Math.round( innerBottomY / GRID_STEP ) *
+								GRID_STEP,
+						};
+						innerBottomY =
+							next[ innerId ].y + DEFAULT_NODE_HEIGHT + 64;
+						changed = true;
+					}
+				} );
 			} );
 			return changed ? next : prev;
 		} );
 
+		const outerValidSet = new Set( [ 'input', ...stepNodeIds ] );
 		setEdges( ( prev ) => {
 			const pruned = prev.filter(
 				( edge ) =>
-					validSet.has( edge.source ) && validSet.has( edge.target )
+					outerValidSet.has( edge.source ) &&
+					outerValidSet.has( edge.target )
 			);
 			return pruned.length === prev.length ? prev : pruned;
 		} );
@@ -1624,7 +2257,7 @@ function NodeView( {
 			const kept = prev.filter( ( id ) => validSet.has( id ) );
 			return kept.length === prev.length ? prev : kept;
 		} );
-	}, [ allNodeIds, stepNodeIds, nodeSizes, setEdges ] );
+	}, [ allNodeIds, stepNodeIds, containerMetaById, nodeSizes, setEdges ] );
 
 	// Sync clean layout map up to Shell state only when coordinates change.
 	useEffect( () => {
@@ -2001,9 +2634,54 @@ function NodeView( {
 			const removeSet = new Set( removable );
 			const curSteps = latestRef.current.steps;
 			const curStepIds = latestRef.current.stepNodeIds;
-			const keptSteps = curSteps.filter(
-				( _, idx ) => ! removeSet.has( curStepIds[ idx ] )
-			);
+			const allowedOuterSet = new Set( [
+				'input',
+				'loop',
+				...curStepIds,
+			] );
+
+			const keptSteps = curSteps
+				.filter( ( _, idx ) => ! removeSet.has( curStepIds[ idx ] ) )
+				.map( ( step ) => {
+					if ( ! isLoopContainer( step ) ) {
+						return step;
+					}
+					const curInner = Array.isArray( step.steps )
+						? step.steps
+						: [];
+					const curInnerIds = resolveStepNodeIds( curInner );
+					const hasInnerRemoval = curInnerIds.some( ( id ) =>
+						removeSet.has( id )
+					);
+					if ( ! hasInnerRemoval ) {
+						return step;
+					}
+					const nextInner = curInner.filter(
+						( _, j ) => ! removeSet.has( curInnerIds[ j ] )
+					);
+					const nextInnerIds = resolveStepNodeIds( nextInner );
+					const nextInnerEdges = normalizeEdges(
+						step.edges,
+						curInnerIds,
+						'loop'
+					).filter(
+						( e ) =>
+							! removeSet.has( e.source ) &&
+							! removeSet.has( e.target )
+					);
+					return {
+						...step,
+						steps: pruneOrphanedMappings(
+							nextInner,
+							nextInnerIds,
+							nextInnerEdges,
+							'loop',
+							allowedOuterSet
+						),
+						edges: nextInnerEdges,
+					};
+				} );
+
 			let nextSteps;
 			let nextEdges;
 			if ( keptSteps.length ) {
@@ -2048,6 +2726,49 @@ function NodeView( {
 
 	const handleDeleteEdge = useCallback(
 		( edgeId ) => {
+			const parsedInner = parseInnerEdgeKey( edgeId );
+			if ( parsedInner ) {
+				const cMeta = latestRef.current.containerMetaById?.get(
+					parsedInner.containerId
+				);
+				if ( ! cMeta ) {
+					return;
+				}
+				const nextInnerEdges = cMeta.innerEdges.filter(
+					( e ) => e.id !== parsedInner.edgeId
+				);
+				if ( nextInnerEdges.length === cMeta.innerEdges.length ) {
+					return;
+				}
+				const allowedOuter = new Set( [
+					'input',
+					'loop',
+					...latestRef.current.stepNodeIds,
+				] );
+				const nextInnerSteps = pruneOrphanedMappings(
+					cMeta.innerSteps,
+					cMeta.innerIds,
+					nextInnerEdges,
+					'loop',
+					allowedOuter
+				);
+				const nextSteps = latestRef.current.steps.map( ( s, idx ) =>
+					idx === cMeta.containerIndex
+						? { ...s, steps: nextInnerSteps, edges: nextInnerEdges }
+						: s
+				);
+				setSteps( nextSteps );
+				if ( selectedEdgeId === edgeId ) {
+					setSelectedEdgeId( null );
+				}
+				recordHistory( {
+					steps: nextSteps,
+					positions: latestRef.current.positions,
+					edges: latestRef.current.edges,
+				} );
+				return;
+			}
+
 			const nextEdges = latestRef.current.edges.filter(
 				( edge ) => edge.id !== edgeId
 			);
@@ -2076,11 +2797,79 @@ function NodeView( {
 	);
 
 	const handleAutoArrange = useCallback( () => {
+		const curCMap = latestRef.current.containerMetaById;
+		const curSizes = { ...latestRef.current.nodeSizes };
+		const innerLocalLayouts = new Map();
+
+		curCMap.forEach( ( meta, cId ) => {
+			if ( meta.innerIds.length === 0 ) {
+				curSizes[ cId ] = {
+					width: LOOP_MIN_WIDTH,
+					height: LOOP_MIN_HEIGHT,
+				};
+				return;
+			}
+			const stepOnlyEdges = meta.innerEdges.filter(
+				( e ) => e.source !== 'loop' && e.target !== 'loop_output'
+			);
+			const arrangedInner = autoArrangeGraph(
+				meta.innerIds,
+				stepOnlyEdges,
+				curSizes
+			);
+			let minX = Infinity;
+			let maxX = -Infinity;
+			let minY = Infinity;
+			let maxY = -Infinity;
+			meta.innerIds.forEach( ( id ) => {
+				const p = arrangedInner[ id ] || { x: 0, y: 0 };
+				const sz = getNodeSize( curSizes, id );
+				minX = Math.min( minX, p.x );
+				maxX = Math.max( maxX, p.x + sz.width );
+				minY = Math.min( minY, p.y );
+				maxY = Math.max( maxY, p.y + sz.height );
+			} );
+			const rawW = maxX - minX + LOOP_PAD_X * 2;
+			const rawH =
+				maxY -
+				minY +
+				LOOP_HEADER_HEIGHT +
+				LOOP_PAD_TOP +
+				LOOP_PAD_BOTTOM +
+				LOOP_FOOTER_HEIGHT;
+			const width = Math.max( LOOP_MIN_WIDTH, rawW );
+			const height = Math.max( LOOP_MIN_HEIGHT, rawH );
+			const extraX =
+				rawW < LOOP_MIN_WIDTH ? ( LOOP_MIN_WIDTH - rawW ) / 2 : 0;
+			const localOffsets = {};
+			meta.innerIds.forEach( ( id ) => {
+				const p = arrangedInner[ id ] || { x: 0, y: 0 };
+				localOffsets[ id ] = {
+					dx: p.x - minX + LOOP_PAD_X + extraX,
+					dy: p.y - minY + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP,
+				};
+			} );
+			innerLocalLayouts.set( cId, localOffsets );
+			curSizes[ cId ] = { width, height };
+		} );
+
+		const outerNodeIds = [ 'input', ...latestRef.current.stepNodeIds ];
 		const arranged = autoArrangeGraph(
-			latestRef.current.allNodeIds,
+			outerNodeIds,
 			latestRef.current.edges,
-			latestRef.current.nodeSizes
+			curSizes
 		);
+
+		innerLocalLayouts.forEach( ( offsets, cId ) => {
+			const cPos = arranged[ cId ] || { x: 40, y: 120 };
+			Object.keys( offsets ).forEach( ( innerId ) => {
+				arranged[ innerId ] = {
+					x: Math.round( cPos.x + offsets[ innerId ].dx ),
+					y: Math.round( cPos.y + offsets[ innerId ].dy ),
+				};
+			} );
+		} );
+
 		setPositions( arranged );
 		recordHistory( {
 			steps: latestRef.current.steps,
@@ -2247,23 +3036,22 @@ function NodeView( {
 						) {
 							const curSteps = latestRef.current.steps || [];
 							const curIds = latestRef.current.stepNodeIds || [];
-							const curPos = latestRef.current.positions || {};
-							const curSizes = latestRef.current.nodeSizes || {};
+							const curRects =
+								latestRef.current.baseContainerRects;
 							for ( let i = 0; i < curSteps.length; i += 1 ) {
 								if ( ! isLoopContainer( curSteps[ i ] ) ) {
 									continue;
 								}
 								const cId = curIds[ i ];
-								const pos = curPos[ cId ];
-								if ( ! pos ) {
+								const rect = curRects?.get( cId );
+								if ( ! rect ) {
 									continue;
 								}
-								const sz = getNodeSize( curSizes, cId );
 								if (
-									canvasPt.x >= pos.x &&
-									canvasPt.x <= pos.x + sz.width &&
-									canvasPt.y >= pos.y &&
-									canvasPt.y <= pos.y + sz.height
+									canvasPt.x >= rect.x &&
+									canvasPt.x <= rect.x + rect.width &&
+									canvasPt.y >= rect.y &&
+									canvasPt.y <= rect.y + rect.height
 								) {
 									addInnerStep( i, ability?.slug || '' );
 									return;
@@ -2684,20 +3472,128 @@ function NodeView( {
 		} );
 	}, [ edges, stepNodeIds, steps, abilities, runReport, workflowIndex ] );
 
-	// Compute base edge geometry from committed positions & sizes (stable
-	// during drag, connect, lasso, pan, and zoom).
-	const baseRenderedEdges = useMemo( () => {
-		const getBaseAnchor = ( nodeId, side ) => {
-			const pos = positions[ nodeId ] || { x: 40, y: 40 };
+	const liveContainerRects = useMemo( () => {
+		if ( ! movedKeySet || ! moveDraft ) {
+			return baseContainerRects;
+		}
+		return computeContainerRects(
+			containerMetaById,
+			positions,
+			nodeSizes,
+			movedKeySet,
+			moveDraft
+		);
+	}, [
+		baseContainerRects,
+		containerMetaById,
+		positions,
+		nodeSizes,
+		movedKeySet,
+		moveDraft,
+	] );
+
+	// Highlight a Loop Container when dragging an outer ability step over it.
+	const dropTargetLoopId = useMemo( () => {
+		if ( ! moveDraft || ! moveDraft.keys?.length ) {
+			return null;
+		}
+		const draggedId = moveDraft.keys[ 0 ];
+		if (
+			moveDraft.keys.length !== 1 ||
+			'input' === draggedId ||
+			containerMetaById.has( draggedId )
+		) {
+			return null;
+		}
+		const basePos = positions[ draggedId ];
+		if ( ! basePos ) {
+			return null;
+		}
+		const sz = getNodeSize( nodeSizes, draggedId );
+		const cx = basePos.x + moveDraft.dx + sz.width / 2;
+		const cy = basePos.y + moveDraft.dy + sz.height / 2;
+		const ownContainerId = innerMetaById.get( draggedId )?.containerId;
+
+		for ( const [ cId, rect ] of baseContainerRects.entries() ) {
+			if ( cId === ownContainerId ) {
+				continue;
+			}
+			if (
+				cx >= rect.x &&
+				cx <= rect.x + rect.width &&
+				cy >= rect.y &&
+				cy <= rect.y + rect.height
+			) {
+				return cId;
+			}
+		}
+		return null;
+	}, [
+		moveDraft,
+		containerMetaById,
+		innerMetaById,
+		positions,
+		nodeSizes,
+		baseContainerRects,
+	] );
+
+	const getLiveAnchor = useCallback(
+		( nodeId, side ) => {
+			if ( isLoopEntryNode( nodeId ) ) {
+				const cId = getLoopPortContainerId( nodeId );
+				const rect = liveContainerRects.get( cId ) || {
+					x: 40,
+					y: 40,
+					width: LOOP_MIN_WIDTH,
+					height: LOOP_MIN_HEIGHT,
+				};
+				return {
+					x: rect.x + rect.width / 2,
+					y: rect.y + LOOP_HEADER_HEIGHT,
+				};
+			}
+			if ( isLoopExitNode( nodeId ) ) {
+				const cId = getLoopPortContainerId( nodeId );
+				const rect = liveContainerRects.get( cId ) || {
+					x: 40,
+					y: 40,
+					width: LOOP_MIN_WIDTH,
+					height: LOOP_MIN_HEIGHT,
+				};
+				return {
+					x: rect.x + rect.width / 2,
+					y: rect.y + rect.height - LOOP_FOOTER_HEIGHT,
+				};
+			}
+			if ( liveContainerRects.has( nodeId ) ) {
+				const rect = liveContainerRects.get( nodeId );
+				return {
+					x: rect.x + rect.width / 2,
+					y: 'in' === side ? rect.y : rect.y + rect.height,
+				};
+			}
+			const base = positions[ nodeId ] || { x: 40, y: 40 };
 			const sz = getNodeSize( nodeSizes, nodeId );
+			const moved = Boolean( movedKeySet?.has( nodeId ) );
 			return {
-				x: pos.x + sz.width / 2,
-				y: 'in' === side ? pos.y : pos.y + sz.height,
+				x:
+					base.x +
+					( moved && moveDraft ? moveDraft.dx : 0 ) +
+					sz.width / 2,
+				y:
+					base.y +
+					( moved && moveDraft ? moveDraft.dy : 0 ) +
+					( 'in' === side ? 0 : sz.height ),
 			};
-		};
-		return staticEdgeMeta.map( ( meta ) => {
-			const start = getBaseAnchor( meta.source, 'out' );
-			const end = getBaseAnchor( meta.target, 'in' );
+		},
+		[ liveContainerRects, positions, nodeSizes, movedKeySet, moveDraft ]
+	);
+
+	// Outer + inner Bézier edges rendered in one unified SVG + chip layer.
+	const renderedEdges = useMemo( () => {
+		const outer = staticEdgeMeta.map( ( meta ) => {
+			const start = getLiveAnchor( meta.source, 'out' );
+			const end = getLiveAnchor( meta.target, 'in' );
 			const { path, labelX, labelY } = computeBezierEdge(
 				start,
 				end,
@@ -2708,52 +3604,72 @@ function NodeView( {
 				path,
 				labelX,
 				labelY,
+				isLoopOutputEdge: false,
 			};
 		} );
-	}, [ staticEdgeMeta, positions, nodeSizes ] );
 
-	// During moveDraft, only recompute geometry for edges incident to moved
-	// nodes; all other edges retain their exact object reference for React.memo.
-	const renderedEdges = useMemo( () => {
-		if ( ! movedKeySet || ! moveDraft ) {
-			return baseRenderedEdges;
-		}
-		const dx = moveDraft.dx;
-		const dy = moveDraft.dy;
-		const getDraftAnchor = ( nodeId, side ) => {
-			const base = positions[ nodeId ] || { x: 40, y: 40 };
-			const sz = getNodeSize( nodeSizes, nodeId );
-			const moved = movedKeySet.has( nodeId );
-			return {
-				x: base.x + ( moved ? dx : 0 ) + sz.width / 2,
-				y:
-					base.y +
-					( moved ? dy : 0 ) +
-					( 'in' === side ? 0 : sz.height ),
-			};
-		};
-		return baseRenderedEdges.map( ( edge ) => {
-			if (
-				! movedKeySet.has( edge.source ) &&
-				! movedKeySet.has( edge.target )
-			) {
-				return edge;
-			}
-			const start = getDraftAnchor( edge.source, 'out' );
-			const end = getDraftAnchor( edge.target, 'in' );
-			const { path, labelX, labelY } = computeBezierEdge(
-				start,
-				end,
-				'down'
-			);
-			return {
-				...edge,
-				path,
-				labelX,
-				labelY,
-			};
+		const inner = [];
+		containerMetaById.forEach( ( cMeta, cId ) => {
+			cMeta.innerEdges.forEach( ( edge ) => {
+				const srcAnchorNode =
+					edge.source === 'loop'
+						? `${ LOOP_ENTRY_PREFIX }${ cId }`
+						: edge.source;
+				const isOutputWire = edge.target === 'loop_output';
+				const tgtAnchorNode = isOutputWire
+					? `${ LOOP_EXIT_PREFIX }${ cId }`
+					: edge.target;
+				const start = getLiveAnchor( srcAnchorNode, 'out' );
+				const end = getLiveAnchor( tgtAnchorNode, 'in' );
+				const { path, labelX, labelY } = computeBezierEdge(
+					start,
+					end,
+					'down'
+				);
+
+				let summary = '';
+				if ( isOutputWire ) {
+					summary = __( 'Loop output', 'baton' );
+				} else {
+					const targetIdx = cMeta.innerIds.indexOf( edge.target );
+					const targetStep =
+						targetIdx >= 0 ? cMeta.innerSteps[ targetIdx ] : null;
+					const targetAbility = targetStep
+						? getAbility( abilities, targetStep.ability )
+						: null;
+					const incomingForTarget = cMeta.innerEdges.filter(
+						( e ) => e.target === edge.target
+					);
+					const scoped = targetStep
+						? mappingsForEdge(
+								targetStep.input_mappings,
+								edge.source,
+								targetIdx,
+								cMeta.innerIds,
+								incomingForTarget,
+								'loop'
+							)
+						: [];
+					summary = connectorSummary( scoped, targetAbility );
+				}
+
+				inner.push( {
+					id: makeInnerEdgeKey( cId, edge.id ),
+					source: edge.source,
+					target: edge.target,
+					summary,
+					hasLoopMismatch: false,
+					causedRunFailure: false,
+					isLoopOutputEdge: isOutputWire,
+					path,
+					labelX,
+					labelY,
+				} );
+			} );
 		} );
-	}, [ baseRenderedEdges, movedKeySet, moveDraft, positions, nodeSizes ] );
+
+		return [ ...outer, ...inner ];
+	}, [ staticEdgeMeta, containerMetaById, abilities, getLiveAnchor ] );
 
 	const draftWire = useMemo( () => {
 		if ( ! connectDraft ) {
@@ -2763,16 +3679,7 @@ function NodeView( {
 		if ( ! fromParsed ) {
 			return null;
 		}
-		const base = positions[ fromParsed.nodeId ] || { x: 40, y: 40 };
-		const sz = getNodeSize( nodeSizes, fromParsed.nodeId );
-		const moved = Boolean( movedKeySet?.has( fromParsed.nodeId ) );
-		const start = {
-			x: base.x + ( moved ? moveDraft.dx : 0 ) + sz.width / 2,
-			y:
-				base.y +
-				( moved ? moveDraft.dy : 0 ) +
-				( 'in' === fromParsed.side ? 0 : sz.height ),
-		};
+		const start = getLiveAnchor( fromParsed.nodeId, fromParsed.side );
 		const end = { x: connectDraft.x, y: connectDraft.y };
 		const dir = 'in' === fromParsed.side ? 'up' : 'down';
 		const { path } = computeBezierEdge( start, end, dir );
@@ -2780,7 +3687,7 @@ function NodeView( {
 			path,
 			snapped: Boolean( connectDraft.to ),
 		};
-	}, [ connectDraft, positions, nodeSizes, movedKeySet, moveDraft ] );
+	}, [ connectDraft, getLiveAnchor ] );
 
 	const nonLinear = useMemo(
 		() => isNonLinearGraph( stepNodeIds, edges ),
@@ -2862,6 +3769,93 @@ function NodeView( {
 						className="baton-freeform__world"
 						data-canvas-backdrop="1"
 					>
+						{ /* Layer 1: Loop Container background frames (behind wires & inner steps) */ }
+						{ steps.map( ( step, stepIndex ) => {
+							if ( ! isLoopContainer( step ) ) {
+								return null;
+							}
+							const nodeId = stepNodeIds[ stepIndex ];
+							const cMeta = containerMetaById.get( nodeId );
+							const rect = liveContainerRects.get( nodeId ) || {
+								x: 40,
+								y: 40,
+								width: LOOP_MIN_WIDTH,
+								height: LOOP_MIN_HEIGHT,
+							};
+							const isDragging = Boolean(
+								movedKeySet?.has( nodeId )
+							);
+							const isSelected =
+								selectedIdSet.has( nodeId ) ||
+								Boolean(
+									lassoDraft &&
+									engine.lasso.touches(
+										liveEngineState,
+										nodeId
+									)
+								);
+							const inRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ nodeId }:in`
+									)
+								: undefined;
+							const outRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ nodeId }:out`
+									)
+								: undefined;
+							const innerEntryRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ LOOP_ENTRY_PREFIX }${ nodeId }:out`
+									)
+								: undefined;
+							const innerExitRole = connectDraft
+								? engine.connect.role(
+										liveEngineState,
+										`${ LOOP_EXIT_PREFIX }${ nodeId }:in`
+									)
+								: undefined;
+							const runStep =
+								runStepLookup.byId.get( nodeId ) ||
+								runStepLookup.byIndex.get( stepIndex ) ||
+								null;
+
+							return (
+								<CanvasLoopFrame
+									key={ nodeId }
+									nodeId={ nodeId }
+									stepIndex={ stepIndex }
+									step={ step }
+									rect={ rect }
+									innerCount={ cMeta?.innerIds.length || 0 }
+									explicitOutputCount={
+										cMeta?.explicitOutputSet.size || 0
+									}
+									isSelected={ isSelected }
+									isDragging={ isDragging }
+									isDropTarget={ dropTargetLoopId === nodeId }
+									inRole={ inRole }
+									outRole={ outRole }
+									innerEntryRole={ innerEntryRole }
+									innerExitRole={ innerExitRole }
+									runStep={ runStep }
+									nodeRef={ getNodeRef( nodeId ) }
+									registerPort={ registerPortRef }
+									onNodePointerDown={ handleNodePointerDown }
+									onRequestInspector={ onRequestInspector }
+									onNodeKeyDown={ handleNodeKeyDown }
+									onPortPointerDown={ handlePortPointerDown }
+									onPortKeyDown={ handlePortKeyDown }
+									onPortClick={ handlePortClick }
+									onAddInnerStep={ onAddInnerStep }
+								/>
+							);
+						} ) }
+
+						{ /* Layer 2: Unified SVG wires (outer + inner + loop_output) */ }
 						<svg
 							className="baton-freeform__edges"
 							aria-hidden="true"
@@ -2985,8 +3979,11 @@ function NodeView( {
 							onPortClick={ handlePortClick }
 						/>
 
-						{ /* Compact Ability step nodes */ }
+						{ /* Layer 4: Outer Ability step nodes */ }
 						{ steps.map( ( step, stepIndex ) => {
+							if ( isLoopContainer( step ) ) {
+								return null;
+							}
 							const nodeId = stepNodeIds[ stepIndex ];
 							const basePos = positions[ nodeId ] || {
 								x: 40,
@@ -3050,59 +4047,6 @@ function NodeView( {
 								}
 							}
 
-							if ( isLoopContainer( step ) ) {
-								return (
-									<CanvasLoopNode
-										key={ nodeId }
-										nodeId={ nodeId }
-										stepIndex={ stepIndex }
-										step={ step }
-										abilities={ abilities }
-										baseX={ basePos.x }
-										baseY={ basePos.y }
-										dragDx={ isDragging ? moveDraft.dx : 0 }
-										dragDy={ isDragging ? moveDraft.dy : 0 }
-										isSelected={ isSelected }
-										isDragging={ isDragging }
-										inRole={ inRole }
-										outRole={ outRole }
-										runStep={ runStep }
-										nodeRef={ getNodeRef( nodeId ) }
-										registerPort={ registerPortRef }
-										onNodePointerDown={
-											handleNodePointerDown
-										}
-										onRequestInspector={
-											onRequestInspector
-										}
-										onNodeKeyDown={ handleNodeKeyDown }
-										onPortPointerDown={
-											handlePortPointerDown
-										}
-										onPortKeyDown={ handlePortKeyDown }
-										onPortClick={ handlePortClick }
-										onSelectInnerStep={ ( cIdx, iIdx ) => {
-											setSelectedIds( [] );
-											setSelectedEdgeId( null );
-											onSelectionChange?.( {
-												type: 'innerStep',
-												containerIndex: cIdx,
-												innerIndex: iIdx,
-											} );
-											onRequestInspector?.();
-										} }
-										onSelectInnerEdge={ ( edgeSel ) => {
-											setSelectedIds( [] );
-											setSelectedEdgeId( null );
-											onSelectionChange?.( edgeSel );
-											onRequestInspector?.();
-										} }
-										onAddInnerStep={ onAddInnerStep }
-										onRemoveInnerStep={ onRemoveInnerStep }
-									/>
-								);
-							}
-
 							return (
 								<CanvasStepNode
 									key={ nodeId }
@@ -3138,6 +4082,89 @@ function NodeView( {
 								/>
 							);
 						} ) }
+
+						{ /* Layer 4b: Inner Loop Container step nodes (real freeform CanvasStepNodes) */ }
+						{ Array.from( innerMetaById.values() ).map(
+							( iMeta ) => {
+								const innerId = iMeta.innerId;
+								const cMeta = containerMetaById.get(
+									iMeta.containerId
+								);
+								const basePos = positions[ innerId ] || {
+									x: 80,
+									y: 120,
+								};
+								const isDragging = Boolean(
+									movedKeySet?.has( innerId )
+								);
+								const isSelected =
+									selectedIdSet.has( innerId ) ||
+									Boolean(
+										lassoDraft &&
+										engine.lasso.touches(
+											liveEngineState,
+											innerId
+										)
+									);
+								const inRole = connectDraft
+									? engine.connect.role(
+											liveEngineState,
+											`${ innerId }:in`
+										)
+									: undefined;
+								const outRole = connectDraft
+									? engine.connect.role(
+											liveEngineState,
+											`${ innerId }:out`
+										)
+									: undefined;
+								const innerAbility = getAbility(
+									abilities,
+									iMeta.step?.ability
+								);
+								const isLoopOutput = Boolean(
+									cMeta?.explicitOutputSet.has( innerId )
+								);
+
+								return (
+									<CanvasStepNode
+										key={ innerId }
+										nodeId={ innerId }
+										stepIndex={ iMeta.innerIndex }
+										step={ iMeta.step }
+										ability={ innerAbility }
+										baseX={ basePos.x }
+										baseY={ basePos.y }
+										dragDx={ isDragging ? moveDraft.dx : 0 }
+										dragDy={ isDragging ? moveDraft.dy : 0 }
+										isSelected={ isSelected }
+										isDragging={ isDragging }
+										inRole={ inRole }
+										outRole={ outRole }
+										runStep={ null }
+										missingCount={ 0 }
+										firstMissingPath=""
+										missingPathsStr=""
+										loopMismatchKind=""
+										isLoopOutput={ isLoopOutput }
+										nodeRef={ getNodeRef( innerId ) }
+										registerPort={ registerPortRef }
+										onNodePointerDown={
+											handleNodePointerDown
+										}
+										onRequestInspector={
+											onRequestInspector
+										}
+										onNodeKeyDown={ handleNodeKeyDown }
+										onPortPointerDown={
+											handlePortPointerDown
+										}
+										onPortKeyDown={ handlePortKeyDown }
+										onPortClick={ handlePortClick }
+									/>
+								);
+							}
+						) }
 					</div>
 
 					{ lassoStyle && (

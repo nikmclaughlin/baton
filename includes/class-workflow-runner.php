@@ -839,7 +839,9 @@ final class Baton_Workflow_Runner {
 			);
 		}
 
-		$inner_sinks          = $inner_graph['sinks'];
+		$inner_sinks          = ! empty( $inner_graph['output_sources'] )
+			? $inner_graph['output_sources']
+			: $inner_graph['sinks'];
 		$results              = array();
 		$iterations_report    = array();
 		$iterations_truncated = false;

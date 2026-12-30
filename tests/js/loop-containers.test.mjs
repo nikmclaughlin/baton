@@ -750,3 +750,50 @@ test( 'getTemplateTokenCatalog exposes loop, inner parent, collapsed outer ances
 		true
 	);
 } );
+
+test( 'explicit loop_output edges override automatic sinks in graph analysis and output paths', () => {
+	const innerIds = [ 'inner-query', 'inner-log' ];
+	const rawEdges = [
+		{ source: 'loop', target: 'inner-query' },
+		{ source: 'inner-query', target: 'inner-log' },
+		{ source: 'inner-query', target: 'loop_output' },
+	];
+
+	const normalized = normalizeEdges( rawEdges, innerIds, 'loop' );
+	assert.equal( normalized.length, 3 );
+	assert.equal(
+		normalized.some(
+			( e ) => e.source === 'inner-query' && e.target === 'loop_output'
+		),
+		true
+	);
+
+	const sorted = topologicalSortSteps( innerIds, normalized, 'loop' );
+	assert.equal( sorted.hasCycle, false );
+	assert.deepEqual( sorted.sinks, [ 'inner-log' ] );
+	assert.deepEqual( sorted.outputSources, [ 'inner-query' ] );
+	assert.equal(
+		wouldCreateCycle( normalized, 'inner-log', 'loop_output', 'loop' ),
+		false
+	);
+
+	const container = {
+		id: 'loop-explicit',
+		type: 'loop',
+		steps: [
+			{ id: 'inner-query', ability: 'mail/send' },
+			{ id: 'inner-log', ability: 'audit/record' },
+		],
+		edges: normalized,
+	};
+
+	const items = buildLoopContainerOutputItems(
+		container,
+		[ sendEmailAbility, auditLogAbility ],
+		'previous'
+	);
+	const paths = items.map( ( i ) => i.path );
+	// Output paths come from inner-query (mail/send -> message_id), NOT inner-log (entry_id).
+	assert.equal( paths.includes( 'results.*.message_id' ), true );
+	assert.equal( paths.includes( 'results.*.entry_id' ), false );
+} );

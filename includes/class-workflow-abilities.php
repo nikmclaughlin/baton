@@ -1438,7 +1438,7 @@ final class Baton_Workflow_Abilities {
 			return $fallback;
 		}
 
-		$sinks = $graph['sinks'];
+		$sinks = ! empty( $graph['output_sources'] ) ? $graph['output_sources'] : $graph['sinks'];
 		if ( empty( $sinks ) ) {
 			return $fallback;
 		}

@@ -1118,6 +1118,7 @@ final class Baton_Workflow_CPT {
 				'' !== $raw_step_id
 				&& Baton_Workflow_Graph::INPUT_NODE_ID !== $raw_step_id
 				&& Baton_Workflow_Graph::LOOP_NODE_ID !== $raw_step_id
+				&& Baton_Workflow_Graph::LOOP_OUTPUT_NODE_ID !== $raw_step_id
 				&& '' !== $own_step_id
 			) {
 				$clean_step['id'] = $own_step_id;

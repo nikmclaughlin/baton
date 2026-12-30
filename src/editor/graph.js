@@ -43,7 +43,7 @@ export function sanitizeStepId( raw ) {
  */
 export function resolveStepNodeIds( steps, reservedIds = [] ) {
 	const safeSteps = Array.isArray( steps ) ? steps : [];
-	const used = new Set( [ 'input', 'loop' ] );
+	const used = new Set( [ 'input', 'loop', 'loop_output' ] );
 	( Array.isArray( reservedIds ) ? reservedIds : [] ).forEach( ( r ) => {
 		if ( typeof r === 'string' && r ) {
 			used.add( r );
@@ -107,6 +107,9 @@ export function normalizeEdges( rawEdges, stepNodeIds, entryNodeId = 'input' ) {
 	}
 
 	const validTargets = new Set( stepNodeIds );
+	if ( 'loop' === entryNodeId ) {
+		validTargets.add( 'loop_output' );
+	}
 	const validSources = new Set( [ entryNodeId, ...stepNodeIds ] );
 	const seen = new Set();
 	const clean = [];
@@ -163,13 +166,23 @@ export function wouldCreateCycle(
 	if ( source === target ) {
 		return true;
 	}
-	if ( entryNodeId === source || entryNodeId === target ) {
+	if (
+		entryNodeId === source ||
+		entryNodeId === target ||
+		'loop_output' === source ||
+		'loop_output' === target
+	) {
 		return false;
 	}
 
 	const adjacency = new Map();
 	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
-		if ( ! edge?.source || ! edge?.target || entryNodeId === edge.source ) {
+		if (
+			! edge?.source ||
+			! edge?.target ||
+			entryNodeId === edge.source ||
+			'loop_output' === edge.target
+		) {
 			return;
 		}
 		if ( ! adjacency.has( edge.source ) ) {
@@ -217,7 +230,11 @@ export function getCycleBlockingNodeIds(
 	entryNodeId = 'input'
 ) {
 	const blocked = new Set();
-	if ( ! fromNodeId || entryNodeId === fromNodeId ) {
+	if (
+		! fromNodeId ||
+		entryNodeId === fromNodeId ||
+		'loop_output' === fromNodeId
+	) {
 		return blocked;
 	}
 
@@ -225,7 +242,12 @@ export function getCycleBlockingNodeIds(
 
 	const adjacency = new Map();
 	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
-		if ( ! edge?.source || ! edge?.target || entryNodeId === edge.source ) {
+		if (
+			! edge?.source ||
+			! edge?.target ||
+			entryNodeId === edge.source ||
+			'loop_output' === edge.target
+		) {
 			return;
 		}
 		const key = 'out' === fromSide ? edge.target : edge.source;
@@ -366,6 +388,7 @@ export function topologicalSortSteps(
 	const childrenByStep = Object.create( null );
 	const inDegree = Object.create( null );
 	const hasInputEdge = Object.create( null );
+	const outputSourceSet = new Set();
 
 	safeIds.forEach( ( id, idx ) => {
 		indexById.set( id, idx );
@@ -380,14 +403,22 @@ export function topologicalSortSteps(
 		if ( ! edge?.source || ! edge?.target || edge.source === edge.target ) {
 			return;
 		}
-		if ( ! indexById.has( edge.target ) ) {
-			return;
-		}
 		const pair = `${ edge.source }->${ edge.target }`;
 		if ( seen.has( pair ) ) {
 			return;
 		}
 		seen.add( pair );
+
+		if ( 'loop' === entryNodeId && 'loop_output' === edge.target ) {
+			if ( indexById.has( edge.source ) ) {
+				outputSourceSet.add( edge.source );
+			}
+			return;
+		}
+
+		if ( ! indexById.has( edge.target ) ) {
+			return;
+		}
 
 		if ( entryNodeId === edge.source ) {
 			hasInputEdge[ edge.target ] = true;
@@ -459,6 +490,7 @@ export function topologicalSortSteps(
 	const roots = [];
 	const disconnected = [];
 	const sinks = [];
+	const outputSources = [];
 
 	scanOrder.forEach( ( id ) => {
 		if ( parentsByStep[ id ].length === 0 ) {
@@ -469,6 +501,9 @@ export function topologicalSortSteps(
 		}
 		if ( childrenByStep[ id ].length === 0 ) {
 			sinks.push( id );
+		}
+		if ( outputSourceSet.has( id ) ) {
+			outputSources.push( id );
 		}
 	} );
 
@@ -484,6 +519,7 @@ export function topologicalSortSteps(
 		roots,
 		disconnected,
 		sinks,
+		outputSources,
 		isLinear: ! isNonLinearGraph( safeIds, safeEdges, entryNodeId ),
 	};
 }

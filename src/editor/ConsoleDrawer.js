@@ -145,7 +145,7 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 		<details
 			className={ `baton-console__step ${
 				step?.success ? 'is-ok' : 'is-fail'
-			}` }
+			}${ isLoop ? ' baton-console__step--loop' : '' }` }
 			open={ isOpen }
 			onToggle={ ( event ) => {
 				const nextOpen = event.currentTarget.open;
@@ -166,9 +166,9 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 					{ isLoop
 						? sprintf(
 								/* translators: 1: 1-based step number, 2: optional loop label */
-								__( 'Step %1$d · Loop%2$s', 'baton' ),
+								__( 'Step %1$d · %2$s', 'baton' ),
 								stepIdx + 1,
-								step?.label ? ` (${ step.label })` : ''
+								step?.label || __( 'Loop', 'baton' )
 							)
 						: sprintf(
 								/* translators: %d: 1-based step number */
@@ -176,6 +176,11 @@ const ConsoleStepTraceItem = memo( function ConsoleStepTraceItemInner( {
 								stepIdx + 1
 							) }
 				</strong>
+				{ isLoop && (
+					<span className="baton-console__loop-badge">
+						{ __( '↻ Loop', 'baton' ) }
+					</span>
+				) }
 				{ ! isLoop && <code>{ step?.ability || '' }</code> }
 				{ isLoop && step?.loop && (
 					<span className="baton-console__loop-pill">

@@ -570,7 +570,11 @@ export function buildLoopContainerOutputItems(
 	const innerIds = resolveStepNodeIds( innerSteps );
 	const innerEdges = normalizeEdges( container?.edges, innerIds, 'loop' );
 	const innerGraph = topologicalSortSteps( innerIds, innerEdges, 'loop' );
-	const sinks = innerGraph.sinks || [];
+	const sinks =
+		Array.isArray( innerGraph.outputSources ) &&
+		innerGraph.outputSources.length > 0
+			? innerGraph.outputSources
+			: innerGraph.sinks || [];
 
 	const items = [
 		{

@@ -547,7 +547,48 @@ function LoopContainerTab( {
 		abilities,
 	] );
 
-	const innerSteps = Array.isArray( container?.steps ) ? container.steps : [];
+	const innerSteps = useMemo(
+		() => ( Array.isArray( container?.steps ) ? container.steps : [] ),
+		[ container?.steps ]
+	);
+	const innerNodeIds = useMemo(
+		() => resolveStepNodeIds( innerSteps ),
+		[ innerSteps ]
+	);
+	const innerEdges = useMemo(
+		() => normalizeEdges( container?.edges, innerNodeIds, 'loop' ),
+		[ container?.edges, innerNodeIds ]
+	);
+	const explicitOutputIds = useMemo(
+		() =>
+			new Set(
+				innerEdges
+					.filter( ( e ) => e.target === 'loop_output' )
+					.map( ( e ) => e.source )
+			),
+		[ innerEdges ]
+	);
+
+	const toggleInnerOutput = ( innerId ) => {
+		if ( ! innerId ) {
+			return;
+		}
+		const isExplicit = explicitOutputIds.has( innerId );
+		const nextEdges = isExplicit
+			? innerEdges.filter(
+					( e ) =>
+						! ( e.source === innerId && e.target === 'loop_output' )
+				)
+			: [
+					...innerEdges,
+					{
+						id: `edge-${ innerId }-to-loop_output`,
+						source: innerId,
+						target: 'loop_output',
+					},
+				];
+		onUpdateStep( stepIndex, { edges: nextEdges } );
+	};
 
 	const updateLoop = ( patch ) => {
 		const next = {
@@ -765,9 +806,14 @@ function LoopContainerTab( {
 				) : (
 					<ul className="baton-loop-inspector__inner-list">
 						{ innerSteps.map( ( inner, iIdx ) => {
+							const innerId = innerNodeIds[ iIdx ];
 							const ab = getAbility( abilities, inner?.ability );
+							const isOutput = explicitOutputIds.has( innerId );
 							return (
-								<li key={ inner?.id || `inner-${ iIdx }` }>
+								<li
+									key={ innerId || `inner-${ iIdx }` }
+									className="baton-loop-inspector__inner-row"
+								>
 									<button
 										type="button"
 										className="baton-loop-inspector__inner-btn"
@@ -793,11 +839,46 @@ function LoopContainerTab( {
 										</span>
 										<span aria-hidden="true">→</span>
 									</button>
+									<button
+										type="button"
+										className={ `baton-loop-inspector__output-toggle${
+											isOutput ? ' is-active' : ''
+										}` }
+										title={
+											isOutput
+												? __(
+														'Wired to Loop output — click to unwire',
+														'baton'
+													)
+												: __(
+														'Wire this step directly to Loop output',
+														'baton'
+													)
+										}
+										onClick={ () =>
+											toggleInnerOutput( innerId )
+										}
+									>
+										{ isOutput
+											? __( 'Output ✓', 'baton' )
+											: __( 'Output', 'baton' ) }
+									</button>
 								</li>
 							);
 						} ) }
 					</ul>
 				) }
+				<p className="baton-inspector__help">
+					{ explicitOutputIds.size > 0
+						? __(
+								'Only steps marked Output (or wired to the Loop output port) are collected in results.',
+								'baton'
+							)
+						: __(
+								'No explicit output wired — terminal inner step(s) are collected automatically.',
+								'baton'
+							) }
+				</p>
 				<div className="baton-inspector__row-actions">
 					<Button
 						variant="secondary"
@@ -1260,6 +1341,7 @@ function StepTab( {
 function DataFilterTab( {
 	edgeId,
 	sourceNodeId,
+	targetNodeId = '',
 	targetStepIndex,
 	steps,
 	edges,
@@ -1475,6 +1557,38 @@ function DataFilterTab( {
 		const remaining = rows.filter( ( _, i ) => i !== rowIndex );
 		commitRows( remaining.length ? remaining : [ blankRow() ] );
 	};
+
+	if ( targetNodeId === 'loop_output' ) {
+		return (
+			<div className="baton-inspector__panels">
+				<PanelBody
+					title={ __( 'Loop Result Connection', 'baton' ) }
+					initialOpen
+				>
+					<p className="baton-inspector__help">
+						{ sprintf(
+							/* translators: %s: inner step label */
+							__(
+								'This wire collects %s into the Loop Container’s results array on each iteration (ignoring other side-effect branches).',
+								'baton'
+							),
+							upstreamLabel
+						) }
+					</p>
+					<div className="baton-inspector__disconnect-wrap">
+						<Button
+							variant="secondary"
+							size="compact"
+							isDestructive
+							onClick={ () => onDisconnectEdge( edgeId ) }
+						>
+							{ __( 'Disconnect wire', 'baton' ) }
+						</Button>
+					</div>
+				</PanelBody>
+			</div>
+		);
+	}
 
 	if ( isLoopContainer( downstream ) ) {
 		return (
@@ -2071,10 +2185,11 @@ function Inspector( {
 						<DataFilterTab
 							key={
 								selection.edgeId ||
-								`inner-${ selection.containerIndex }-${ selection.source }->${ selection.targetStepIndex }`
+								`inner-${ selection.containerIndex }-${ selection.source }->${ selection.target || selection.targetStepIndex }`
 							}
 							edgeId={ selection.edgeId }
 							sourceNodeId={ selection.source }
+							targetNodeId={ selection.target || '' }
 							targetStepIndex={ selection.targetStepIndex }
 							steps={
 								steps[ selection.containerIndex ]?.steps || []

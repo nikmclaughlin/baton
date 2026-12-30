@@ -29,6 +29,15 @@ final class Baton_Workflow_Graph {
 	public const LOOP_NODE_ID = 'loop';
 
 	/**
+	 * Reserved node ID representing a Loop Container's explicit iteration output port.
+	 *
+	 * When one or more inner steps wire into `'loop_output'`, only those steps
+	 * contribute to the container's `results` array; otherwise all terminal inner
+	 * sinks contribute automatically.
+	 */
+	public const LOOP_OUTPUT_NODE_ID = 'loop_output';
+
+	/**
 	 * Maximum length of a sanitized step/node ID.
 	 */
 	public const MAX_ID_LENGTH = 40;
@@ -63,8 +72,9 @@ final class Baton_Workflow_Graph {
 		$ids_by_index = array();
 		$index_by_id  = array();
 		$used         = array(
-			self::INPUT_NODE_ID => true,
-			self::LOOP_NODE_ID  => true,
+			self::INPUT_NODE_ID       => true,
+			self::LOOP_NODE_ID        => true,
+			self::LOOP_OUTPUT_NODE_ID => true,
 		);
 		foreach ( $reserved_ids as $reserved_id ) {
 			if ( is_string( $reserved_id ) && '' !== $reserved_id ) {
@@ -143,6 +153,9 @@ final class Baton_Workflow_Graph {
 		$valid_targets                   = array_fill_keys( $valid_step_ids, true );
 		$valid_sources                   = $valid_targets;
 		$valid_sources[ $entry_node_id ] = true;
+		if ( self::LOOP_NODE_ID === $entry_node_id ) {
+			$valid_targets[ self::LOOP_OUTPUT_NODE_ID ] = true;
+		}
 
 		$clean = array();
 		$seen  = array();
@@ -211,7 +224,8 @@ final class Baton_Workflow_Graph {
 	 *     has_input_edge: array<string, bool>,
 	 *     roots: array<int, string>,
 	 *     disconnected: array<int, string>,
-	 *     sinks: array<int, string>
+	 *     sinks: array<int, string>,
+	 *     output_sources: array<int, string>
 	 * }
 	 */
 	public static function analyze( array $definition, string $entry_node_id = self::INPUT_NODE_ID ): array {
@@ -225,10 +239,11 @@ final class Baton_Workflow_Graph {
 			? self::sanitize_edges( $definition['edges'], $step_ids, $entry_node_id )
 			: self::default_linear_edges( $step_ids, $entry_node_id );
 
-		$parents        = array();
-		$children       = array();
-		$in_degree      = array();
-		$has_input_edge = array();
+		$parents           = array();
+		$children          = array();
+		$in_degree         = array();
+		$has_input_edge    = array();
+		$output_source_set = array();
 
 		foreach ( $step_ids as $step_id ) {
 			$parents[ $step_id ]        = array();
@@ -242,7 +257,14 @@ final class Baton_Workflow_Graph {
 			$target = $edge['target'];
 
 			if ( $entry_node_id === $source ) {
-				$has_input_edge[ $target ] = true;
+				if ( isset( $has_input_edge[ $target ] ) ) {
+					$has_input_edge[ $target ] = true;
+				}
+				continue;
+			}
+
+			if ( self::LOOP_NODE_ID === $entry_node_id && self::LOOP_OUTPUT_NODE_ID === $target ) {
+				$output_source_set[ $source ] = true;
 				continue;
 			}
 
@@ -305,10 +327,11 @@ final class Baton_Workflow_Graph {
 			}
 		}
 
-		$roots        = array();
-		$disconnected = array();
-		$sinks        = array();
-		$scan_order   = $has_cycle ? $step_ids : $order;
+		$roots          = array();
+		$disconnected   = array();
+		$sinks          = array();
+		$output_sources = array();
+		$scan_order     = $has_cycle ? $step_ids : $order;
 
 		foreach ( $scan_order as $step_id ) {
 			if ( empty( $parents[ $step_id ] ) ) {
@@ -320,6 +343,10 @@ final class Baton_Workflow_Graph {
 
 			if ( empty( $children[ $step_id ] ) ) {
 				$sinks[] = $step_id;
+			}
+
+			if ( isset( $output_source_set[ $step_id ] ) ) {
+				$output_sources[] = $step_id;
 			}
 		}
 
@@ -335,6 +362,7 @@ final class Baton_Workflow_Graph {
 			'roots'          => $roots,
 			'disconnected'   => $disconnected,
 			'sinks'          => $sinks,
+			'output_sources' => $output_sources,
 		);
 	}
 
