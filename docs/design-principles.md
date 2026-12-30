@@ -73,3 +73,10 @@ When a workflow configuration change or runtime failure is caused by a known dat
    Use a lightweight static check to flag affected nodes/wires before a run (amber), escalate the offending wire/step after a failed run (red), navigate to the same fix surface from every entry point (upstream panel, canvas wire, Dev Console, Inspector), and switch to an inline *“Updated — run the workflow again to verify”* confirmation once resolved.
 
 **When to generalize:** Avoid building a generic diagnostics framework off a single case. Once a second or third structured step diagnostic emerges (e.g., schema type mismatches between connected steps, broken paths after switching an upstream ability, or missing required fields with a clear upstream match), consolidate additive per-feature report keys like `step_report['loop_mismatches']` into a single `step_report['diagnostics']` array (`{ code, severity, message, target }`) feeding one shared step-action renderer across Console, Inspector, and Canvas.
+
+---
+
+## Related
+
+* [docs/ui-patterns.md](ui-patterns.md) — semantic CSS token catalog (`assets/tokens.css`), Stylelint hex guardrail, and repeatable Studio UI component patterns.
+* [AGENTS.md](../AGENTS.md) — Visual Self-QA protocol (`npm run qa:visual`) and development conventions.

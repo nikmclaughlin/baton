@@ -6,9 +6,25 @@
  *  2. Zero uncaught pageerror exceptions
  *  3. Zero HTTP >= 500 responses
  *  4. Zero horizontal document / Studio overflow (scrollWidth <= clientWidth)
- *  5. Top Studio bar controls stay within bounds without broken clipping or overlap
- *  6. Non-zero rendered bounding boxes for required Studio landmarks & state selectors
+ *  5. Top Studio bar controls stay within bounds without broken clipping or overlap (Studio states)
+ *  6. Non-zero rendered bounding boxes for required Studio / Admin landmarks & state selectors
+ *  7. Core `--baton-*` semantic CSS tokens are loaded and non-empty at runtime
+ *  8. WordPress admin color scheme anchoring (`--wp-admin-theme-color` propagates to `--baton-accent`)
  */
+
+const REQUIRED_RUNTIME_TOKENS = [
+	'--baton-surface',
+	'--baton-border',
+	'--baton-text',
+	'--baton-accent',
+	'--baton-success',
+	'--baton-warning',
+	'--baton-error',
+	'--baton-loop-accent',
+];
+
+const THEME_OVERRIDE_HEX = '#dd823b';
+const THEME_OVERRIDE_RGB = 'rgb(221, 130, 59)';
 
 /**
  * Run all automated DOM/layout/runtime sanity checks on the current Playwright page.
@@ -72,7 +88,7 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 		: [];
 
 	const domReport = await page.evaluate(
-		( { landmarks, selectors } ) => {
+		( { landmarks, selectors, requiredTokens, overrideHex, overrideRgb } ) => {
 			const viewportWidth = window.innerWidth;
 			const viewportHeight = window.innerHeight;
 
@@ -99,16 +115,17 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 				);
 			}
 
-			// Top Studio bar bounds & clipping check
+			// Top Studio bar bounds & clipping check (Studio screens only)
+			const checkHeader = landmarks.header !== false;
 			const header = document.querySelector( '.baton-studio__header' );
 			const topBarIssues = [];
 			let headerControlCount = 0;
 
-			if ( ! header ) {
+			if ( checkHeader && ! header ) {
 				topBarIssues.push(
 					'Missing .baton-studio__header element'
 				);
-			} else {
+			} else if ( checkHeader && header ) {
 				const hRect = header.getBoundingClientRect();
 				if ( hRect.width <= 0 || hRect.height <= 0 ) {
 					topBarIssues.push(
@@ -326,6 +343,156 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 				}
 			}
 
+			// 7. Runtime semantic CSS token load check
+			const rootStyle = window.getComputedStyle( docEl );
+			const tokenValues = {};
+			const missingTokens = [];
+			for ( const name of requiredTokens ) {
+				const value = rootStyle.getPropertyValue( name ).trim();
+				tokenValues[ name ] = value;
+				if ( ! value ) {
+					missingTokens.push( name );
+				}
+			}
+
+			// 8. WordPress admin color scheme anchoring check (restored immediately before screenshot)
+			const themeIssues = [];
+			let themeProbeSummary = '';
+			const prevInlineTheme = docEl.style.getPropertyValue(
+				'--wp-admin-theme-color'
+			);
+			const prevInlinePriority = docEl.style.getPropertyPriority(
+				'--wp-admin-theme-color'
+			);
+			let probeEl = null;
+			let suppressedTransitionEl = null;
+			let prevInlineTransition = '';
+
+			try {
+				const liveAccentTargets = [
+					{
+						selector: '.baton-studio-inspector__tab.is-active',
+						prop: 'borderBottomColor',
+					},
+					{
+						selector: '.baton-console__tab.is-active',
+						prop: 'borderBottomColor',
+					},
+					{
+						selector:
+							'.baton-compact-node--ability:not(.has-missing-input)',
+						prop: 'borderTopColor',
+					},
+					{
+						selector:
+							'.baton-canvas-palette__expand-all:not(:hover)',
+						prop: 'color',
+					},
+					{
+						selector: '.baton-filter-node--configured',
+						prop: 'borderLeftColor',
+					},
+				];
+
+				let targetMatch = null;
+				for ( const candidate of liveAccentTargets ) {
+					const el = document.querySelector( candidate.selector );
+					if ( el ) {
+						targetMatch = { el, ...candidate };
+						break;
+					}
+				}
+
+				if ( targetMatch ) {
+					suppressedTransitionEl = targetMatch.el;
+					prevInlineTransition =
+						suppressedTransitionEl.style.transition;
+					suppressedTransitionEl.style.transition = 'none';
+				}
+
+				docEl.style.setProperty(
+					'--wp-admin-theme-color',
+					overrideHex
+				);
+
+				const rootAccent = window
+					.getComputedStyle( docEl )
+					.getPropertyValue( '--baton-accent' )
+					.trim()
+					.toLowerCase();
+				const bodyAccent = window
+					.getComputedStyle( document.body )
+					.getPropertyValue( '--baton-accent' )
+					.trim()
+					.toLowerCase();
+
+				if ( rootAccent !== overrideHex ) {
+					themeIssues.push(
+						`:root --baton-accent resolved to "${ rootAccent || '(empty)' }" instead of ${ overrideHex }`
+					);
+				}
+				if ( bodyAccent !== overrideHex ) {
+					themeIssues.push(
+						`body --baton-accent resolved to "${ bodyAccent || '(empty)' }" instead of ${ overrideHex }`
+					);
+				}
+
+				let checkedTarget = null;
+				if ( targetMatch ) {
+					const computed = window.getComputedStyle( targetMatch.el )[
+						targetMatch.prop
+					];
+					checkedTarget = {
+						selector: targetMatch.selector,
+						prop: targetMatch.prop,
+						computed,
+					};
+					if ( computed !== overrideRgb ) {
+						themeIssues.push(
+							`${ targetMatch.selector } ${ targetMatch.prop } resolved to "${ computed }" instead of ${ overrideRgb }`
+						);
+					}
+				} else {
+					probeEl = document.createElement( 'span' );
+					probeEl.style.color = 'var(--baton-accent)';
+					probeEl.style.position = 'fixed';
+					probeEl.style.visibility = 'hidden';
+					( studio || document.body ).appendChild( probeEl );
+					const computed = window.getComputedStyle( probeEl ).color;
+					checkedTarget = {
+						selector: 'probe(var(--baton-accent))',
+						prop: 'color',
+						computed,
+					};
+					if ( computed !== overrideRgb ) {
+						themeIssues.push(
+							`probe var(--baton-accent) resolved to "${ computed }" instead of ${ overrideRgb }`
+						);
+					}
+				}
+
+				themeProbeSummary = `${ checkedTarget.selector } (${ checkedTarget.prop }=${ checkedTarget.computed })`;
+			} finally {
+				if ( probeEl && probeEl.parentNode ) {
+					probeEl.parentNode.removeChild( probeEl );
+				}
+				if ( prevInlineTheme ) {
+					docEl.style.setProperty(
+						'--wp-admin-theme-color',
+						prevInlineTheme,
+						prevInlinePriority
+					);
+				} else {
+					docEl.style.removeProperty( '--wp-admin-theme-color' );
+				}
+				if ( suppressedTransitionEl ) {
+					// Flush restored styles before re-enabling transitions so screenshots capture zero mid-transition tint.
+					void window.getComputedStyle( suppressedTransitionEl ).color;
+					suppressedTransitionEl.style.transition =
+						prevInlineTransition;
+				}
+			}
+
 			return {
 				viewport: { width: viewportWidth, height: viewportHeight },
 				overflow: {
@@ -336,6 +503,7 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 					issues: overflowIssues,
 				},
 				topBar: {
+					skipped: ! checkHeader,
 					controlCount: headerControlCount,
 					issues: topBarIssues,
 				},
@@ -343,9 +511,25 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 					measured: measuredLandmarks,
 					issues: landmarkIssues,
 				},
+				tokens: {
+					checked: requiredTokens.length,
+					values: tokenValues,
+					missing: missingTokens,
+				},
+				themeAnchoring: {
+					overrideHex,
+					probe: themeProbeSummary,
+					issues: themeIssues,
+				},
 			};
 		},
-		{ landmarks: landmarksConfig, selectors: extraSelectors }
+		{
+			landmarks: landmarksConfig,
+			selectors: extraSelectors,
+			requiredTokens: REQUIRED_RUNTIME_TOKENS,
+			overrideHex: THEME_OVERRIDE_HEX,
+			overrideRgb: THEME_OVERRIDE_RGB,
+		}
 	);
 
 	// 4. Zero horizontal overflow
@@ -363,14 +547,15 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 	results.push( {
 		name: 'topbar-bounds-and-clipping',
 		passed: domReport.topBar.issues.length === 0,
-		message:
-			domReport.topBar.issues.length === 0
-				? `All ${ domReport.topBar.controlCount } top Studio bar controls within bounds without clipping or overlap`
-				: domReport.topBar.issues.join( '; ' ),
+		message: domReport.topBar.skipped
+			? 'N/A (non-Studio admin screen)'
+			: domReport.topBar.issues.length === 0
+			? `All ${ domReport.topBar.controlCount } top Studio bar controls within bounds without clipping or overlap`
+			: domReport.topBar.issues.join( '; ' ),
 		details: domReport.topBar,
 	} );
 
-	// 6. Key Studio landmarks
+	// 6. Key Studio / Admin landmarks
 	results.push( {
 		name: 'studio-landmarks',
 		passed: domReport.landmarks.issues.length === 0,
@@ -379,6 +564,28 @@ export async function runVisualSanityChecks( page, scenario, runtimeCapture ) {
 				? `All ${ domReport.landmarks.measured.length } required landmark(s) rendered with non-zero bounds`
 				: domReport.landmarks.issues.join( '; ' ),
 		details: domReport.landmarks.measured,
+	} );
+
+	// 7. Runtime semantic CSS tokens loaded
+	results.push( {
+		name: 'css-tokens-loaded',
+		passed: domReport.tokens.missing.length === 0,
+		message:
+			domReport.tokens.missing.length === 0
+				? `All ${ domReport.tokens.checked } core --baton-* tokens resolved on :root`
+				: `Missing runtime CSS token(s): ${ domReport.tokens.missing.join( ', ' ) }`,
+		details: domReport.tokens,
+	} );
+
+	// 8. WordPress admin color scheme anchoring
+	results.push( {
+		name: 'wp-admin-theme-color-anchoring',
+		passed: domReport.themeAnchoring.issues.length === 0,
+		message:
+			domReport.themeAnchoring.issues.length === 0
+				? `Theme override (${ domReport.themeAnchoring.overrideHex }) propagated cleanly via --baton-accent to ${ domReport.themeAnchoring.probe }`
+				: domReport.themeAnchoring.issues.join( '; ' ),
+		details: domReport.themeAnchoring,
 	} );
 
 	return results;

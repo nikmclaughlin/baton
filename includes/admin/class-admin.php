@@ -337,9 +337,15 @@ final class Baton_Admin {
 		}
 
 		wp_register_style(
+			'baton-tokens',
+			BATON_URL . 'assets/tokens.css',
+			array(),
+			BATON_VERSION
+		);
+		wp_register_style(
 			'baton-admin',
 			BATON_URL . 'assets/admin.css',
-			array(),
+			array( 'baton-tokens' ),
 			BATON_VERSION
 		);
 		wp_register_style(

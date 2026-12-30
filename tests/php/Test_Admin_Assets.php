@@ -25,8 +25,26 @@ class Test_Admin_Assets extends WP_UnitTestCase {
 		wp_deregister_style( 'baton-editor' );
 		wp_dequeue_style( 'baton-admin' );
 		wp_deregister_style( 'baton-admin' );
+		wp_dequeue_style( 'baton-tokens' );
+		wp_deregister_style( 'baton-tokens' );
 
 		parent::tear_down();
+	}
+
+	/**
+	 * Semantic CSS tokens (assets/tokens.css) must be registered as a dependency
+	 * of baton-admin so both the List screen and Edit Studio always receive them.
+	 */
+	public function test_tokens_stylesheet_is_dependency_for_list_and_editor(): void {
+		$_GET['action'] = 'list';
+		Baton_Admin::enqueue_assets( 'tools_page_' . Baton_Admin::PAGE_SLUG );
+
+		$this->assertTrue( wp_style_is( 'baton-admin', 'enqueued' ) );
+		$this->assertTrue( wp_style_is( 'baton-tokens', 'registered' ) );
+
+		$admin_style = wp_styles()->registered['baton-admin'] ?? null;
+		$this->assertNotNull( $admin_style );
+		$this->assertContains( 'baton-tokens', $admin_style->deps );
 	}
 
 	/**

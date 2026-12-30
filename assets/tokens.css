@@ -1,0 +1,135 @@
+/**
+ * Baton Semantic Design Tokens — Single Source of Truth.
+ *
+ * Enqueued before assets/admin.css, assets/baton-editor.css, and
+ * build/style-index.css so every Baton screen (Tools -> Baton list,
+ * Run Viewer, Edit Workflow Studio, and WordPress portals such as
+ * Modal, Popover, and Snackbar) shares one palette.
+ *
+ * Rules (enforced by .stylelintrc.json and tests/js/css-tokens.test.mjs):
+ * - Raw hex colors are allowed ONLY in this file.
+ * - Interactive accent tokens anchor to WordPress admin theme custom properties
+ *   (--wp-admin-theme-color*) on both :root and body so admin color schemes
+ *   and :root overrides propagate automatically.
+ *
+ * @see docs/ui-patterns.md
+ */
+
+:root {
+
+	/* ---- Surfaces ---- */
+	--baton-surface: #fff;
+	--baton-surface-subtle: #fafafa;
+	--baton-surface-muted: #f6f7f7;
+	--baton-surface-alt: #f0f0f1;
+	--baton-surface-hover: #e9eaeb;
+	--baton-surface-inverse: #1d2327;
+	--baton-surface-inverse-hover: #2c3338;
+
+	/* ---- Borders ---- */
+	--baton-border-subtle: #f0f0f1;
+	--baton-border-soft: #e2e4e7;
+	--baton-border: #dcdcde;
+	--baton-border-strong: #c3c4c7;
+	--baton-border-control: #8c8f94;
+
+	/* ---- Text ---- */
+	--baton-text: #1d2327;
+	--baton-text-secondary: #50575e;
+	--baton-text-muted: #646970;
+	--baton-text-subtle: #787c82;
+	--baton-text-disabled: #a7aaad;
+	--baton-text-inverse: #fff;
+
+	/* ---- Interactive Accent (WP Admin Theme Anchored) ---- */
+	--baton-accent: var(--wp-admin-theme-color, #2271b1);
+	--baton-accent-hover: var(--wp-admin-theme-color-darker-10, #135e96);
+	--baton-accent-surface: #f0f6fc;
+	--baton-accent-surface-hover: #eef4fa;
+	--baton-accent-wash: rgba(var(--wp-admin-theme-color--rgb, 34, 113, 177), 0.1);
+	--baton-accent-ring: rgba(var(--wp-admin-theme-color--rgb, 34, 113, 177), 0.24);
+
+	/* ---- Status: Success ---- */
+	--baton-success: #00a32a;
+	--baton-success-text: #007017;
+	--baton-success-surface: #edfaef;
+	--baton-success-surface-hover: #d8f5dd;
+	--baton-success-border: #b8e6bf;
+
+	/* ---- Status: Warning ---- */
+	--baton-warning: #dba617;
+	--baton-warning-strong: #7c5600;
+	--baton-warning-text: #614200;
+	--baton-warning-surface: #fcf9e8;
+	--baton-warning-surface-hover: #faf3d1;
+	--baton-warning-border: #ebd082;
+
+	/* ---- Status: Error / Destructive ---- */
+	--baton-error: #d63638;
+	--baton-error-text: #b32d2e;
+	--baton-error-text-strong: #8a2424;
+	--baton-error-surface: #fcf0f1;
+	--baton-error-border: #f0b7b8;
+
+	/* ---- Status: Info (Wired / Templated / Running / Save) ---- */
+	--baton-info: #2271b1;
+	--baton-info-text: #135e96;
+	--baton-info-surface: #f0f6fc;
+	--baton-info-surface-hover: #e3effa;
+	--baton-info-border: #c5d9ed;
+
+	/* ---- Safety Annotation Badges (#19) ---- */
+	--baton-badge-readonly-bg: var(--baton-success-surface);
+	--baton-badge-readonly-border: var(--baton-success-border);
+	--baton-badge-readonly-text: var(--baton-success-text);
+	--baton-badge-destructive-bg: var(--baton-error-surface);
+	--baton-badge-destructive-border: var(--baton-error-border);
+	--baton-badge-destructive-text: var(--baton-error-text-strong);
+	--baton-badge-idempotent-bg: var(--baton-info-surface);
+	--baton-badge-idempotent-border: var(--baton-info-border);
+	--baton-badge-idempotent-text: var(--baton-info-text);
+	--baton-badge-open-world-bg: var(--baton-loop-bg);
+	--baton-badge-open-world-border: var(--baton-loop-border);
+	--baton-badge-open-world-text: var(--baton-loop-accent-strong);
+
+	/* ---- Loop Containers (#5) ---- */
+	--baton-loop-accent: #8c5ce6;
+	--baton-loop-accent-strong: #5b2bb8;
+	--baton-loop-bg: #fcfaff;
+	--baton-loop-surface: #f3eeff;
+	--baton-loop-border: #c5b0f5;
+	--baton-loop-border-soft: #e2d8fa;
+
+	/* ---- Canvas, Edges & Ports ---- */
+	--baton-canvas-bg: var(--baton-surface-alt);
+	--baton-canvas-dot: var(--baton-border-strong);
+	--baton-canvas-drop-bg: var(--baton-accent-surface-hover);
+	--baton-edge-stroke: var(--baton-border-control);
+	--baton-edge-stroke-active: var(--baton-accent);
+	--baton-edge-stroke-warn: var(--baton-warning);
+	--baton-edge-stroke-error: var(--baton-error);
+	--baton-port-bg: var(--baton-surface);
+	--baton-port-border: var(--baton-border-control);
+	--baton-port-target: var(--baton-success);
+
+	/* ---- Dev Console ---- */
+	--baton-console-bg: var(--baton-surface);
+	--baton-console-bar-bg: var(--baton-surface-muted);
+	--baton-console-bar-hover: var(--baton-surface-hover);
+	--baton-console-input-bg: var(--baton-surface-subtle);
+	--baton-console-code-bg: var(--baton-surface-muted);
+
+	/* ---- Elevation Shadows ---- */
+	--baton-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08);
+	--baton-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+	--baton-shadow-lg: 0 10px 24px rgba(0, 0, 0, 0.16);
+}
+
+/* Re-bind WP-theme-anchored tokens on body so body.admin-color-* overrides win. */
+body {
+	--baton-accent: var(--wp-admin-theme-color, #2271b1);
+	--baton-accent-hover: var(--wp-admin-theme-color-darker-10, #135e96);
+	--baton-accent-wash: rgba(var(--wp-admin-theme-color--rgb, 34, 113, 177), 0.1);
+	--baton-accent-ring: rgba(var(--wp-admin-theme-color--rgb, 34, 113, 177), 0.24);
+	--baton-edge-stroke-active: var(--baton-accent);
+}
