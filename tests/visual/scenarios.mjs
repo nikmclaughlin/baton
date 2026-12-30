@@ -572,17 +572,28 @@ export const SCENARIOS = [
 							input: {},
 						},
 						{
-							id: 's-process',
-							ability: 'baton-test/process-order',
-							input: { action: 'verify' },
-							loop: { field: 'order_id' },
-							input_mappings: [
+							id: 'loop-orders',
+							type: 'loop',
+							label: 'Verify orders',
+							loop: {
+								source: 's-orders',
+								path: 'orders',
+							},
+							steps: [
 								{
-									source: 's-orders',
-									path: 'orders.*.id',
-									target: 'order_id',
+									id: 's-process',
+									ability: 'baton-test/process-order',
+									input: { action: 'verify' },
+									input_mappings: [
+										{
+											source: 'loop',
+											path: 'item.id',
+											target: 'order_id',
+										},
+									],
 								},
 							],
+							edges: [ { source: 'loop', target: 's-process' } ],
 						},
 						{
 							id: 's-rich',
@@ -590,7 +601,7 @@ export const SCENARIOS = [
 							input: { priority: 5 },
 							input_mappings: [
 								{
-									source: 's-process',
+									source: 'loop-orders',
 									path: 'status',
 									target: 'title',
 								},
@@ -599,8 +610,8 @@ export const SCENARIOS = [
 					],
 					edges: [
 						{ source: 'input', target: 's-orders' },
-						{ source: 's-orders', target: 's-process' },
-						{ source: 's-process', target: 's-rich' },
+						{ source: 's-orders', target: 'loop-orders' },
+						{ source: 'loop-orders', target: 's-rich' },
 					],
 				},
 			} );
@@ -702,6 +713,243 @@ export const SCENARIOS = [
 			await page.locator( '[data-node-id="s-purge"]' ).click();
 			await helpers.ensureInspectorOpen( page );
 			await fitCanvas( page );
+		},
+	},
+
+	{
+		id: '08-loop-container-canvas-inspector',
+		title: 'Loop Container 2D Canvas + Inspector (Fan-Out & Output Port)',
+		category: 'canvas',
+		description:
+			'Freeform 2D Loop Container with multi-step inner fan-out, side-effect logging, explicit loop_output wiring, safety annotation badges, and Loop Container Inspector open.',
+		viewport: { width: 1440, height: 900 },
+		landmarks: {
+			header: true,
+			view: 'canvas',
+			inserter: false,
+			inspector: true,
+			console: false,
+		},
+		extraSelectors: [
+			{
+				label: 'Canvas loop container frame',
+				selector: '.baton-loop-frame',
+				minCount: 1,
+			},
+			{
+				label: 'Ability step nodes (outer + inner)',
+				selector: '.baton-compact-node--ability',
+				minCount: 5,
+			},
+			{
+				label: 'Loop inspector inner step rows',
+				selector:
+					'aside.baton-studio-inspector .baton-loop-inspector__inner-row',
+				minCount: 3,
+			},
+		],
+		async setup( ctx ) {
+			const { page, helpers } = ctx;
+			const saved = await ctx.seedWorkflow( {
+				workflow_title: 'Order Fulfillment Loop Pipeline',
+				workflow_definition: {
+					initial_input: { tenant: 'acme-corp' },
+					steps: [
+						{
+							id: 's-orders',
+							ability: 'baton-test/orders-producer',
+							input: {},
+						},
+						{
+							id: 'loop-orders',
+							type: 'loop',
+							label: 'Fulfill each order',
+							loop: {
+								source: 's-orders',
+								path: 'orders',
+							},
+							steps: [
+								{
+									id: 's-process',
+									ability: 'baton-test/process-order',
+									input: { action: 'ship' },
+									input_mappings: [
+										{
+											source: 'loop',
+											path: 'item.id',
+											target: 'order_id',
+										},
+									],
+								},
+								{
+									id: 's-log',
+									ability: 'baton/log',
+									input: {
+										message:
+											'Shipped order {{loop.item.id}} ({{loop.iteration}}/{{loop.input_count}})',
+									},
+								},
+								{
+									id: 's-notify',
+									ability: 'baton-test/destructive-sync',
+									input: {
+										endpoint_url:
+											'https://api.example.com/orders/{{loop.item.id}}',
+										scope: 'single-tenant',
+										dry_run: true,
+									},
+								},
+							],
+							edges: [
+								{ source: 'loop', target: 's-process' },
+								{ source: 's-process', target: 's-log' },
+								{ source: 's-process', target: 's-notify' },
+								{
+									source: 's-process',
+									target: 'loop_output',
+								},
+							],
+						},
+						{
+							id: 's-summary',
+							ability: 'baton/save-output',
+							input: { label: 'fulfillment_batch' },
+							input_mappings: [
+								{
+									source: 'loop-orders',
+									path: 'results',
+									target: 'value',
+								},
+							],
+						},
+					],
+					edges: [
+						{ source: 'input', target: 's-orders' },
+						{ source: 's-orders', target: 'loop-orders' },
+						{ source: 'loop-orders', target: 's-summary' },
+					],
+				},
+			} );
+
+			await helpers.openEditWorkflow( page, saved.post_id, 'node' );
+			await ensureInserterClosed( page );
+			await page
+				.locator( '.baton-loop-frame__header' )
+				.first()
+				.click();
+			await helpers.ensureInspectorOpen( page );
+			await page
+				.locator(
+					'aside.baton-studio-inspector .baton-loop-inspector__inner-row'
+				)
+				.first()
+				.waitFor( { state: 'visible' } );
+			await fitCanvas( page );
+		},
+	},
+
+	{
+		id: '09-loop-container-stack-view',
+		title: 'Loop Container Stack View (?view=stack)',
+		category: 'stack',
+		description:
+			'Accessible vertical Stack view showing a Loop Container card with indented inner steps, inline safety annotation badges, and explicit output markers.',
+		viewport: { width: 1440, height: 900 },
+		landmarks: {
+			header: true,
+			view: 'stack',
+			inserter: false,
+			inspector: false,
+			console: false,
+		},
+		extraSelectors: [
+			{
+				label: 'Stack loop container card',
+				selector: '.baton-stack-loop-card',
+				minCount: 1,
+			},
+			{
+				label: 'Stack loop inner step cards',
+				selector: '.baton-stack-loop__inner-card',
+				minCount: 2,
+			},
+		],
+		async setup( ctx ) {
+			const { page, helpers } = ctx;
+			const saved = await ctx.seedWorkflow( {
+				workflow_title: 'Batch Order Stack Loop',
+				workflow_definition: {
+					initial_input: {},
+					steps: [
+						{
+							id: 's-orders',
+							ability: 'baton-test/orders-producer',
+							input: {},
+						},
+						{
+							id: 'loop-orders',
+							type: 'loop',
+							label: 'Process & audit orders',
+							loop: {
+								source: 's-orders',
+								path: 'orders',
+							},
+							steps: [
+								{
+									id: 's-process',
+									ability: 'baton-test/process-order',
+									input: { action: 'ship' },
+									input_mappings: [
+										{
+											source: 'loop',
+											path: 'item.id',
+											target: 'order_id',
+										},
+									],
+								},
+								{
+									id: 's-purge',
+									ability: 'baton-test/destructive-sync',
+									input: {
+										endpoint_url:
+											'https://api.example.com/audit',
+										scope: 'stale-only',
+										dry_run: true,
+									},
+								},
+							],
+							edges: [
+								{ source: 'loop', target: 's-process' },
+								{ source: 's-process', target: 's-purge' },
+								{
+									source: 's-process',
+									target: 'loop_output',
+								},
+							],
+						},
+					],
+					edges: [
+						{ source: 'input', target: 's-orders' },
+						{ source: 's-orders', target: 'loop-orders' },
+					],
+				},
+			} );
+
+			await helpers.openEditWorkflow( page, saved.post_id, 'stack' );
+			await ensureInspectorClosed( page );
+			await page
+				.locator( '.baton-stack-loop__inner-card' )
+				.first()
+				.waitFor( { state: 'visible' } );
+			await page.evaluate( () => {
+				const scroller = document.querySelector(
+					'.baton-studio__stack-scroll'
+				);
+				if ( scroller ) {
+					scroller.scrollTop = 360;
+				}
+			} );
+			await waitForPaint( page );
 		},
 	},
 ];

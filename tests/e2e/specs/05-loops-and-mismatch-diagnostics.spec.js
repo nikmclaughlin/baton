@@ -8,146 +8,140 @@ const {
 	ensureInspectorOpen,
 } = require( '../helpers/wp' );
 
-test.describe( '05 · Array loops, wildcard mapping & loop-mismatch guided fixes', () => {
+test.describe( '05 · Loop Containers, inner steps & loop-mismatch guided fixes', () => {
 	test.beforeEach( () => {
 		resetBatonData();
 	} );
 
 	test(
-		'runs a looped step over an upstream array and guides fixing a downstream loop mismatch',
+		'runs a Loop Container over an upstream array and guides fixing a downstream loop mismatch',
 		{ tag: '@smoke' },
 		async ( { page } ) => {
-		// Seed a 3-step linear workflow:
-		// Step 1: Orders Producer -> outputs { orders: [{id: 101}, {id: 202}, {id: 303}], total: 3 }
-		// Step 2: Process Order (initially NOT looped, mapped orders.*.id -> order_id)
-		// Step 3: Append Tag (mapped processed_id -> text, which becomes mismatched once Step 2 loops!)
-		await openNewWorkflow( page, 'node' );
-		const saved = await saveWorkflowViaRest( page, {
-			workflow_title: 'Loop & Mismatch Guided Fix',
-			workflow_definition: {
-				initial_input: {},
-				steps: [
-					{
-						id: 's-orders',
-						ability: 'baton-test/orders-producer',
-						input: {},
-					},
-					{
-						id: 's-process',
-						ability: 'baton-test/process-order',
-						input: { action: 'ship' },
-						input_mappings: [
-							{
+			// Seed a 3-step workflow with a Loop Container:
+			// Step 1: Orders Producer -> outputs { orders: [{id: 101}, {id: 202}, {id: 303}], total: 3 }
+			// Step 2: Loop Container iterating s-orders.orders -> inner Process Order (loop.item.id -> order_id)
+			// Step 3: Append Tag (mapped processed_id directly without results.0. prefix -> triggers mismatch!)
+			await openNewWorkflow( page, 'node' );
+			const saved = await saveWorkflowViaRest( page, {
+				workflow_title: 'Loop Container & Mismatch Guided Fix',
+				workflow_definition: {
+					initial_input: {},
+					steps: [
+						{
+							id: 's-orders',
+							ability: 'baton-test/orders-producer',
+							input: {},
+						},
+						{
+							id: 'loop-orders',
+							type: 'loop',
+							label: 'Process orders',
+							loop: {
 								source: 's-orders',
-								path: 'orders.*.id',
-								target: 'order_id',
+								path: 'orders',
 							},
-						],
-					},
-					{
-						id: 's-tag',
-						ability: 'baton-test/append-tag',
-						input: { tag: 'done' },
-						input_mappings: [
-							{
-								source: 's-process',
-								path: 'processed_id',
-								target: 'text',
-							},
-						],
-					},
-				],
-				edges: [
-					{ source: 'input', target: 's-orders' },
-					{ source: 's-orders', target: 's-process' },
-					{ source: 's-process', target: 's-tag' },
-				],
-			},
-		} );
+							steps: [
+								{
+									id: 's-process',
+									ability: 'baton-test/process-order',
+									input: { action: 'ship' },
+									input_mappings: [
+										{
+											source: 'loop',
+											path: 'item.id',
+											target: 'order_id',
+										},
+									],
+								},
+							],
+							edges: [
+								{ source: 'loop', target: 's-process' },
+							],
+						},
+						{
+							id: 's-tag',
+							ability: 'baton-test/append-tag',
+							input: { tag: 'done' },
+							input_mappings: [
+								{
+									source: 'loop-orders',
+									path: 'processed_id',
+									target: 'text',
+								},
+							],
+						},
+					],
+					edges: [
+						{ source: 'input', target: 's-orders' },
+						{ source: 's-orders', target: 'loop-orders' },
+						{ source: 'loop-orders', target: 's-tag' },
+					],
+				},
+			} );
 
-		await openEditWorkflow( page, saved.post_id, 'node' );
-		await ensureInspectorOpen( page );
+			await openEditWorkflow( page, saved.post_id, 'node' );
+			await ensureInspectorOpen( page );
 
-		// Select Step 2 (Process Order) and enable Loop over array -> order_id.
-		await page.locator( '[data-node-id="s-process"]' ).click();
-		const inspector = page.locator( 'aside.baton-studio-inspector' );
-		await inspector
-			.getByRole( 'button', { name: /^Loop/ } )
-			.click();
-		await inspector
-			.locator( '.baton-loop-panel__toggle input[type="checkbox"]' )
-			.check();
+			// Canvas renders the Loop Container frame and its inner step node.
+			await expect( page.locator( '.baton-loop-frame' ) ).toHaveCount( 1 );
+			await expect(
+				page.locator( '[data-node-id="s-process"]' )
+			).toBeVisible();
 
-		// Pick "order_id" in the Iterate over FieldPathPicker.
-		await inspector
-			.locator( '.baton-loop-panel button.baton-field-picker__trigger' )
-			.click();
-		await page
-			.locator( '.baton-token-picker__popover .baton-token-tree__leaf' )
-			.filter( { hasText: 'order_id' } )
-			.first()
-			.click();
+			// Canvas edge between Loop Container and Step 3 shows the warning state.
+			const warnChip = page.locator( '.baton-edge-chip--warn' ).first();
+			await expect( warnChip ).toBeVisible();
 
-		// Loop-mismatch warning immediately surfaces in LoopPanel and links straight to Step 3's data filter.
-		const fixLink = inspector.getByRole( 'button', {
-			name: /Update data filter for Step 3/,
-		} );
-		await expect( fixLink ).toBeVisible();
+			// Click the mismatched Data Filter edge chip to open the guided fix notice.
+			await warnChip.click();
 
-		// Also verify the canvas edge between Step 2 and Step 3 shows the warning state.
-		await expect(
-			page.locator( '.baton-edge-chip--warn' ).first()
-		).toBeVisible();
+			const inspector = page.locator( 'aside.baton-studio-inspector' );
+			const mismatchStatus = inspector.getByRole( 'status' );
+			await expect( mismatchStatus ).toBeVisible();
+			await expect(
+				mismatchStatus.getByRole( 'button', { name: 'First item' } )
+			).toBeVisible();
+			await expect(
+				mismatchStatus.getByRole( 'button', { name: 'Each item' } )
+			).toBeVisible();
 
-		// Follow the guided link to the mismatched Data Filter.
-		await fixLink.click();
+			// Click "First item" to rewrite processed_id -> results.0.processed_id.
+			await mismatchStatus
+				.getByRole( 'button', { name: 'First item' } )
+				.click();
 
-		// Guided fix notice offers "First item" and "Each item".
-		const mismatchStatus = inspector.getByRole( 'status' );
-		await expect( mismatchStatus ).toBeVisible();
-		await expect(
-			mismatchStatus.getByRole( 'button', { name: 'First item' } )
-		).toBeVisible();
-		await expect(
-			mismatchStatus.getByRole( 'button', { name: 'Each item' } )
-		).toBeVisible();
+			// Warning clears and mapping updates to results.0.processed_id.
+			await expect(
+				inspector.locator( '.baton-inspector__mapping-card' ).first()
+			).toContainText( 'results.0.processed_id' );
+			await expect( page.locator( '.baton-edge-chip--warn' ) ).toHaveCount(
+				0
+			);
 
-		// Click "First item" to rewrite processed_id -> 0.processed_id.
-		await mismatchStatus
-			.getByRole( 'button', { name: 'First item' } )
-			.click();
+			// Save & Run — verify Loop Container runs 3 iterations and Step 3 receives the first processed order ID (101).
+			await page.locator( '.baton-studio__run-btn' ).click();
+			const consoleDrawer = page.locator( '#aw-run-panel' );
+			await expect(
+				consoleDrawer.locator( '.baton-console__summary.is-ok' )
+			).toContainText( 'Workflow completed successfully.' );
 
-		// Warning clears and mapping updates to 0.processed_id.
-		await expect(
-			inspector.locator( '.baton-inspector__mapping-card' ).first()
-		).toContainText( '0.processed_id' );
-		await expect( page.locator( '.baton-edge-chip--warn' ) ).toHaveCount(
-			0
-		);
+			const step2Details = consoleDrawer
+				.locator( 'details.baton-console__step' )
+				.nth( 1 );
+			await expect( step2Details ).toContainText( /3\/3 iter/ );
+			await step2Details.locator( 'summary' ).click();
+			const step2Output = step2Details.getByLabel( 'Step 2 output JSON' );
+			await expect( step2Output ).toContainText( '101' );
+			await expect( step2Output ).toContainText( '202' );
+			await expect( step2Output ).toContainText( '303' );
 
-		// Save & Run — verify Step 2 loops 3x and Step 3 receives the first processed order ID (101).
-		await page.locator( '.baton-studio__run-btn' ).click();
-		const consoleDrawer = page.locator( '#aw-run-panel' );
-		await expect(
-			consoleDrawer.locator( '.baton-console__summary.is-ok' )
-		).toContainText( 'Workflow completed successfully.' );
-
-		const step2Details = consoleDrawer
-			.locator( 'details.baton-console__step' )
-			.nth( 1 );
-		await expect( step2Details ).toContainText( /Loop 3/ );
-		await step2Details.locator( 'summary' ).click();
-		const step2Output = step2Details.getByLabel( 'Step 2 output JSON' );
-		await expect( step2Output ).toContainText( '101' );
-		await expect( step2Output ).toContainText( '202' );
-		await expect( step2Output ).toContainText( '303' );
-
-		const step3Details = consoleDrawer
-			.locator( 'details.baton-console__step' )
-			.nth( 2 );
-		await step3Details.locator( 'summary' ).click();
-		await expect(
-			step3Details.getByLabel( 'Step 3 output JSON' )
-		).toContainText( '101 [done]' );
-	} );
+			const step3Details = consoleDrawer
+				.locator( 'details.baton-console__step' )
+				.nth( 2 );
+			await step3Details.locator( 'summary' ).click();
+			await expect(
+				step3Details.getByLabel( 'Step 3 output JSON' )
+			).toContainText( '101 [done]' );
+		}
+	);
 } );

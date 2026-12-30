@@ -359,7 +359,12 @@ function serializeAbilityStep( step ) {
 		input_mappings: step.input_mappings || [],
 	};
 	const stableId = sanitizeStepId( step.id );
-	if ( stableId && stableId !== 'input' && stableId !== 'loop' ) {
+	if (
+		stableId &&
+		stableId !== 'input' &&
+		stableId !== 'loop' &&
+		stableId !== 'loop_output'
+	) {
 		s.id = stableId;
 	}
 	return s;
@@ -401,7 +406,12 @@ export function definitionFromSteps( steps, initialInput = {}, edges = null ) {
 						.map( serializeAbilityStep ),
 				};
 				const stableId = sanitizeStepId( step.id );
-				if ( stableId && stableId !== 'input' && stableId !== 'loop' ) {
+				if (
+					stableId &&
+					stableId !== 'input' &&
+					stableId !== 'loop' &&
+					stableId !== 'loop_output'
+				) {
 					container.id = stableId;
 				}
 				if ( Array.isArray( step.edges ) ) {

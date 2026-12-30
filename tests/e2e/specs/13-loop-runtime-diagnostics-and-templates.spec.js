@@ -8,18 +8,18 @@ const {
 	ensureInspectorOpen,
 } = require( '../helpers/wp' );
 
-test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guided fixes, and unlooping', () => {
+test.describe( '13 · Loop Container runtime diagnostics, Each-item & string-template guided fixes', () => {
 	test.beforeEach( () => {
 		resetBatonData();
 	} );
 
-	test( 'diagnoses an unfixed loop mismatch on a failed run in Console, navigates to Data Filter, fixes it, and succeeds on re-run', async ( {
+	test( 'diagnoses an unfixed Loop Container mismatch on a failed run in Console, navigates to Data Filter, fixes it, and succeeds on re-run', async ( {
 		page,
 	} ) => {
-		// Seed a workflow with an intentional loop mismatch:
+		// Seed a workflow with an intentional Loop Container output mismatch:
 		// Step 1: Orders Producer -> { orders: [{id: 101}, {id: 202}, {id: 303}] }
-		// Step 2: Process Order (looping on order_id -> outputs array of {processed_id, status})
-		// Step 3: Rich Form Echo (requires title & priority; maps `status` directly without 0. or *. prefix!)
+		// Step 2: Loop Container wrapping Process Order -> outputs { results: [{processed_id, status}, ...], ... }
+		// Step 3: Rich Form Echo (requires title & priority; maps `status` directly without results.0. or results.*. prefix!)
 		await openNewWorkflow( page, 'node' );
 		const saved = await saveWorkflowViaRest( page, {
 			workflow_title: 'Runtime Loop Failure Diagnostic',
@@ -32,17 +32,28 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 						input: {},
 					},
 					{
-						id: 's-process',
-						ability: 'baton-test/process-order',
-						input: { action: 'verify' },
-						loop: { field: 'order_id' },
-						input_mappings: [
+						id: 'loop-orders',
+						type: 'loop',
+						label: 'Verify orders',
+						loop: {
+							source: 's-orders',
+							path: 'orders',
+						},
+						steps: [
 							{
-								source: 's-orders',
-								path: 'orders.*.id',
-								target: 'order_id',
+								id: 's-process',
+								ability: 'baton-test/process-order',
+								input: { action: 'verify' },
+								input_mappings: [
+									{
+										source: 'loop',
+										path: 'item.id',
+										target: 'order_id',
+									},
+								],
 							},
 						],
+						edges: [ { source: 'loop', target: 's-process' } ],
 					},
 					{
 						id: 's-rich',
@@ -50,7 +61,7 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 						input: { priority: 5 },
 						input_mappings: [
 							{
-								source: 's-process',
+								source: 'loop-orders',
 								path: 'status',
 								target: 'title',
 							},
@@ -59,8 +70,8 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 				],
 				edges: [
 					{ source: 'input', target: 's-orders' },
-					{ source: 's-orders', target: 's-process' },
-					{ source: 's-process', target: 's-rich' },
+					{ source: 's-orders', target: 'loop-orders' },
+					{ source: 'loop-orders', target: 's-rich' },
 				],
 			},
 		} );
@@ -91,10 +102,10 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 		await expect( statusNotice ).toBeVisible();
 		await statusNotice.getByRole( 'button', { name: 'First item' } ).click();
 
-		// Mapping rewrites to 0.status and warning clears.
+		// Mapping rewrites to results.0.status and warning clears.
 		await expect(
 			inspector.locator( '.baton-inspector__mapping-card' ).first()
-		).toContainText( '0.status' );
+		).toContainText( 'results.0.status' );
 
 		// Save & Run -> workflow now succeeds end-to-end.
 		await page.locator( '.baton-studio__run-btn' ).click();
@@ -110,13 +121,13 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 		).toContainText( '"received_title": "verifyed"' );
 	} );
 
-	test( 'guides fixing string-template loop mismatches with Each item and reversing them with Use single result when unlooping', async ( {
+	test( 'guides fixing string-template Loop Container mismatches with Each item and executes cleanly', async ( {
 		page,
 	} ) => {
-		// Step 2 loops; Step 3 references Step 2 via a {{steps.s-process.processed_id}} string template.
+		// Step 2 is a Loop Container; Step 3 references it via {{steps.loop-orders.processed_id}}.
 		await openNewWorkflow( page, 'node' );
 		const saved = await saveWorkflowViaRest( page, {
-			workflow_title: 'Template Loop & Unloop Fix',
+			workflow_title: 'Template Loop Container Fix',
 			workflow_definition: {
 				initial_input: {},
 				steps: [
@@ -126,31 +137,42 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 						input: {},
 					},
 					{
-						id: 's-process',
-						ability: 'baton-test/process-order',
-						input: { action: 'ship' },
-						loop: { field: 'order_id' },
-						input_mappings: [
+						id: 'loop-orders',
+						type: 'loop',
+						label: 'Ship orders',
+						loop: {
+							source: 's-orders',
+							path: 'orders',
+						},
+						steps: [
 							{
-								source: 's-orders',
-								path: 'orders.*.id',
-								target: 'order_id',
+								id: 's-process',
+								ability: 'baton-test/process-order',
+								input: { action: 'ship' },
+								input_mappings: [
+									{
+										source: 'loop',
+										path: 'item.id',
+										target: 'order_id',
+									},
+								],
 							},
 						],
+						edges: [ { source: 'loop', target: 's-process' } ],
 					},
 					{
 						id: 's-tag',
 						ability: 'baton-test/append-tag',
 						input: {
-							text: 'IDs: {{steps.s-process.processed_id}}',
+							text: 'IDs: {{steps.loop-orders.processed_id}}',
 							tag: 'batch',
 						},
 					},
 				],
 				edges: [
 					{ source: 'input', target: 's-orders' },
-					{ source: 's-orders', target: 's-process' },
-					{ source: 's-process', target: 's-tag' },
+					{ source: 's-orders', target: 'loop-orders' },
+					{ source: 'loop-orders', target: 's-tag' },
 				],
 			},
 		} );
@@ -164,7 +186,7 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 		const stepWarning = inspector.locator( '.baton-step-loop-warning' );
 		await expect( stepWarning ).toBeVisible();
 
-		// Click "Each item" to rewrite {{steps.s-process.processed_id}} -> {{steps.s-process.*.processed_id}}.
+		// Click "Each item" to rewrite {{steps.loop-orders.processed_id}} -> {{steps.loop-orders.results.*.processed_id}}.
 		await stepWarning.getByRole( 'button', { name: 'Each item' } ).click();
 		await expect( stepWarning ).toHaveCount( 0 );
 		const textInput = inspector
@@ -173,36 +195,27 @@ test.describe( '13 · Loop runtime diagnostics, Each-item & string-template guid
 			.locator( 'input[type="text"], textarea' )
 			.first();
 		await expect( textInput ).toHaveValue(
-			/\{\{steps\.s-process\.\*\.processed_id\}\}/
+			/\{\{steps\.loop-orders\.results\.\*\.processed_id\}\}/
 		);
 
-		// Now turn the loop OFF on Step 2 -> LoopPanel warns that Step 3 needs updating.
-		await page.locator( '[data-node-id="s-process"]' ).click();
-		const loopPanelToggle = inspector.getByRole( 'button', {
-			name: /^Loop \(Active\)/,
-		} );
-		await expect( loopPanelToggle ).toBeVisible();
-		if (
-			( await loopPanelToggle.getAttribute( 'aria-expanded' ) ) !== 'true'
-		) {
-			await loopPanelToggle.click();
-		}
-		await inspector.getByRole( 'button', { name: 'Remove loop' } ).click();
-
-		const jumpToStep3 = inspector.getByRole( 'button', {
-			name: /Update Step 3/,
-		} );
-		await expect( jumpToStep3 ).toBeVisible();
-		await jumpToStep3.click();
-
-		// StepLoopWarning now offers "Use single result" to strip the stale `*.` prefix.
-		await expect( stepWarning ).toBeVisible();
-		await stepWarning
-			.getByRole( 'button', { name: 'Use single result' } )
-			.click();
-		await expect( stepWarning ).toHaveCount( 0 );
-		await expect( textInput ).toHaveValue(
-			/\{\{steps\.s-process\.processed_id\}\}/
-		);
+		// Save & Run -> verify template interpolates all 3 processed IDs.
+		await page.locator( '.baton-studio__run-btn' ).click();
+		const consoleDrawer = page.locator( '#aw-run-panel' );
+		await expect(
+			consoleDrawer.locator( '.baton-console__summary.is-ok' )
+		).toContainText( 'Workflow completed successfully.' );
+		const step3 = consoleDrawer
+			.locator( 'details.baton-console__step' )
+			.nth( 2 );
+		await step3.locator( 'summary' ).click();
+		await expect(
+			step3.getByLabel( 'Step 3 output JSON' )
+		).toContainText( '101' );
+		await expect(
+			step3.getByLabel( 'Step 3 output JSON' )
+		).toContainText( '202' );
+		await expect(
+			step3.getByLabel( 'Step 3 output JSON' )
+		).toContainText( '303' );
 	} );
 } );

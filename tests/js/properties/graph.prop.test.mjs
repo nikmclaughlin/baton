@@ -7,6 +7,7 @@ import {
 	buildGraphIndex,
 	defaultLinearEdges,
 	findMappingTargetCollisions,
+	findStepLocation,
 	getCycleBlockingNodeIds,
 	isNonLinearGraph,
 	mappingsForEdge,
@@ -27,9 +28,12 @@ import {
 } from '../../../src/editor/utils.js';
 import {
 	DANGEROUS_IDS,
+	RESERVED_NODE_IDS,
 	arbitraryDirectedGraphArb,
 	cleanStepIdArb,
 	dagArb,
+	innerDagArb,
+	loopContainerArb,
 	rawStepIdArb,
 	stepNodeIdsArb,
 } from './arbitraries.mjs';
@@ -125,7 +129,6 @@ function makeStep( id, ability = 'test/ability' ) {
 		input: {},
 		use_previous_output: false,
 		input_mappings: [],
-		loop: null,
 	};
 }
 
@@ -1029,10 +1032,6 @@ describe( 'Graph engine property-based invariants (src/editor/graph.js)', () => 
 						ability: abilitySlugArb,
 						input: safeObjArb,
 						use_previous_output: fc.boolean(),
-						loopField: fc.option(
-							fc.stringMatching( /^[a-z][a-z0-9_.]{0,12}$/ ),
-							{ nil: null }
-						),
 					} ),
 					{ minLength: 8, maxLength: 8 }
 				),
@@ -1065,9 +1064,6 @@ describe( 'Graph engine property-based invariants (src/editor/graph.js)', () => 
 							input: cfg.input,
 							use_previous_output: cfg.use_previous_output,
 							input_mappings: mappings,
-							loop: cfg.loopField
-								? { field: cfg.loopField }
-								: null,
 						};
 					} );
 
@@ -1102,10 +1098,6 @@ describe( 'Graph engine property-based invariants (src/editor/graph.js)', () => 
 						assert.deepEqual(
 							reloaded.input_mappings,
 							steps[ idx ].input_mappings
-						);
-						assert.deepEqual(
-							reloaded.loop ?? null,
-							steps[ idx ].loop
 						);
 					} );
 
@@ -1315,10 +1307,635 @@ describe( 'Graph engine property-based invariants (src/editor/graph.js)', () => 
 	} );
 
 	// -------------------------------------------------------------------------
-	// Extension point for PR #5 (Loop Containers):
-	// Once Loop Containers merge into `src/editor/graph.js`, add container
-	// invariants here reusing `dagArb`, `stepNodeIdsArb`, and the command model
-	// (e.g., container membership uniqueness, no cross-boundary cycle leaks,
-	// and container serialization round-trips).
+	// Loop Container Invariants (PR #5)
 	// -------------------------------------------------------------------------
+
+	it( 'loop inner DAGs respect reserved IDs, loop_output sinks, and cycle-guard symmetry', async () => {
+		await fc.assert(
+			fc.property(
+				stepNodeIdsArb( 1, 5 ),
+				innerDagArb( { minNodes: 0, maxNodes: 6 } ),
+				( outerIds, innerDag ) => {
+					const innerSteps = innerDag.stepNodeIds.map( ( id ) =>
+						makeStep( id )
+					);
+					const resolvedInnerIds = resolveStepNodeIds(
+						innerSteps,
+						outerIds
+					);
+					const outerSet = new Set( outerIds );
+
+					// Disjoint from outer IDs and all reserved node IDs.
+					for ( const id of resolvedInnerIds ) {
+						assert.equal( outerSet.has( id ), false );
+						assert.equal( RESERVED_NODE_IDS.has( id ), false );
+						assert.equal( DANGEROUS_IDS.has( id ), false );
+					}
+
+					const normalized = normalizeEdges(
+						innerDag.edges,
+						resolvedInnerIds,
+						'loop'
+					);
+					const topo = topologicalSortSteps(
+						resolvedInnerIds,
+						normalized,
+						'loop'
+					);
+
+					assert.equal( topo.hasCycle, false );
+					assert.equal( topo.order.length, resolvedInnerIds.length );
+
+					// Explicit outputSources match edges targeting 'loop_output' in topological order.
+					const expectedOutputSet = new Set(
+						normalized
+							.filter(
+								( e ) =>
+									e.target === 'loop_output' &&
+									e.source !== 'loop'
+							)
+							.map( ( e ) => e.source )
+					);
+					assert.deepEqual(
+						topo.outputSources,
+						topo.order.filter( ( id ) =>
+							expectedOutputSet.has( id )
+						)
+					);
+
+					// Cycle guards never block 'loop' entry or 'loop_output' exit edges,
+					// and agree with each other for every inner node pair.
+					for ( const a of resolvedInnerIds ) {
+						assert.equal(
+							wouldCreateCycle( normalized, 'loop', a, 'loop' ),
+							false
+						);
+						assert.equal(
+							wouldCreateCycle(
+								normalized,
+								a,
+								'loop_output',
+								'loop'
+							),
+							false
+						);
+						const blockedOut = getCycleBlockingNodeIds(
+							normalized,
+							a,
+							'out',
+							'loop'
+						);
+						for ( const b of resolvedInnerIds ) {
+							const creates = wouldCreateCycle(
+								normalized,
+								a,
+								b,
+								'loop'
+							);
+							assert.equal( blockedOut.has( b ), creates );
+						}
+					}
+				}
+			),
+			fcOptions()
+		);
+	} );
+
+	it( 'mixed outer + Loop Container definitions round-trip losslessly and resolve full layouts', async () => {
+		const workflowWithLoopsArb = fc
+			.tuple(
+				dagArb( { minNodes: 1, maxNodes: 5 } ),
+				fc.boolean(),
+				fc.array( fc.boolean(), { minLength: 5, maxLength: 5 } )
+			)
+			.chain( ( [ outerDag, explicitOuterEdges, isLoopFlags ] ) => {
+				const outerIds = outerDag.stepNodeIds;
+				const stepArbs = outerIds.map( ( id, idx ) => {
+					if ( isLoopFlags[ idx ] ) {
+						const upstreamSources = [
+							'initial',
+							'previous',
+							...outerIds.slice( 0, idx ),
+						];
+						return loopContainerArb( {
+							id,
+							availableSources: upstreamSources,
+							minInner: 0,
+							maxInner: 4,
+							reservedIds: outerIds,
+						} );
+					}
+					return fc.constant( {
+						id,
+						ability: 'baton/log',
+						input: { message: `outer-${ idx }` },
+						use_previous_output: false,
+						input_mappings: [],
+					} );
+				} );
+				return fc.tuple(
+					fc.constant( outerDag ),
+					fc.constant( explicitOuterEdges ),
+					fc.tuple( ...stepArbs )
+				);
+			} );
+
+		await fc.assert(
+			fc.property(
+				workflowWithLoopsArb,
+				( [ outerDag, explicitOuterEdges, rawSteps ] ) => {
+					const steps = normalizeStepsWithIds( rawSteps );
+					const outerIds = resolveStepNodeIds( steps );
+					const outerEdges = explicitOuterEdges
+						? normalizeEdges( outerDag.edges, outerIds )
+						: null;
+
+					const def1 = definitionFromSteps(
+						steps,
+						{ tenant: 'acme' },
+						outerEdges
+					);
+					const json1 = JSON.stringify( def1 );
+					const parsed = safeJsonParse( json1 );
+					const reloaded = normalizeStepsWithIds( parsed.steps );
+
+					// Every outer step, Loop Container, and inner step is uniquely locatable.
+					const seenAllIds = new Set();
+					reloaded.forEach( ( step, oIdx ) => {
+						assert.equal( seenAllIds.has( step.id ), false );
+						seenAllIds.add( step.id );
+						const outerLoc = findStepLocation( reloaded, step.id );
+						assert.equal( outerLoc?.scope, 'outer' );
+						assert.equal( outerLoc?.index, oIdx );
+
+						if ( step.type === 'loop' ) {
+							assert.ok( Array.isArray( step.steps ) );
+							step.steps.forEach( ( inner, iIdx ) => {
+								assert.notEqual( inner.type, 'loop' );
+								assert.equal(
+									seenAllIds.has( inner.id ),
+									false
+								);
+								seenAllIds.add( inner.id );
+								const innerLoc = findStepLocation(
+									reloaded,
+									inner.id
+								);
+								assert.equal( innerLoc?.scope, 'inner' );
+								assert.equal( innerLoc?.containerIndex, oIdx );
+								assert.equal( innerLoc?.innerIndex, iIdx );
+							} );
+						}
+					} );
+
+					// Second round-trip is byte-identical.
+					const def2 = definitionFromSteps(
+						reloaded,
+						parsed.initial_input,
+						explicitOuterEdges ? parsed.edges : null
+					);
+					assert.equal( JSON.stringify( def2 ), json1 );
+
+					// resolveLayout covers 'input', every outer ID, and every inner ID, and is idempotent.
+					const layout = resolveLayout( reloaded, {} );
+					assert.deepEqual(
+						Object.keys( layout ).sort(),
+						[ 'input', ...seenAllIds ].sort()
+					);
+					for ( const pos of Object.values( layout ) ) {
+						assert.equal( Number.isFinite( pos.x ), true );
+						assert.equal( Number.isFinite( pos.y ), true );
+					}
+					assert.deepEqual(
+						resolveLayout( reloaded, layout ),
+						layout
+					);
+				}
+			),
+			fcOptions()
+		);
+	} );
+
+	it( 'arbitrary sequences of Loop Container wrap, adopt, eject, and inner-graph edits preserve all invariants', async () => {
+		function assertLoopWorkflowInvariants( state ) {
+			const outerIds = resolveStepNodeIds( state.steps );
+			const outerSet = new Set( outerIds );
+			assert.equal( outerIds.length, state.steps.length );
+			assert.equal( outerSet.size, outerIds.length );
+
+			// Outer edges normalized & acyclic.
+			const normOuter = normalizeEdges( state.edges, outerIds );
+			assert.deepEqual( state.edges, normOuter );
+			const outerTopo = topologicalSortSteps( outerIds, state.edges );
+			assert.equal( outerTopo.hasCycle, false );
+
+			// Outer mappings have zero orphans.
+			assert.equal(
+				pruneOrphanedMappings( state.steps, outerIds, state.edges ),
+				state.steps
+			);
+
+			const allIds = new Set( outerIds );
+			const reserved = [ ...outerIds ];
+
+			state.steps.forEach( ( step ) => {
+				if ( step.type !== 'loop' ) {
+					return;
+				}
+				assert.ok( Array.isArray( step.steps ) );
+				const innerIds = resolveStepNodeIds( step.steps, reserved );
+				const innerSet = new Set( innerIds );
+				assert.equal( innerSet.size, step.steps.length );
+
+				step.steps.forEach( ( inner, idx ) => {
+					assert.notEqual(
+						inner.type,
+						'loop',
+						'Loop containers must never nest inline'
+					);
+					assert.equal(
+						allIds.has( innerIds[ idx ] ),
+						false,
+						'Inner step IDs must be globally unique'
+					);
+					allIds.add( innerIds[ idx ] );
+					reserved.push( innerIds[ idx ] );
+				} );
+
+				const innerEdges = normalizeEdges(
+					step.edges,
+					innerIds,
+					'loop'
+				);
+				assert.deepEqual( step.edges, innerEdges );
+
+				// No cross-boundary edges.
+				for ( const edge of innerEdges ) {
+					assert.ok(
+						edge.source === 'loop' || innerSet.has( edge.source )
+					);
+					assert.ok(
+						edge.target === 'loop_output' ||
+							innerSet.has( edge.target )
+					);
+				}
+
+				// Inner graph is acyclic.
+				const innerTopo = topologicalSortSteps(
+					innerIds,
+					innerEdges,
+					'loop'
+				);
+				assert.equal( innerTopo.hasCycle, false );
+
+				// Inner mappings have zero orphans.
+				const allowedExternal = new Set( [ 'input', ...outerIds ] );
+				assert.equal(
+					pruneOrphanedMappings(
+						step.steps,
+						innerIds,
+						innerEdges,
+						'loop',
+						allowedExternal
+					),
+					step.steps
+				);
+			} );
+
+			// Layout covers all outer + inner nodes cleanly.
+			const layout = resolveLayout( state.steps, state.layout );
+			assert.deepEqual(
+				Object.keys( layout ).sort(),
+				[ 'input', ...allIds ].sort()
+			);
+		}
+
+		class WrapOuterStepCmd {
+			constructor( pick ) {
+				this.pick = pick;
+			}
+			check( m ) {
+				return m.steps.some( ( s ) => s.type !== 'loop' );
+			}
+			run( m, real ) {
+				const candidates = real.steps
+					.map( ( s, idx ) => ( { s, idx } ) )
+					.filter( ( { s } ) => s.type !== 'loop' );
+				const { s: targetStep, idx } =
+					candidates[ this.pick % candidates.length ];
+				const loopId = `loop-op${ m.nextSeq++ }`;
+				const innerStep = { ...targetStep, input_mappings: [] };
+				const container = {
+					id: loopId,
+					type: 'loop',
+					label: '',
+					loop: { source: 'initial', path: 'items' },
+					steps: [ innerStep ],
+					edges: [
+						{
+							id: `edge-loop-to-${ innerStep.id }`,
+							source: 'loop',
+							target: innerStep.id,
+						},
+					],
+				};
+
+				const nextSteps = real.steps.map( ( s, i ) =>
+					i === idx ? container : s
+				);
+				const nextOuterIds = resolveStepNodeIds( nextSteps );
+				const rewiredEdges = real.edges.map( ( e ) => ( {
+					source: e.source === targetStep.id ? loopId : e.source,
+					target: e.target === targetStep.id ? loopId : e.target,
+				} ) );
+				const nextEdges = normalizeEdges( rewiredEdges, nextOuterIds );
+				real.steps = pruneOrphanedMappings(
+					nextSteps,
+					nextOuterIds,
+					nextEdges
+				);
+				real.edges = nextEdges;
+				m.steps = real.steps;
+				assertLoopWorkflowInvariants( real );
+			}
+			toString() {
+				return `WrapOuterStep(${ this.pick })`;
+			}
+		}
+
+		class AdoptOuterStepCmd {
+			constructor( outerPick, loopPick ) {
+				this.outerPick = outerPick;
+				this.loopPick = loopPick;
+			}
+			check( m ) {
+				return (
+					m.steps.some( ( s ) => s.type !== 'loop' ) &&
+					m.steps.some( ( s ) => s.type === 'loop' )
+				);
+			}
+			run( m, real ) {
+				const outerAbility = real.steps.filter(
+					( s ) => s.type !== 'loop'
+				);
+				const loops = real.steps.filter( ( s ) => s.type === 'loop' );
+				const moved = outerAbility[ this.outerPick % outerAbility.length ];
+				const targetLoop = loops[ this.loopPick % loops.length ];
+
+				const innerMoved = { ...moved, input_mappings: [] };
+				const nextInnerSteps = [ ...targetLoop.steps, innerMoved ];
+				const nextSteps = real.steps
+					.filter( ( s ) => s.id !== moved.id )
+					.map( ( s ) => {
+						if ( s.id !== targetLoop.id ) {
+							return s;
+						}
+						const innerIds = resolveStepNodeIds( nextInnerSteps );
+						const nextInnerEdges = normalizeEdges(
+							[
+								...( s.edges || [] ),
+								{
+									source: 'loop',
+									target: innerMoved.id,
+								},
+							],
+							innerIds,
+							'loop'
+						);
+						return {
+							...s,
+							steps: nextInnerSteps,
+							edges: nextInnerEdges,
+						};
+					} );
+
+				const nextOuterIds = resolveStepNodeIds( nextSteps );
+				const nextEdges = normalizeEdges(
+					real.edges.filter(
+						( e ) => e.source !== moved.id && e.target !== moved.id
+					),
+					nextOuterIds
+				);
+				real.steps = pruneOrphanedMappings(
+					nextSteps,
+					nextOuterIds,
+					nextEdges
+				);
+				real.edges = nextEdges;
+				m.steps = real.steps;
+				assertLoopWorkflowInvariants( real );
+			}
+			toString() {
+				return `AdoptOuterStep(${ this.outerPick }, ${ this.loopPick })`;
+			}
+		}
+
+		class EjectInnerStepCmd {
+			constructor( loopPick, innerPick ) {
+				this.loopPick = loopPick;
+				this.innerPick = innerPick;
+			}
+			check( m ) {
+				return m.steps.some(
+					( s ) => s.type === 'loop' && s.steps.length > 0
+				);
+			}
+			run( m, real ) {
+				const loops = real.steps.filter(
+					( s ) => s.type === 'loop' && s.steps.length > 0
+				);
+				const loop = loops[ this.loopPick % loops.length ];
+				const ejected = loop.steps[ this.innerPick % loop.steps.length ];
+				const remainingInner = loop.steps.filter(
+					( s ) => s.id !== ejected.id
+				);
+				const outerIdsAfter = resolveStepNodeIds( [
+					...real.steps,
+					{ ...ejected, input_mappings: [] },
+				] );
+				const allowedExternal = new Set( [ 'input', ...outerIdsAfter ] );
+
+				const nextSteps = [
+					...real.steps.map( ( s ) => {
+						if ( s.id !== loop.id ) {
+							return s;
+						}
+						const remIds = resolveStepNodeIds(
+							remainingInner,
+							outerIdsAfter
+						);
+						const nextInnerEdges = normalizeEdges(
+							( s.edges || [] ).filter(
+								( e ) =>
+									e.source !== ejected.id &&
+									e.target !== ejected.id
+							),
+							remIds,
+							'loop'
+						);
+						const prunedInner = pruneOrphanedMappings(
+							remainingInner,
+							remIds,
+							nextInnerEdges,
+							'loop',
+							allowedExternal
+						);
+						return {
+							...s,
+							steps: prunedInner,
+							edges: nextInnerEdges,
+						};
+					} ),
+					{ ...ejected, input_mappings: [] },
+				];
+
+				const nextOuterIds = resolveStepNodeIds( nextSteps );
+				const nextEdges = normalizeEdges( real.edges, nextOuterIds );
+				real.steps = pruneOrphanedMappings(
+					nextSteps,
+					nextOuterIds,
+					nextEdges
+				);
+				real.edges = nextEdges;
+				m.steps = real.steps;
+				assertLoopWorkflowInvariants( real );
+			}
+			toString() {
+				return `EjectInnerStep(${ this.loopPick }, ${ this.innerPick })`;
+			}
+		}
+
+		class EditInnerEdgeCmd {
+			constructor( loopPick, srcPick, tgtPick, toggleOutput ) {
+				this.loopPick = loopPick;
+				this.srcPick = srcPick;
+				this.tgtPick = tgtPick;
+				this.toggleOutput = toggleOutput;
+			}
+			check( m ) {
+				return m.steps.some(
+					( s ) => s.type === 'loop' && s.steps.length > 0
+				);
+			}
+			run( m, real ) {
+				const loops = real.steps.filter(
+					( s ) => s.type === 'loop' && s.steps.length > 0
+				);
+				const loop = loops[ this.loopPick % loops.length ];
+				const outerIds = resolveStepNodeIds( real.steps );
+				const innerIds = resolveStepNodeIds( loop.steps, outerIds );
+				const srcId = innerIds[ this.srcPick % innerIds.length ];
+				const tgtId = this.toggleOutput
+					? 'loop_output'
+					: innerIds[ this.tgtPick % innerIds.length ];
+
+				if (
+					wouldCreateCycle( loop.edges || [], srcId, tgtId, 'loop' )
+				) {
+					assertLoopWorkflowInvariants( real );
+					return;
+				}
+
+				const exists = ( loop.edges || [] ).some(
+					( e ) => e.source === srcId && e.target === tgtId
+				);
+				const rawNext = exists
+					? ( loop.edges || [] ).filter(
+							( e ) => ! ( e.source === srcId && e.target === tgtId )
+						)
+					: [ ...( loop.edges || [] ), { source: srcId, target: tgtId } ];
+
+				const nextInnerEdges = normalizeEdges(
+					rawNext,
+					innerIds,
+					'loop'
+				);
+				const allowedExternal = new Set( [ 'input', ...outerIds ] );
+				const prunedInner = pruneOrphanedMappings(
+					loop.steps,
+					innerIds,
+					nextInnerEdges,
+					'loop',
+					allowedExternal
+				);
+
+				real.steps = real.steps.map( ( s ) =>
+					s.id === loop.id
+						? { ...s, steps: prunedInner, edges: nextInnerEdges }
+						: s
+				);
+				m.steps = real.steps;
+				assertLoopWorkflowInvariants( real );
+			}
+			toString() {
+				return `EditInnerEdge(${ this.loopPick }, out=${ this.toggleOutput })`;
+			}
+		}
+
+		class AddOuterForLoopCmd {
+			check( m ) {
+				return m.steps.length < 8;
+			}
+			run( m, real ) {
+				const id = `s-l${ m.nextSeq++ }`;
+				const nextSteps = [ ...real.steps, makeStep( id ) ];
+				const nextIds = resolveStepNodeIds( nextSteps );
+				real.steps = nextSteps;
+				real.edges = normalizeEdges( real.edges, nextIds );
+				m.steps = real.steps;
+				assertLoopWorkflowInvariants( real );
+			}
+			toString() {
+				return 'AddOuterForLoop()';
+			}
+		}
+
+		const loopCmdsArb = fc.commands(
+			[
+				fc.constant( new AddOuterForLoopCmd() ),
+				fc
+					.integer( { min: 0, max: 20 } )
+					.map( ( p ) => new WrapOuterStepCmd( p ) ),
+				fc
+					.tuple(
+						fc.integer( { min: 0, max: 20 } ),
+						fc.integer( { min: 0, max: 20 } )
+					)
+					.map( ( [ a, b ] ) => new AdoptOuterStepCmd( a, b ) ),
+				fc
+					.tuple(
+						fc.integer( { min: 0, max: 20 } ),
+						fc.integer( { min: 0, max: 20 } )
+					)
+					.map( ( [ a, b ] ) => new EjectInnerStepCmd( a, b ) ),
+				fc
+					.tuple(
+						fc.integer( { min: 0, max: 20 } ),
+						fc.integer( { min: 0, max: 20 } ),
+						fc.integer( { min: 0, max: 20 } ),
+						fc.boolean()
+					)
+					.map(
+						( [ l, s, t, out ] ) =>
+							new EditInnerEdgeCmd( l, s, t, out )
+					),
+			],
+			{ maxCommands: 25 }
+		);
+
+		await fc.assert(
+			fc.property( loopCmdsArb, ( cmds ) => {
+				const initSteps = [ makeStep( 's-0' ), makeStep( 's-1' ) ];
+				const initEdges = defaultLinearEdges( [ 's-0', 's-1' ] );
+				const model = { steps: initSteps, nextSeq: 2 };
+				const real = {
+					steps: initSteps,
+					edges: initEdges,
+					layout: { input: { x: 40, y: 20 } },
+				};
+				fc.modelRun( () => ( { model, real } ), cmds );
+			} ),
+			fcOptions()
+		);
+	} );
 } );

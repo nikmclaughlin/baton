@@ -2580,15 +2580,17 @@ function inspect1DArrayOutput( ability ) {
  *   whenever the ability's unlooped output is known to be a non-array (or a
  *   1D array followed by a second array segment).
  *
- * @param {string}      path              Dot path to check.
- * @param {boolean}     upstreamLoops     Whether the upstream step has an active loop.
- * @param {Object|null} [upstreamAbility] Optional upstream ability catalog entry.
+ * @param {string}      path                            Dot path to check.
+ * @param {boolean}     upstreamLoops                   Whether the upstream step has an active loop.
+ * @param {Object|null} [upstreamAbility]               Optional upstream ability catalog entry.
+ * @param {boolean}     [upstreamIsLoopContainer=false] Whether the upstream step is a Loop Container.
  * @return {{ reason: 'missing_loop_prefix'|'stale_loop_prefix', path: string }|null}
  */
 export function getLoopPathMismatch(
 	path,
 	upstreamLoops,
-	upstreamAbility = null
+	upstreamAbility = null,
+	upstreamIsLoopContainer = false
 ) {
 	const trimmed = typeof path === 'string' ? path.trim() : '';
 	if ( ! trimmed || trimmed === '$' ) {
@@ -2601,6 +2603,29 @@ export function getLoopPathMismatch(
 	}
 
 	const first = segments[ 0 ];
+
+	if ( upstreamIsLoopContainer ) {
+		if (
+			first === 'input_count' ||
+			first === 'iteration_count' ||
+			first === 'results_count'
+		) {
+			return null;
+		}
+		if ( first === 'results' ) {
+			if ( segments.length === 1 ) {
+				return null;
+			}
+			if ( isArrayIndexSegment( segments[ 1 ] ) ) {
+				return null;
+			}
+		}
+		return {
+			reason: 'missing_loop_prefix',
+			path: trimmed,
+		};
+	}
+
 	const startsWithArray = isArrayIndexSegment( first );
 
 	if ( Boolean( upstreamLoops ) ) {
@@ -2611,6 +2636,26 @@ export function getLoopPathMismatch(
 			};
 		}
 		return null;
+	}
+
+	if (
+		first === 'results' &&
+		segments.length >= 2 &&
+		isArrayIndexSegment( segments[ 1 ] )
+	) {
+		const props = upstreamAbility?.output_schema?.properties;
+		if (
+			isUpstreamOutputNonArray( upstreamAbility ) &&
+			! (
+				isPlainObject( props ) &&
+				Object.prototype.hasOwnProperty.call( props, 'results' )
+			)
+		) {
+			return {
+				reason: 'stale_loop_prefix',
+				path: trimmed,
+			};
+		}
 	}
 
 	if ( ! startsWithArray ) {
@@ -2658,22 +2703,48 @@ export function getLoopPathMismatch(
 /**
  * Produce an updated dot path for a loop-mismatched mapping path.
  *
- * @param {string} path         Original dot path.
- * @param {string} reason       'missing_loop_prefix' | 'stale_loop_prefix'.
- * @param {string} [prefix='*'] Loop prefix to add ('*' or '0') when enabling.
+ * @param {string}  path                    Original dot path.
+ * @param {string}  reason                  'missing_loop_prefix' | 'stale_loop_prefix'.
+ * @param {string}  [prefix='*']            Loop prefix to add ('*' or '0') when enabling.
+ * @param {boolean} [isLoopContainer=false] Whether the upstream step is a Loop Container.
  * @return {string}
  */
-export function rewritePathForLoopMismatch( path, reason, prefix = '*' ) {
+export function rewritePathForLoopMismatch(
+	path,
+	reason,
+	prefix = '*',
+	isLoopContainer = false
+) {
 	const trimmed = typeof path === 'string' ? path.trim() : '';
 	if ( ! trimmed ) {
 		return '';
 	}
 	if ( reason === 'missing_loop_prefix' ) {
 		const cleanPrefix = prefix === '0' ? '0' : '*';
+		if ( isLoopContainer ) {
+			const segments = trimmed.split( '.' ).filter( Boolean );
+			let rest = trimmed;
+			if ( segments[ 0 ] === 'results' && segments.length > 1 ) {
+				rest = segments.slice( 1 ).join( '.' );
+			} else if (
+				isArrayIndexSegment( segments[ 0 ] ) &&
+				segments.length > 1
+			) {
+				rest = segments.slice( 1 ).join( '.' );
+			}
+			return `results.${ cleanPrefix }.${ rest }`;
+		}
 		return `${ cleanPrefix }.${ trimmed }`;
 	}
 	if ( reason === 'stale_loop_prefix' ) {
 		const segments = trimmed.split( '.' ).filter( Boolean );
+		if (
+			segments[ 0 ] === 'results' &&
+			segments.length >= 2 &&
+			isArrayIndexSegment( segments[ 1 ] )
+		) {
+			return segments.slice( 2 ).join( '.' ) || '$';
+		}
 		const rest = segments.slice( 1 ).join( '.' );
 		return rest || '$';
 	}
@@ -2890,11 +2961,16 @@ export function buildWorkflowGraphIndex(
 				return null;
 			}
 			const upstreamStep = safeSteps[ idx ];
+			const isContainer = upstreamStep?.type === 'loop';
 			return {
 				idx,
 				nodeId,
-				loops: Boolean( upstreamStep?.loop?.field ),
+				isContainer,
+				loops: isContainer || Boolean( upstreamStep?.loop?.field ),
 				ability: abilitiesByStep[ idx ],
+				label: isContainer
+					? upstreamStep.label || 'Loop'
+					: abilitiesByStep[ idx ]?.label || '',
 			};
 		};
 
@@ -2927,7 +3003,8 @@ export function buildWorkflowGraphIndex(
 				const mismatch = getLoopPathMismatch(
 					row.path,
 					upstream.loops,
-					upstream.ability
+					upstream.ability,
+					upstream.isContainer
 				);
 				if ( ! mismatch ) {
 					continue;
@@ -2938,7 +3015,7 @@ export function buildWorkflowGraphIndex(
 					upstreamStepIndex: upstream.idx,
 					upstreamNodeId: upstream.nodeId,
 					upstreamStepNumber: upstream.idx + 1,
-					upstreamAbilityLabel: upstream.ability?.label || '',
+					upstreamAbilityLabel: upstream.label,
 					targetStepIndex: targetIndex,
 					targetNodeId,
 					targetStepNumber: targetIndex + 1,
@@ -2972,7 +3049,8 @@ export function buildWorkflowGraphIndex(
 			const mismatch = getLoopPathMismatch(
 				resolved.dotPath,
 				upstream.loops,
-				upstream.ability
+				upstream.ability,
+				upstream.isContainer
 			);
 			if ( ! mismatch ) {
 				continue;
@@ -2983,7 +3061,7 @@ export function buildWorkflowGraphIndex(
 				upstreamStepIndex: upstream.idx,
 				upstreamNodeId: upstream.nodeId,
 				upstreamStepNumber: upstream.idx + 1,
-				upstreamAbilityLabel: upstream.ability?.label || '',
+				upstreamAbilityLabel: upstream.label,
 				targetStepIndex: targetIndex,
 				targetNodeId,
 				targetStepNumber: targetIndex + 1,
@@ -3052,8 +3130,13 @@ export function findLoopMismatchedDownstreamRefs( {
 		return [];
 	}
 
-	const upstreamLoops = Boolean( upstreamStep?.loop?.field );
+	const upstreamIsContainer = upstreamStep?.type === 'loop';
+	const upstreamLoops =
+		upstreamIsContainer || Boolean( upstreamStep?.loop?.field );
 	const upstreamAbility = getAbility( abilities, upstreamStep.ability );
+	const upstreamLabel = upstreamIsContainer
+		? upstreamStep.label || 'Loop'
+		: upstreamAbility?.label || '';
 	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
 	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
 	const issues = [];
@@ -3098,7 +3181,8 @@ export function findLoopMismatchedDownstreamRefs( {
 				const mismatch = getLoopPathMismatch(
 					row.path,
 					upstreamLoops,
-					upstreamAbility
+					upstreamAbility,
+					upstreamIsContainer
 				);
 				if ( ! mismatch ) {
 					return;
@@ -3109,7 +3193,7 @@ export function findLoopMismatchedDownstreamRefs( {
 					upstreamStepIndex: stepIndex,
 					upstreamNodeId,
 					upstreamStepNumber: stepIndex + 1,
-					upstreamAbilityLabel: upstreamAbility?.label || '',
+					upstreamAbilityLabel: upstreamLabel,
 					targetStepIndex: targetIndex,
 					targetNodeId,
 					targetStepNumber: targetIndex + 1,
@@ -3137,7 +3221,8 @@ export function findLoopMismatchedDownstreamRefs( {
 			const mismatch = getLoopPathMismatch(
 				resolved.dotPath,
 				upstreamLoops,
-				upstreamAbility
+				upstreamAbility,
+				upstreamIsContainer
 			);
 			if ( ! mismatch ) {
 				return;
@@ -3148,7 +3233,7 @@ export function findLoopMismatchedDownstreamRefs( {
 				upstreamStepIndex: stepIndex,
 				upstreamNodeId,
 				upstreamStepNumber: stepIndex + 1,
-				upstreamAbilityLabel: upstreamAbility?.label || '',
+				upstreamAbilityLabel: upstreamLabel,
 				targetStepIndex: targetIndex,
 				targetNodeId,
 				targetStepNumber: targetIndex + 1,
@@ -3224,12 +3309,17 @@ export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
 			return null;
 		}
 		const upstreamStep = steps[ idx ];
+		const isContainer = upstreamStep?.type === 'loop';
 		const upstreamAbility = getAbility( abilities, upstreamStep?.ability );
 		return {
 			idx,
 			nodeId,
-			loops: Boolean( upstreamStep?.loop?.field ),
+			isContainer,
+			loops: isContainer || Boolean( upstreamStep?.loop?.field ),
 			ability: upstreamAbility,
+			label: isContainer
+				? upstreamStep.label || 'Loop'
+				: upstreamAbility?.label || '',
 		};
 	};
 
@@ -3254,7 +3344,8 @@ export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
 			const mismatch = getLoopPathMismatch(
 				row.path,
 				upstream.loops,
-				upstream.ability
+				upstream.ability,
+				upstream.isContainer
 			);
 			if ( ! mismatch ) {
 				return;
@@ -3265,7 +3356,7 @@ export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
 				upstreamStepIndex: upstream.idx,
 				upstreamNodeId: upstream.nodeId,
 				upstreamStepNumber: upstream.idx + 1,
-				upstreamAbilityLabel: upstream.ability?.label || '',
+				upstreamAbilityLabel: upstream.label,
 				targetStepIndex: stepIndex,
 				targetNodeId,
 				targetStepNumber: stepIndex + 1,
@@ -3296,7 +3387,8 @@ export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
 		const mismatch = getLoopPathMismatch(
 			resolved.dotPath,
 			upstream.loops,
-			upstream.ability
+			upstream.ability,
+			upstream.isContainer
 		);
 		if ( ! mismatch ) {
 			return;
@@ -3307,7 +3399,7 @@ export function findLoopMismatchesForStep( step, stepIndex, graphContext ) {
 			upstreamStepIndex: upstream.idx,
 			upstreamNodeId: upstream.nodeId,
 			upstreamStepNumber: upstream.idx + 1,
-			upstreamAbilityLabel: upstream.ability?.label || '',
+			upstreamAbilityLabel: upstream.label,
 			targetStepIndex: stepIndex,
 			targetNodeId,
 			targetStepNumber: stepIndex + 1,
@@ -3367,24 +3459,33 @@ function rewriteTemplateTokensInInput( input, ctx, depth = 0 ) {
 				const mismatch = getLoopPathMismatch(
 					resolved.dotPath,
 					ctx.upstreamLoops,
-					ctx.upstreamAbility
+					ctx.upstreamAbility,
+					Boolean( ctx.upstreamIsContainer )
 				);
 				if ( ! mismatch ) {
 					return full;
 				}
 				if ( mismatch.reason === 'missing_loop_prefix' ) {
 					updatedCount += 1;
+					const rewritten = rewritePathForLoopMismatch(
+						mismatch.path,
+						mismatch.reason,
+						cleanPrefix,
+						Boolean( ctx.upstreamIsContainer )
+					);
 					if ( root === 'previous' ) {
-						return `{{previous.${ cleanPrefix }.${ mismatch.path }}}`;
+						return `{{previous.${ rewritten }}}`;
 					}
-					return `{{steps.${ ctx.upstreamNodeId }.${ cleanPrefix }.${ mismatch.path }}}`;
+					return `{{steps.${ ctx.upstreamNodeId }.${ rewritten }}}`;
 				}
 				if ( mismatch.reason === 'stale_loop_prefix' ) {
-					const rest = mismatch.path
-						.split( '.' )
-						.filter( Boolean )
-						.slice( 1 )
-						.join( '.' );
+					const rewritten = rewritePathForLoopMismatch(
+						mismatch.path,
+						mismatch.reason,
+						cleanPrefix,
+						false
+					);
+					const rest = rewritten === '$' ? '' : rewritten;
 					if ( rest ) {
 						updatedCount += 1;
 						if ( root === 'previous' ) {
@@ -3473,7 +3574,9 @@ export function rewriteDownstreamLoopReferences( {
 		return { steps, updatedCount: 0 };
 	}
 
-	const upstreamLoops = Boolean( upstreamStep?.loop?.field );
+	const upstreamIsContainer = upstreamStep?.type === 'loop';
+	const upstreamLoops =
+		upstreamIsContainer || Boolean( upstreamStep?.loop?.field );
 	const upstreamAbility = getAbility( abilities, upstreamStep.ability );
 	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
 	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
@@ -3528,7 +3631,8 @@ export function rewriteDownstreamLoopReferences( {
 				const mismatch = getLoopPathMismatch(
 					row.path,
 					upstreamLoops,
-					upstreamAbility
+					upstreamAbility,
+					upstreamIsContainer
 				);
 				if ( ! mismatch ) {
 					return row;
@@ -3536,7 +3640,8 @@ export function rewriteDownstreamLoopReferences( {
 				const nextPath = rewritePathForLoopMismatch(
 					mismatch.path,
 					mismatch.reason,
-					prefix
+					prefix,
+					upstreamIsContainer
 				);
 				if ( nextPath === row.path ) {
 					return row;
@@ -3558,6 +3663,7 @@ export function rewriteDownstreamLoopReferences( {
 				: rewriteTemplateTokensInInput( targetStep.input, {
 						upstreamNodeId,
 						upstreamLoops,
+						upstreamIsContainer,
 						upstreamAbility,
 						lastDirectParent,
 						prefix,

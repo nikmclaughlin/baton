@@ -499,38 +499,47 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		$this->cleanup_created_workflows();
 	}
 
-	public function test_get_input_schema_handles_per_step_loop_initial_array_and_templates(): void {
+	public function test_get_input_schema_handles_loop_container_initial_array_and_inner_refs(): void {
 		$this->expect_save_time_ability_notices();
 
 		$post_id = $this->create_workflow_fixture(
-			'Per-step Loop Initial Input',
+			'Loop Container Initial Input',
 			array(),
 			'publish',
 			array(
 				'initial_input' => array(),
 				'steps'         => array(
 					array(
-						'id'             => 's-proc',
-						'ability'        => 'baton-test/process-order',
-						'input'          => array(),
-						'loop'           => array( 'field' => 'order_id' ),
-						'input_mappings' => array(
+						'id'    => 'loop-orders',
+						'type'  => 'loop',
+						'loop'  => array(
+							'source' => 'initial',
+							'path'   => 'orders',
+						),
+						'steps' => array(
 							array(
-								'source' => 'initial',
-								'path'   => 'order_ids',
-								'target' => 'order_id',
+								'id'             => 's-proc',
+								'ability'        => 'baton-test/process-order',
+								'input'          => array(),
+								'input_mappings' => array(
+									array(
+										'source' => 'loop',
+										'path'   => 'item.id',
+										'target' => 'order_id',
+									),
+									array(
+										'source' => 'initial',
+										'path'   => 'action_mode',
+										'target' => 'action',
+									),
+								),
 							),
 							array(
-								'source' => 'initial',
-								'path'   => 'action_mode',
-								'target' => 'action',
+								'id'      => 's-log',
+								'ability' => 'baton/log',
+								'input'   => array( 'message' => 'Note: {{initial.note}}' ),
 							),
 						),
-					),
-					array(
-						'id'      => 's-log',
-						'ability' => 'baton/log',
-						'input'   => array( 'message' => 'Note: {{initial.note}}' ),
 					),
 				),
 			)
@@ -539,8 +548,9 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		$schema = Baton_Workflow_Abilities::get_input_schema( $post_id );
 
 		$this->assertFalse( $schema['additionalProperties'] ?? null );
-		$this->assertSame( 'array', $schema['properties']['order_ids']['type'] ?? null );
-		$this->assertSame( 'integer', $schema['properties']['order_ids']['items']['type'] ?? null );
+		$this->assertSame( 'array', $schema['properties']['orders']['type'] ?? null );
+		$this->assertSame( 'object', $schema['properties']['orders']['items']['type'] ?? null );
+		$this->assertSame( 'integer', $schema['properties']['orders']['items']['properties']['id']['type'] ?? null );
 		$this->assertSame( 'string', $schema['properties']['action_mode']['type'] ?? null );
 		$this->assertSame( 'string', $schema['properties']['note']['type'] ?? null );
 
@@ -674,7 +684,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 		);
 
 		try {
-			// 1. All read-only.
+			// 1. All read-only (+ empty no-op Loop Container).
 			$this->expect_save_time_ability_notices();
 			$ro_id = $this->create_workflow_fixture(
 				'Read-only workflow',
@@ -686,6 +696,15 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 							'id'      => 's-load',
 							'ability' => 'baton/load-output',
 							'input'   => array( 'label' => 'k' ),
+						),
+						array(
+							'id'    => 's-empty-loop',
+							'type'  => 'loop',
+							'loop'  => array(
+								'source' => 'static',
+								'static' => array(),
+							),
+							'steps' => array(),
 						),
 					),
 				)
@@ -721,7 +740,7 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 				Baton_Workflow_Abilities::get_derived_annotations( $add_id )
 			);
 
-			// 3. Destructive per-step looped ability flips workflow destructiveHint=true.
+			// 3. Destructive step inside a Loop Container flips workflow destructiveHint=true.
 			$this->expect_save_time_ability_notices();
 			$loop_dest_id = $this->create_workflow_fixture(
 				'Destructive loop workflow',
@@ -730,10 +749,19 @@ class Test_Workflow_Abilities extends WP_UnitTestCase {
 				array(
 					'steps' => array(
 						array(
-							'id'      => 's-dest-loop',
-							'ability' => $destructive_slug,
-							'input'   => array( 'id' => array( 1, 2 ) ),
-							'loop'    => array( 'field' => 'id' ),
+							'id'    => 'l1',
+							'type'  => 'loop',
+							'loop'  => array(
+								'source' => 'static',
+								'static' => array( 1 ),
+							),
+							'steps' => array(
+								array(
+									'id'      => 'i1',
+									'ability' => $destructive_slug,
+									'input'   => array(),
+								),
+							),
 						),
 					),
 				)

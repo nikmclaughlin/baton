@@ -256,8 +256,8 @@ final class Baton_Workflow_Abilities {
 	 * generic catch-all object schema for backward compatibility. When given a
 	 * workflow post ID, derives the input schema from the workflow's
 	 * `initial_input`, DAG root pass-through steps, `source: "initial"` input
-	 * mappings, `{{initial.*}}` template tokens, and per-step loop fields
-	 * (recursing into nested workflows with cycle protection).
+	 * mappings, `{{initial.*}}` template tokens, and Loop Containers iterating
+	 * over `initial` (recursing into nested workflows with cycle protection).
 	 *
 	 * @param int|null $post_id Optional workflow post ID.
 	 * @return array<string, mixed>
@@ -282,7 +282,7 @@ final class Baton_Workflow_Abilities {
 
 	/**
 	 * Derive step-composed safety annotations for a workflow by walking every
-	 * step (including nested workflows).
+	 * step (including Loop Container inner steps and nested workflows).
 	 *
 	 * Used by MCP tool registration (`Baton_Mcp_Integration`) while keeping
 	 * core REST ability annotations `POST`-safe in
@@ -339,7 +339,8 @@ final class Baton_Workflow_Abilities {
 			return $open_fallback;
 		}
 
-		$steps = $definition['steps'] ?? array();
+		$definition = Baton_Workflow_CPT::migrate_legacy_loops( $definition );
+		$steps      = $definition['steps'] ?? array();
 		if ( ! is_array( $steps ) || empty( $steps ) ) {
 			return array(
 				'type'                 => 'object',
@@ -364,6 +365,20 @@ final class Baton_Workflow_Abilities {
 			$index = $graph['index_by_id'][ $step_id ] ?? null;
 			$step  = null !== $index && is_array( $steps[ $index ] ?? null ) ? $steps[ $index ] : null;
 			if ( null === $step ) {
+				continue;
+			}
+
+			if ( Baton_Workflow_CPT::is_loop_container( $step ) ) {
+				self::collect_loop_container_input_schema(
+					$step,
+					$initial_input,
+					$visited_ids,
+					$cache,
+					$depth,
+					$properties,
+					$priorities,
+					$is_open
+				);
 				continue;
 			}
 
@@ -431,6 +446,154 @@ final class Baton_Workflow_Abilities {
 	}
 
 	/**
+	 * Collect workflow-level input schema contributions from a Loop Container.
+	 *
+	 * @param array<string, mixed>             $container     Loop Container definition.
+	 * @param array<string, mixed>             $initial_input Saved initial_input map.
+	 * @param array<int, int>                  $visited_ids   Visited nested workflow IDs.
+	 * @param array<int, array<string, mixed>> $cache         Memoized nested input schemas.
+	 * @param int                              $depth         Current recursion depth.
+	 * @param array<string, mixed>             $properties    Workflow properties accumulator (by-reference).
+	 * @param array<string, int>               $priorities    Path priority map (by-reference).
+	 * @param bool                             $is_open       Whether workflow accepts open additionalProperties (by-reference).
+	 */
+	private static function collect_loop_container_input_schema(
+		array $container,
+		array $initial_input,
+		array $visited_ids,
+		array &$cache,
+		int $depth,
+		array &$properties,
+		array &$priorities,
+		bool &$is_open
+	): void {
+		$inner_steps = isset( $container['steps'] ) && is_array( $container['steps'] ) ? $container['steps'] : array();
+		$loop_cfg    = isset( $container['loop'] ) && is_array( $container['loop'] ) ? $container['loop'] : array();
+		$loop_source = isset( $loop_cfg['source'] ) && is_string( $loop_cfg['source'] ) ? $loop_cfg['source'] : 'previous';
+
+		if ( 'initial' === $loop_source ) {
+			$loop_path = isset( $loop_cfg['path'] ) ? Baton_Input_Mapper::sanitize_path( (string) $loop_cfg['path'] ) : '$';
+			if ( '' === $loop_path || '$' === $loop_path ) {
+				$is_open = true;
+			} else {
+				$array_schema = array( 'type' => 'array' );
+				$item_schema  = self::infer_loop_item_schema( $inner_steps, $visited_ids, $cache, $depth );
+				if ( ! empty( $item_schema ) ) {
+					$array_schema['items'] = $item_schema;
+				}
+				self::merge_property_at_path( $properties, $priorities, $loop_path, $array_schema, 3 );
+			}
+		}
+
+		// Inner steps never auto-merge initial_input (`merge_initial_input: false`),
+		// but they can explicitly reference `source: 'initial'` mappings or
+		// `{{initial.*}}` templates.
+		$unused_required = array();
+		foreach ( $inner_steps as $inner_step ) {
+			if ( ! is_array( $inner_step ) || Baton_Workflow_CPT::is_loop_container( $inner_step ) ) {
+				continue;
+			}
+			self::collect_ability_step_input_schema(
+				$inner_step,
+				false,
+				$initial_input,
+				$visited_ids,
+				$cache,
+				$depth,
+				$properties,
+				$priorities,
+				$unused_required,
+				$is_open
+			);
+		}
+	}
+
+	/**
+	 * Infer an optional JSON Schema for `loop.item` from a Loop Container's
+	 * inner steps' `source: 'loop'` mappings and `{{loop.item*}}` templates.
+	 *
+	 * @param array<int, mixed>                $inner_steps Inner step definitions.
+	 * @param array<int, int>                  $visited_ids Visited nested workflow IDs.
+	 * @param array<int, array<string, mixed>> $cache       Memoized nested input schemas.
+	 * @param int                              $depth       Current recursion depth.
+	 * @return array<string, mixed> Inferred item schema, or empty array when unconstrained.
+	 */
+	private static function infer_loop_item_schema(
+		array $inner_steps,
+		array $visited_ids,
+		array &$cache,
+		int $depth
+	): array {
+		$whole_item_schema = array();
+		$item_properties   = array();
+		$item_priorities   = array();
+
+		foreach ( $inner_steps as $inner_step ) {
+			if ( ! is_array( $inner_step ) || Baton_Workflow_CPT::is_loop_container( $inner_step ) ) {
+				continue;
+			}
+
+			$step_schema = self::resolve_step_ability_input_schema( $inner_step, $visited_ids, $cache, $depth );
+			$is_scalar   = Baton_Input_Mapper::is_scalar_input_schema( $step_schema );
+			$mappings    = isset( $inner_step['input_mappings'] ) && is_array( $inner_step['input_mappings'] )
+				? $inner_step['input_mappings']
+				: array();
+
+			foreach ( $mappings as $mapping ) {
+				if ( ! is_array( $mapping ) || 'loop' !== ( $mapping['source'] ?? '' ) ) {
+					continue;
+				}
+				$path   = isset( $mapping['path'] ) ? Baton_Input_Mapper::sanitize_path( (string) $mapping['path'] ) : '';
+				$target = isset( $mapping['target'] ) ? Baton_Input_Mapper::sanitize_field_name( (string) $mapping['target'] ) : '';
+
+				$lifted = self::resolve_target_schema_fragment( $step_schema, $target, $is_scalar );
+				if ( 'item' === $path ) {
+					if ( empty( $whole_item_schema ) && ! empty( $lifted ) ) {
+						$whole_item_schema = $lifted;
+					}
+				} elseif ( 0 === strpos( $path, 'item.' ) ) {
+					$subpath = substr( $path, 5 );
+					if ( '' !== $subpath ) {
+						self::merge_property_at_path(
+							$item_properties,
+							$item_priorities,
+							$subpath,
+							! empty( $lifted ) ? $lifted : array( 'type' => 'string' ),
+							! empty( $lifted ) ? 3 : 1
+						);
+					}
+				}
+			}
+
+			// Scan static inputs for `{{loop.item.<path>}}` template tokens.
+			$tokens = self::extract_template_paths_for_root( $inner_step['input'] ?? null, 'loop' );
+			foreach ( $tokens as $loop_token_path ) {
+				if ( 0 === strpos( $loop_token_path, 'item.' ) ) {
+					$subpath = substr( $loop_token_path, 5 );
+					if ( '' !== $subpath ) {
+						self::merge_property_at_path(
+							$item_properties,
+							$item_priorities,
+							$subpath,
+							array( 'type' => 'string' ),
+							1
+						);
+					}
+				}
+			}
+		}
+
+		if ( ! empty( $item_properties ) ) {
+			return array(
+				'type'       => 'object',
+				'properties' => $item_properties,
+			);
+		}
+
+		return $whole_item_schema;
+	}
+
+	/**
 	 * Collect workflow-level input schema contributions from one ability step.
 	 *
 	 * @param array<string, mixed>             $step           Step definition.
@@ -464,10 +627,6 @@ final class Baton_Workflow_Abilities {
 			? $step['input_mappings']
 			: array();
 		$has_mappings = ! empty( $mappings );
-		$loop_field   = '';
-		if ( isset( $step['loop'] ) && is_array( $step['loop'] ) && isset( $step['loop']['field'] ) ) {
-			$loop_field = Baton_Input_Mapper::sanitize_field_name( (string) $step['loop']['field'] );
-		}
 
 		$step_required_map = array();
 		if ( isset( $step_schema['required'] ) && is_array( $step_schema['required'] ) ) {
@@ -508,25 +667,12 @@ final class Baton_Workflow_Abilities {
 			}
 
 			$lifted = self::resolve_target_schema_fragment( $step_schema, $target_path, $is_scalar );
-			if ( '' !== $loop_field && $target_path === $loop_field ) {
-				$leaf_schema = ! empty( $lifted )
-					? array(
-						'type'  => 'array',
-						'items' => $lifted,
-					)
-					: array( 'type' => 'array' );
-				$priority    = 3;
-			} else {
-				$leaf_schema = ! empty( $lifted ) ? $lifted : array( 'type' => 'string' );
-				$priority    = ! empty( $lifted ) ? 3 : 1;
-			}
-
 			self::merge_property_at_path(
 				$properties,
 				$priorities,
 				$source_path,
-				$leaf_schema,
-				$priority
+				! empty( $lifted ) ? $lifted : array( 'type' => 'string' ),
+				! empty( $lifted ) ? 3 : 1
 			);
 
 			// Mark top-level source key required only when it directly feeds a
@@ -582,19 +728,6 @@ final class Baton_Workflow_Abilities {
 						continue;
 					}
 					$sanitized_prop = self::sanitize_lifted_schema( $prop_schema );
-					if ( '' !== $loop_field && $prop_key === $loop_field ) {
-						$sanitized_prop = ! empty( $sanitized_prop )
-							? array(
-								'type'  => 'array',
-								'items' => $sanitized_prop,
-							)
-							: array( 'type' => 'array' );
-					} elseif ( '' !== $loop_field && 0 === strpos( $loop_field, $prop_key . '.' ) && ! empty( $sanitized_prop ) ) {
-						$sanitized_prop = self::wrap_nested_schema_property_as_array(
-							$sanitized_prop,
-							substr( $loop_field, strlen( $prop_key ) + 1 )
-						);
-					}
 					self::merge_property_at_path(
 						$properties,
 						$priorities,
@@ -610,44 +743,6 @@ final class Baton_Workflow_Abilities {
 				$is_open = true;
 			}
 		}
-	}
-
-	/**
-	 * Wrap a nested dot-path property inside an object schema as an array of
-	 * its declared item schema (for per-step loops on nested fields).
-	 *
-	 * @param array<string, mixed> $schema   Object schema fragment.
-	 * @param string               $dot_path Remaining dot-separated path under `$schema`.
-	 * @param int                  $depth    Current recursion depth.
-	 * @return array<string, mixed>
-	 */
-	private static function wrap_nested_schema_property_as_array( array $schema, string $dot_path, int $depth = 0 ): array {
-		if ( $depth >= self::MAX_SCHEMA_DEPTH || '' === $dot_path || ! isset( $schema['properties'] ) || ! is_array( $schema['properties'] ) ) {
-			return $schema;
-		}
-
-		$dot_pos = strpos( $dot_path, '.' );
-		$head    = false !== $dot_pos ? substr( $dot_path, 0, $dot_pos ) : $dot_path;
-		$tail    = false !== $dot_pos ? substr( $dot_path, $dot_pos + 1 ) : '';
-
-		if ( '' === $head || ! isset( $schema['properties'][ $head ] ) || ! is_array( $schema['properties'][ $head ] ) ) {
-			return $schema;
-		}
-
-		if ( '' === $tail ) {
-			$schema['properties'][ $head ] = array(
-				'type'  => 'array',
-				'items' => $schema['properties'][ $head ],
-			);
-			return $schema;
-		}
-
-		$schema['properties'][ $head ] = self::wrap_nested_schema_property_as_array(
-			$schema['properties'][ $head ],
-			$tail,
-			$depth + 1
-		);
-		return $schema;
 	}
 
 	/**
@@ -1040,7 +1135,7 @@ final class Baton_Workflow_Abilities {
 	 * tokens anywhere inside a static input value.
 	 *
 	 * @param mixed  $input Static input value.
-	 * @param string $root  Template root to match (`'initial'`).
+	 * @param string $root  Template root to match (`'initial'` or `'loop'`).
 	 * @param int    $depth Current recursion depth.
 	 * @return array<int, string>
 	 */
@@ -1199,7 +1294,8 @@ final class Baton_Workflow_Abilities {
 			return $fail_safe;
 		}
 
-		$steps = $definition['steps'] ?? array();
+		$definition = Baton_Workflow_CPT::migrate_legacy_loops( $definition );
+		$steps      = $definition['steps'] ?? array();
 		if ( ! is_array( $steps ) || empty( $steps ) ) {
 			return $fail_safe;
 		}
@@ -1220,6 +1316,44 @@ final class Baton_Workflow_Abilities {
 			$index = $graph['index_by_id'][ $step_id ] ?? null;
 			$step  = null !== $index && is_array( $steps[ $index ] ?? null ) ? $steps[ $index ] : null;
 			if ( null === $step ) {
+				continue;
+			}
+
+			if ( Baton_Workflow_CPT::is_loop_container( $step ) ) {
+				$inner_steps = isset( $step['steps'] ) && is_array( $step['steps'] ) ? $step['steps'] : array();
+				// An empty Loop Container (`steps: []`) is a no-op, not an unknown ability.
+				if ( empty( $inner_steps ) ) {
+					continue;
+				}
+				$inner_def = array( 'steps' => $inner_steps );
+				if ( array_key_exists( 'edges', $step ) && is_array( $step['edges'] ) ) {
+					$inner_def['edges'] = $step['edges'];
+				}
+				$inner_graph = Baton_Workflow_Graph::analyze( $inner_def, Baton_Workflow_Graph::LOOP_NODE_ID );
+				if ( $inner_graph['has_cycle'] ) {
+					return $fail_safe;
+				}
+				foreach ( $inner_graph['order'] as $inner_id ) {
+					$inner_idx  = $inner_graph['index_by_id'][ $inner_id ] ?? null;
+					$inner_step = null !== $inner_idx && is_array( $inner_steps[ $inner_idx ] ?? null )
+						? $inner_steps[ $inner_idx ]
+						: null;
+					if ( null === $inner_step || Baton_Workflow_CPT::is_loop_container( $inner_step ) ) {
+						continue;
+					}
+					self::fold_step_annotations(
+						$inner_step,
+						$visited_ids,
+						$cache,
+						$depth,
+						$ability_step_count,
+						$all_readonly,
+						$any_destructive,
+						$all_idempotent,
+						$any_open_world,
+						$all_closed_world
+					);
+				}
 				continue;
 			}
 

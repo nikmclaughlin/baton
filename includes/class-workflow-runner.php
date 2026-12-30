@@ -416,7 +416,11 @@ final class Baton_Workflow_Runner {
 
 				if ( ! $container_result['success'] ) {
 					$report['success'] = false;
-					$report['error']   = $container_result['error'];
+					$report['error']   = self::format_step_failure_error(
+						$container_result['step_report'],
+						$step_number,
+						$total_steps
+					);
 					break;
 				}
 
@@ -683,7 +687,14 @@ final class Baton_Workflow_Runner {
 		}
 
 		if ( ! is_array( $resolved_array ) || ! self::is_sequential_list( $resolved_array ) ) {
-			$error                = __( 'Loop source did not resolve to a list (array).', 'baton' );
+			$source_ref = 'static' === $loop_source
+				? 'static'
+				: ( '$' === $loop_path ? $loop_source : $loop_source . '.' . $loop_path );
+			$error      = sprintf(
+				/* translators: %s: loop source reference (e.g. initial.orders) */
+				__( 'Loop source "%s" did not resolve to a list (array). Pass a JSON array for this field or verify the upstream step returns a list.', 'baton' ),
+				$source_ref
+			);
 			$step_report['error'] = $error;
 			$step_report['loop']  = array(
 				'source'          => $loop_source,
@@ -704,9 +715,10 @@ final class Baton_Workflow_Runner {
 		$input_count = count( $resolved_array );
 		if ( $input_count > $max_iterations ) {
 			$error = sprintf(
-				/* translators: %d: maximum allowed iterations */
-				__( 'Loop exceeds the maximum allowed iterations (%d).', 'baton' ),
-				$max_iterations
+				/* translators: 1: maximum allowed iterations, 2: received item count */
+				__( 'Loop exceeds the maximum allowed iterations (%1$d; received %2$d items). Reduce the input list size or raise the limit via the baton_max_loop_iterations filter.', 'baton' ),
+				$max_iterations,
+				$input_count
 			);
 			$step_report['error'] = $error;
 			$step_report['loop']  = array(
@@ -848,6 +860,10 @@ final class Baton_Workflow_Runner {
 		$iteration_count      = 0;
 		$failed               = false;
 		$failure_error        = '';
+		$failed_iteration     = 0;
+		$failed_step_id       = '';
+		$failed_ability       = '';
+		$failed_warnings      = array();
 
 		foreach ( $resolved_array as $raw_idx => $item ) {
 			$iteration_num = (int) $raw_idx + 1;
@@ -862,6 +878,9 @@ final class Baton_Workflow_Runner {
 			$iter_step_reports = array();
 			$iter_failed       = false;
 			$iter_error        = '';
+			$iter_fail_step_id = '';
+			$iter_fail_ability = '';
+			$iter_fail_warns   = array();
 			$record_iter       = $include_step_payloads && count( $iterations_report ) < $max_reported_iterations;
 
 			foreach ( $inner_graph['order'] as $inner_id ) {
@@ -878,10 +897,12 @@ final class Baton_Workflow_Runner {
 				);
 
 				if ( '' === $inner_slug ) {
-					$inner_rep['error']  = __( 'Step is missing an ability.', 'baton' );
+					$inner_rep['error']  = __( 'Step is missing an ability. Assign a registered ability to this step in Tools → Baton and save the workflow.', 'baton' );
 					$iter_step_reports[] = $inner_rep;
 					$iter_failed         = true;
 					$iter_error          = $inner_rep['error'];
+					$iter_fail_step_id   = $inner_id;
+					$iter_fail_ability   = '';
 					break;
 				}
 
@@ -889,24 +910,28 @@ final class Baton_Workflow_Runner {
 				if ( ! $inner_ability instanceof WP_Ability ) {
 					$inner_rep['error'] = sprintf(
 						/* translators: %s: ability slug */
-						__( 'Ability "%s" not found.', 'baton' ),
+						__( 'Ability "%s" not found. Verify the plugin providing this ability is active and registers it on wp_abilities_api_init.', 'baton' ),
 						$inner_slug
 					);
 					$iter_step_reports[] = $inner_rep;
 					$iter_failed         = true;
 					$iter_error          = $inner_rep['error'];
+					$iter_fail_step_id   = $inner_id;
+					$iter_fail_ability   = $inner_slug;
 					break;
 				}
 
 				if ( self::$active_step_executions >= $max_total_executions ) {
 					$inner_rep['error'] = sprintf(
 						/* translators: %d: maximum total step executions */
-						__( 'Workflow execution limit exceeded (max %d total step executions).', 'baton' ),
+						__( 'Workflow execution limit exceeded (max %d total step executions). Reduce loop sizes or raise the limit via the baton_max_total_step_executions filter.', 'baton' ),
 						$max_total_executions
 					);
 					$iter_step_reports[] = $inner_rep;
 					$iter_failed         = true;
 					$iter_error          = $inner_rep['error'];
+					$iter_fail_step_id   = $inner_id;
+					$iter_fail_ability   = $inner_slug;
 					break;
 				}
 				++self::$active_step_executions;
@@ -967,6 +992,9 @@ final class Baton_Workflow_Runner {
 					$iter_step_reports[] = $inner_rep;
 					$iter_failed         = true;
 					$iter_error          = $inner_rep['error'];
+					$iter_fail_step_id   = $inner_id;
+					$iter_fail_ability   = $inner_slug;
+					$iter_fail_warns     = $inner_rep['warnings'];
 					break;
 				}
 
@@ -994,8 +1022,12 @@ final class Baton_Workflow_Runner {
 			}
 
 			if ( $iter_failed ) {
-				$failed        = true;
-				$failure_error = $iter_error;
+				$failed           = true;
+				$failure_error    = $iter_error;
+				$failed_iteration = $iteration_num;
+				$failed_step_id   = $iter_fail_step_id;
+				$failed_ability   = $iter_fail_ability;
+				$failed_warnings  = $iter_fail_warns;
 				break;
 			}
 
@@ -1020,6 +1052,14 @@ final class Baton_Workflow_Runner {
 			'iteration_count' => $iteration_count,
 			'results_count'   => count( $results ),
 		);
+		if ( $failed ) {
+			$loop_meta['failed_iteration'] = $failed_iteration;
+			$loop_meta['failed_step_id']   = $failed_step_id;
+			$loop_meta['failed_ability']   = $failed_ability;
+			if ( ! empty( $failed_warnings ) ) {
+				$loop_meta['failed_warnings'] = $failed_warnings;
+			}
+		}
 		if ( $include_step_payloads ) {
 			$loop_meta['iterations']           = $iterations_report;
 			$loop_meta['iterations_truncated'] = $iterations_truncated;
@@ -1904,71 +1944,108 @@ final class Baton_Workflow_Runner {
 
 	/**
 	 * Build a contextual top-level workflow failure message from a failed step
-	 * report, including step position, ability slug, per-step loop iteration
-	 * context (when applicable), underlying error, and relevant mapping/template
-	 * warnings.
+	 * report, including step position, ability or Loop Container iteration
+	 * context, underlying error, and relevant mapping/template warnings.
 	 *
 	 * @param array<string, mixed> $step_report   Failed step report entry.
 	 * @param int                  $step_position 1-based execution position in the workflow.
-	 * @param int                  $total_steps   Total steps in the workflow.
+	 * @param int                  $total_steps   Total outer steps in the workflow.
 	 * @return string
 	 */
 	private static function format_step_failure_error( array $step_report, int $step_position, int $total_steps ): string {
-		$raw_error    = trim( (string) ( $step_report['error'] ?? __( 'Step failed.', 'baton' ) ) );
-		$ability_slug = trim( (string) ( $step_report['ability'] ?? '' ) );
-		$loop_meta    = is_array( $step_report['loop'] ?? null ) ? $step_report['loop'] : array();
-		$failed_iter  = isset( $loop_meta['failed_iteration'] ) ? (int) $loop_meta['failed_iteration'] : 0;
-		$input_count  = isset( $loop_meta['input_count'] ) ? (int) $loop_meta['input_count'] : 0;
-		$loop_field   = isset( $loop_meta['field'] ) && is_string( $loop_meta['field'] ) ? trim( $loop_meta['field'] ) : '';
+		$raw_error = trim( (string) ( $step_report['error'] ?? __( 'Step failed.', 'baton' ) ) );
+		$is_loop   = Baton_Workflow_CPT::STEP_TYPE_LOOP === ( $step_report['type'] ?? '' );
+		$warnings  = array();
 
-		$context_parts = array();
-		if ( '' !== $ability_slug ) {
-			$context_parts[] = $ability_slug;
-		}
-		if ( '' !== $loop_field && $failed_iter > 0 ) {
-			$context_parts[] = sprintf(
-				/* translators: %s: loop field name */
-				__( 'loop field "%s"', 'baton' ),
-				$loop_field
-			);
-		}
-		if ( $failed_iter > 0 ) {
-			if ( $input_count > 0 ) {
+		if ( $is_loop ) {
+			$loop_meta  = is_array( $step_report['loop'] ?? null ) ? $step_report['loop'] : array();
+			$loop_label = trim( (string) ( $step_report['label'] ?? '' ) );
+			$loop_name  = '' !== $loop_label
+				? sprintf(
+					/* translators: %s: loop container label */
+					__( 'Loop "%s"', 'baton' ),
+					$loop_label
+				)
+				: __( 'Loop', 'baton' );
+
+			$failed_iter    = isset( $loop_meta['failed_iteration'] ) ? (int) $loop_meta['failed_iteration'] : 0;
+			$input_count    = isset( $loop_meta['input_count'] ) ? (int) $loop_meta['input_count'] : 0;
+			$failed_ability = isset( $loop_meta['failed_ability'] ) && is_string( $loop_meta['failed_ability'] )
+				? trim( $loop_meta['failed_ability'] )
+				: '';
+			$failed_step_id = isset( $loop_meta['failed_step_id'] ) && is_string( $loop_meta['failed_step_id'] )
+				? trim( $loop_meta['failed_step_id'] )
+				: '';
+
+			$context_parts = array( $loop_name );
+			if ( $failed_iter > 0 ) {
+				if ( $input_count > 0 ) {
+					$context_parts[] = sprintf(
+						/* translators: 1: 1-based failing iteration number, 2: total input items */
+						__( 'iteration %1$d of %2$d', 'baton' ),
+						$failed_iter,
+						$input_count
+					);
+				} else {
+					$context_parts[] = sprintf(
+						/* translators: %d: 1-based failing iteration number */
+						__( 'iteration %d', 'baton' ),
+						$failed_iter
+					);
+				}
+			}
+			if ( '' !== $failed_ability ) {
 				$context_parts[] = sprintf(
-					/* translators: 1: 1-based failing iteration number, 2: total input items */
-					__( 'iteration %1$d of %2$d', 'baton' ),
-					$failed_iter,
-					$input_count
+					/* translators: %s: failing inner ability slug */
+					__( 'inner step %s', 'baton' ),
+					$failed_ability
 				);
-			} else {
+			} elseif ( '' !== $failed_step_id ) {
 				$context_parts[] = sprintf(
-					/* translators: %d: 1-based failing iteration number */
-					__( 'iteration %d', 'baton' ),
-					$failed_iter
+					/* translators: %s: failing inner step ID */
+					__( 'inner step %s', 'baton' ),
+					$failed_step_id
 				);
 			}
-		}
 
-		if ( ! empty( $context_parts ) ) {
 			$message = sprintf(
-				/* translators: 1: 1-based step position, 2: total steps, 3: step/loop context details, 4: error message */
+				/* translators: 1: 1-based step position, 2: total steps, 3: loop context details, 4: error message */
 				__( 'Step %1$d of %2$d (%3$s) failed: %4$s', 'baton' ),
 				$step_position,
 				$total_steps,
 				implode( ', ', $context_parts ),
 				$raw_error
 			);
+
+			if ( isset( $loop_meta['failed_warnings'] ) && is_array( $loop_meta['failed_warnings'] ) ) {
+				$warnings = $loop_meta['failed_warnings'];
+			}
 		} else {
-			$message = sprintf(
-				/* translators: 1: 1-based step position, 2: total steps, 3: error message */
-				__( 'Step %1$d of %2$d failed: %3$s', 'baton' ),
-				$step_position,
-				$total_steps,
-				$raw_error
-			);
+			$ability_slug = trim( (string) ( $step_report['ability'] ?? '' ) );
+			if ( '' !== $ability_slug ) {
+				$message = sprintf(
+					/* translators: 1: 1-based step position, 2: total steps, 3: ability slug, 4: error message */
+					__( 'Step %1$d of %2$d (%3$s) failed: %4$s', 'baton' ),
+					$step_position,
+					$total_steps,
+					$ability_slug,
+					$raw_error
+				);
+			} else {
+				$message = sprintf(
+					/* translators: 1: 1-based step position, 2: total steps, 3: error message */
+					__( 'Step %1$d of %2$d failed: %3$s', 'baton' ),
+					$step_position,
+					$total_steps,
+					$raw_error
+				);
+			}
+
+			if ( isset( $step_report['warnings'] ) && is_array( $step_report['warnings'] ) ) {
+				$warnings = $step_report['warnings'];
+			}
 		}
 
-		$warnings       = isset( $step_report['warnings'] ) && is_array( $step_report['warnings'] ) ? $step_report['warnings'] : array();
 		$clean_warnings = array();
 		foreach ( $warnings as $warning ) {
 			if ( ! is_string( $warning ) ) {

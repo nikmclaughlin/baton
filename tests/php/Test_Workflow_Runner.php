@@ -1997,7 +1997,7 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'missing.field', $error );
 	}
 
-	public function test_per_step_loop_failure_records_unconditional_scalar_context_without_step_payloads(): void {
+	public function test_loop_container_failure_records_unconditional_scalar_context_without_step_payloads(): void {
 		$definition = array(
 			'steps' => array(
 				array(
@@ -2006,15 +2006,25 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 					'input'   => array( 'items' => array( 'first', '', 'third' ) ),
 				),
 				array(
-					'id'             => 's_log',
-					'ability'        => 'baton/log',
-					'input'          => array(),
-					'loop'           => array( 'field' => 'message' ),
-					'input_mappings' => array(
+					'id'    => 'l_batch',
+					'type'  => 'loop',
+					'label' => 'Process batch',
+					'loop'  => array(
+						'source' => 's_prep',
+						'path'   => 'items',
+					),
+					'steps' => array(
 						array(
-							'source' => 's_prep',
-							'path'   => 'items',
-							'target' => 'message',
+							'id'             => 's_log',
+							'ability'        => 'baton/log',
+							'input'          => array(),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'message',
+								),
+							),
 						),
 					),
 				),
@@ -2032,7 +2042,7 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'input', $report['steps'][1] );
 		$this->assertArrayNotHasKey( 'output', $report['steps'][1] );
 		$loop_meta = $report['steps'][1]['loop'] ?? array();
-		$this->assertSame( 'message', $loop_meta['field'] ?? null );
+		$this->assertArrayNotHasKey( 'iterations', $loop_meta );
 		$this->assertSame( 3, $loop_meta['input_count'] ?? null );
 		$this->assertSame( 2, $loop_meta['failed_iteration'] ?? null );
 		$this->assertSame( 's_log', $loop_meta['failed_step_id'] ?? null );
@@ -2040,9 +2050,9 @@ class Test_Workflow_Runner extends WP_UnitTestCase {
 
 		$error = (string) $report['error'];
 		$this->assertStringContainsString( 'Step 2 of 2', $error );
-		$this->assertStringContainsString( 'baton/log', $error );
-		$this->assertStringContainsString( 'loop field "message"', $error );
+		$this->assertStringContainsString( 'Loop "Process batch"', $error );
 		$this->assertStringContainsString( 'iteration 2 of 3', $error );
+		$this->assertStringContainsString( 'inner step baton/log', $error );
 		$this->assertStringContainsString( 'Logging requires a non-empty message.', $error );
 	}
 

@@ -194,6 +194,83 @@ function computeContainerRects(
 	return rects;
 }
 
+function computeLoopAwareAutoArrange(
+	stepNodeIds,
+	edges,
+	containerMetaById,
+	nodeSizes = {}
+) {
+	const curSizes = { ...nodeSizes };
+	const innerLocalLayouts = new Map();
+
+	containerMetaById.forEach( ( meta, cId ) => {
+		if ( meta.innerIds.length === 0 ) {
+			curSizes[ cId ] = {
+				width: LOOP_MIN_WIDTH,
+				height: LOOP_MIN_HEIGHT,
+			};
+			return;
+		}
+		const stepOnlyEdges = meta.innerEdges.filter(
+			( e ) => e.source !== 'loop' && e.target !== 'loop_output'
+		);
+		const arrangedInner = autoArrangeGraph(
+			meta.innerIds,
+			stepOnlyEdges,
+			curSizes
+		);
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+		meta.innerIds.forEach( ( id ) => {
+			const p = arrangedInner[ id ] || { x: 0, y: 0 };
+			const sz = getNodeSize( curSizes, id );
+			minX = Math.min( minX, p.x );
+			maxX = Math.max( maxX, p.x + sz.width );
+			minY = Math.min( minY, p.y );
+			maxY = Math.max( maxY, p.y + sz.height );
+		} );
+		const rawW = maxX - minX + LOOP_PAD_X * 2;
+		const rawH =
+			maxY -
+			minY +
+			LOOP_HEADER_HEIGHT +
+			LOOP_PAD_TOP +
+			LOOP_PAD_BOTTOM +
+			LOOP_FOOTER_HEIGHT;
+		const width = Math.max( LOOP_MIN_WIDTH, rawW );
+		const height = Math.max( LOOP_MIN_HEIGHT, rawH );
+		const extraX =
+			rawW < LOOP_MIN_WIDTH ? ( LOOP_MIN_WIDTH - rawW ) / 2 : 0;
+		const localOffsets = {};
+		meta.innerIds.forEach( ( id ) => {
+			const p = arrangedInner[ id ] || { x: 0, y: 0 };
+			localOffsets[ id ] = {
+				dx: p.x - minX + LOOP_PAD_X + extraX,
+				dy: p.y - minY + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP,
+			};
+		} );
+		innerLocalLayouts.set( cId, localOffsets );
+		curSizes[ cId ] = { width, height };
+	} );
+
+	const outerNodeIds = [ 'input', ...stepNodeIds ];
+	const arranged = autoArrangeGraph( outerNodeIds, edges, curSizes );
+
+	innerLocalLayouts.forEach( ( offsets, cId ) => {
+		const cPos = arranged[ cId ] || { x: 40, y: 120 };
+		Object.keys( offsets ).forEach( ( innerId ) => {
+			arranged[ innerId ] = {
+				x: Math.round( cPos.x + offsets[ innerId ].dx ),
+				y: Math.round( cPos.y + offsets[ innerId ].dy ),
+			};
+		} );
+	} );
+
+	return arranged;
+}
+
 function isTypingTarget( target ) {
 	if ( ! target || ! target.closest ) {
 		return false;
@@ -1244,7 +1321,12 @@ function NodeView( {
 		if ( hasSaved ) {
 			return resolveLayout( steps, savedLayout );
 		}
-		const base = autoArrangeGraph( [ 'input', ...stepNodeIds ], edges, {} );
+		const base = computeLoopAwareAutoArrange(
+			stepNodeIds,
+			edges,
+			containerMetaById,
+			{}
+		);
 		return resolveLayout( steps, base );
 	} );
 
@@ -2797,78 +2879,12 @@ function NodeView( {
 	);
 
 	const handleAutoArrange = useCallback( () => {
-		const curCMap = latestRef.current.containerMetaById;
-		const curSizes = { ...latestRef.current.nodeSizes };
-		const innerLocalLayouts = new Map();
-
-		curCMap.forEach( ( meta, cId ) => {
-			if ( meta.innerIds.length === 0 ) {
-				curSizes[ cId ] = {
-					width: LOOP_MIN_WIDTH,
-					height: LOOP_MIN_HEIGHT,
-				};
-				return;
-			}
-			const stepOnlyEdges = meta.innerEdges.filter(
-				( e ) => e.source !== 'loop' && e.target !== 'loop_output'
-			);
-			const arrangedInner = autoArrangeGraph(
-				meta.innerIds,
-				stepOnlyEdges,
-				curSizes
-			);
-			let minX = Infinity;
-			let maxX = -Infinity;
-			let minY = Infinity;
-			let maxY = -Infinity;
-			meta.innerIds.forEach( ( id ) => {
-				const p = arrangedInner[ id ] || { x: 0, y: 0 };
-				const sz = getNodeSize( curSizes, id );
-				minX = Math.min( minX, p.x );
-				maxX = Math.max( maxX, p.x + sz.width );
-				minY = Math.min( minY, p.y );
-				maxY = Math.max( maxY, p.y + sz.height );
-			} );
-			const rawW = maxX - minX + LOOP_PAD_X * 2;
-			const rawH =
-				maxY -
-				minY +
-				LOOP_HEADER_HEIGHT +
-				LOOP_PAD_TOP +
-				LOOP_PAD_BOTTOM +
-				LOOP_FOOTER_HEIGHT;
-			const width = Math.max( LOOP_MIN_WIDTH, rawW );
-			const height = Math.max( LOOP_MIN_HEIGHT, rawH );
-			const extraX =
-				rawW < LOOP_MIN_WIDTH ? ( LOOP_MIN_WIDTH - rawW ) / 2 : 0;
-			const localOffsets = {};
-			meta.innerIds.forEach( ( id ) => {
-				const p = arrangedInner[ id ] || { x: 0, y: 0 };
-				localOffsets[ id ] = {
-					dx: p.x - minX + LOOP_PAD_X + extraX,
-					dy: p.y - minY + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP,
-				};
-			} );
-			innerLocalLayouts.set( cId, localOffsets );
-			curSizes[ cId ] = { width, height };
-		} );
-
-		const outerNodeIds = [ 'input', ...latestRef.current.stepNodeIds ];
-		const arranged = autoArrangeGraph(
-			outerNodeIds,
+		const arranged = computeLoopAwareAutoArrange(
+			latestRef.current.stepNodeIds,
 			latestRef.current.edges,
-			curSizes
+			latestRef.current.containerMetaById,
+			latestRef.current.nodeSizes
 		);
-
-		innerLocalLayouts.forEach( ( offsets, cId ) => {
-			const cPos = arranged[ cId ] || { x: 40, y: 120 };
-			Object.keys( offsets ).forEach( ( innerId ) => {
-				arranged[ innerId ] = {
-					x: Math.round( cPos.x + offsets[ innerId ].dx ),
-					y: Math.round( cPos.y + offsets[ innerId ].dy ),
-				};
-			} );
-		} );
 
 		setPositions( arranged );
 		recordHistory( {
@@ -3446,7 +3462,9 @@ function NodeView( {
 				sourceStepIndex >= 0
 					? workflowIndex.abilitiesByStep[ sourceStepIndex ]
 					: null;
-			const sourceLoops = Boolean( sourceStep?.loop?.field );
+			const sourceIsLoopContainer = isLoopContainer( sourceStep );
+			const sourceLoops =
+				sourceIsLoopContainer || Boolean( sourceStep?.loop?.field );
 			const hasLoopMismatch =
 				sourceStepIndex >= 0 &&
 				scopedMappings.some( ( row ) =>
@@ -3454,7 +3472,8 @@ function NodeView( {
 						getLoopPathMismatch(
 							row.path,
 							sourceLoops,
-							sourceAbility
+							sourceAbility,
+							sourceIsLoopContainer
 						)
 					)
 				);

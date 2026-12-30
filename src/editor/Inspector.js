@@ -824,18 +824,24 @@ function LoopContainerTab( {
 											)
 										}
 									>
-										<span>
-											{ sprintf(
-												/* translators: 1: inner index, 2: ability label */
-												__( '%1$d. %2$s', 'baton' ),
-												iIdx + 1,
-												ab?.label ||
-													inner?.ability ||
-													__(
-														'Choose an ability',
-														'baton'
-													)
-											) }
+										<span className="baton-loop-inspector__inner-label">
+											<span>
+												{ sprintf(
+													/* translators: 1: inner index, 2: ability label */
+													__( '%1$d. %2$s', 'baton' ),
+													iIdx + 1,
+													ab?.label ||
+														inner?.ability ||
+														__(
+															'Choose an ability',
+															'baton'
+														)
+												) }
+											</span>
+											<AbilityAnnotationBadges
+												ability={ ab }
+												variant="mini"
+											/>
 										</span>
 										<span aria-hidden="true">→</span>
 									</button>
@@ -1680,7 +1686,8 @@ function DataFilterTab( {
 									? getLoopPathMismatch(
 											row.path,
 											upstreamLoops,
-											upstreamAbility
+											upstreamAbility,
+											upstreamIsLoopContainer
 										)
 									: null;
 
@@ -1754,6 +1761,9 @@ function DataFilterTab( {
 										<MappingLoopWarning
 											mismatch={ loopMismatch }
 											upstreamLabel={ upstreamLabel }
+											isLoopContainer={
+												upstreamIsLoopContainer
+											}
 											onApplyPath={ ( nextPath ) =>
 												updateRow(
 													rowIndex,

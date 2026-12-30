@@ -148,7 +148,9 @@ function DataFilterNode( {
 	const upstreamAbility = upstream
 		? getAbility( abilities, upstream.ability )
 		: null;
-	const upstreamLoops = Boolean( upstream?.loop?.field );
+	const upstreamIsLoopContainer = upstream?.type === 'loop';
+	const upstreamLoops =
+		upstreamIsLoopContainer || Boolean( upstream?.loop?.field );
 	const loopMismatchCount =
 		'input' === sourceNodeId
 			? 0
@@ -157,7 +159,8 @@ function DataFilterNode( {
 						getLoopPathMismatch(
 							m.path,
 							upstreamLoops,
-							upstreamAbility
+							upstreamAbility,
+							upstreamIsLoopContainer
 						)
 					)
 				).length;
@@ -769,19 +772,27 @@ const LoopContainerCard = memo( function LoopContainerCardInner( {
 										<Card className="baton-step-card baton-stack-loop__inner-card">
 											<CardHeader>
 												<div className="baton-step-card__header">
-													<strong className="baton-step-card__title">
-														{ sprintf(
-															/* translators: 1: 1-based inner step number, 2: ability label */
-															__(
-																'Loop Step %1$d%2$s',
-																'baton'
-															),
-															innerIdx + 1,
-															innerAbility?.label
-																? ` · ${ innerAbility.label }`
-																: ''
-														) }
-													</strong>
+													<div className="baton-stack-loop__inner-title-group">
+														<strong className="baton-step-card__title">
+															{ sprintf(
+																/* translators: 1: 1-based inner step number, 2: ability label */
+																__(
+																	'Loop Step %1$d%2$s',
+																	'baton'
+																),
+																innerIdx + 1,
+																innerAbility?.label
+																	? ` · ${ innerAbility.label }`
+																	: ''
+															) }
+														</strong>
+														<AbilityAnnotationBadges
+															ability={
+																innerAbility
+															}
+															variant="mini"
+														/>
+													</div>
 													<div className="baton-step-card__actions">
 														<Button
 															variant="secondary"

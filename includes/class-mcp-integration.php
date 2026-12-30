@@ -596,6 +596,7 @@ final class Baton_Mcp_Integration {
 				'index'    => (int) ( $failed_step['index'] ?? 0 ),
 				'step_id'  => (string) ( $failed_step['step_id'] ?? '' ),
 				'ability'  => (string) ( $failed_step['ability'] ?? '' ),
+				'type'     => (string) ( $failed_step['type'] ?? Baton_Workflow_CPT::STEP_TYPE_ABILITY ),
 				'warnings' => $step_warnings,
 			);
 
@@ -608,9 +609,10 @@ final class Baton_Mcp_Integration {
 					$failed_step['loop'],
 					array_flip(
 						array(
-							'field',
-							'iterations',
+							'source',
+							'path',
 							'input_count',
+							'iteration_count',
 							'failed_iteration',
 							'failed_step_id',
 							'failed_ability',
