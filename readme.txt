@@ -22,7 +22,7 @@ External execution is per-workflow and strictly opt-in: the editor's **Expose ex
 
 **Features:**
 
-* Visual workflow Studio with synced Node canvas and Stack view, persisted DAG connections (fan-out, fan-in, cycle prevention), and edge-scoped data filters
+* Visual workflow editor with synced Node canvas and Stack view, persisted DAG connections (fan-out, fan-in, cycle prevention), and edge-scoped data filters
 * Run published workflows from the admin command palette (`cmd+K` → "Run workflow: …", wherever the palette is available); palette-triggered runs are logged in the saved values viewer
 * Input mapping from static workflow input or any connected upstream step's output, dynamic string templating (`{{previous.*}}`, `{{initial.*}}`, `{{steps.<id>.*}}`) for any freeform string input, and visual Loop Containers for iterating over arrays
 * Each published workflow registers as its own ability for nesting and tooling (returning the terminal step's output directly, or a `step_id`-keyed map for multi-sink workflows)
@@ -85,13 +85,13 @@ This plugin's privacy policy is https://batonwp.com/privacy. Convex's own privac
 == Changelog ==
 
 = 0.10.0-alpha =
-* Replace per-step loops with visual Loop Containers supporting drag-to-adopt/eject, multi-step iteration, Stack and Console parity, and a Canvas Arrange button.
-* Align Baton Studio and admin accents with WordPress Admin Color Schemes so Baton adapts seamlessly to custom admin themes.
-* Surface ability safety annotations (Read-only, Destructive, Idempotent, Open-world) in the Ability Inserter, workflow cards, and Inspector.
-* Automatically derive workflow input schemas and composed safety annotations for registered workflow abilities and MCP tools.
-* Improve workflow runner and MCP error messages with actionable recovery guidance for agents.
-* Polish Studio layout and controls across the top bar, Stack view filter buttons, fan-out target chips, and Inserter badges.
-* Fix editor and graph edge-case bugs involving duplicate edges, nested input cleanup, malformed JSON, and third-party ability schemas.
+* Replace per-step loops with visual Loop Containers.
+* Align Baton's UI accents with WordPress Admin Color Schemes.
+* Display ability safety annotations across the workflow editor.
+* Derive input schemas and safety annotations automatically for workflow abilities and MCP tools.
+* Make workflow runner and MCP error messages more actionable.
+* Polish layout and controls across the canvas, Stack view, and Ability Inserter.
+* Fix edge-case bugs with workflow graphs, nested inputs, and third-party schemas.
 
 = 0.9.0-alpha =
 * Add loop-mismatch warnings when toggling a step loop affects downstream mappings or templates, and highlight loop failures in the Console, Inspector, and Canvas with direct links to fix them.
@@ -165,7 +165,7 @@ See the [GitHub releases](https://github.com/nikmclaughlin/baton/releases) page 
 == Upgrade Notice ==
 
 = 0.10.0-alpha =
-Pre-release alpha. Replaces per-step loops with visual Loop Containers, adapts Baton's UI to WordPress Admin Color Schemes, and adds ability safety annotations, derived workflow schemas, and actionable agent error messages.
+Pre-release alpha. Introduces visual Loop Containers, WordPress Admin Color Scheme support, ability safety annotations, derived workflow schemas, and more actionable runner and MCP errors.
 
 = 0.9.0-alpha =
 Pre-release alpha. Adds loop-mismatch diagnostics and guided fixes, comprehensive security hardening with a CSP-safe React Saved Values viewer, and a major performance overhaul across startup, database queries, execution, and the 60 FPS canvas editor.
