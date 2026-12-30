@@ -768,8 +768,15 @@ function AbilityPalette( {
 												>
 													⋮⋮
 												</span>
-												<span className="baton-palette-item__label">
-													{ ability.label }
+												<span className="baton-palette-item__body">
+													<span className="baton-palette-item__label">
+														{ ability.label }
+													</span>
+													<AbilityAnnotationBadges
+														ability={ ability }
+														variant="mini"
+														showOpenWorld
+													/>
 												</span>
 											</button>
 										);

@@ -95,6 +95,50 @@ describe( 'Ability annotation normalization & safety badges', () => {
 			[ 'readonly', 'idempotent', 'open_world' ]
 		);
 
+		// Inserter compact mode surfaces Open-world alongside Read-only / Destructive without Idempotent.
+		assert.deepEqual(
+			getAbilitySafetyBadgeKeys(
+				{
+					annotations: {
+						readonly: true,
+						destructive: false,
+						idempotent: true,
+						open_world: false,
+					},
+				},
+				{ showOpenWorld: true }
+			),
+			[ 'readonly' ]
+		);
+		assert.deepEqual(
+			getAbilitySafetyBadgeKeys(
+				{
+					annotations: {
+						readonly: false,
+						destructive: true,
+						idempotent: false,
+						open_world: true,
+					},
+				},
+				{ showOpenWorld: true }
+			),
+			[ 'destructive', 'open_world' ]
+		);
+		assert.deepEqual(
+			getAbilitySafetyBadgeKeys(
+				{
+					annotations: {
+						readonly: false,
+						destructive: false,
+						idempotent: true,
+						open_world: true,
+					},
+				},
+				{ showOpenWorld: true }
+			),
+			[ 'open_world' ]
+		);
+
 		assert.deepEqual(
 			getAbilitySafetyBadgeKeys( {
 				annotations: { readonly: false, destructive: true },

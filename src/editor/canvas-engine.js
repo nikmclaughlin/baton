@@ -321,7 +321,7 @@ export function autoArrangeGraph( nodeIds, edges, sizes ) {
 	} );
 
 	const sortedLevels = Array.from( layers.keys() ).sort( ( a, b ) => a - b );
-	const gapX = 56;
+	const gapX = 128;
 	const gapY = 88;
 	const centerAxis = 440;
 	const nextPositions = {};

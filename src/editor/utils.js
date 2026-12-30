@@ -274,13 +274,19 @@ export function mappingRowLabel( mapping, downstreamAbility ) {
 	const rawPath = mapping.path || '';
 	const path = '$' === rawPath ? 'output value' : rawPath;
 	const target = mapping.target || '';
-	if ( downstreamAbility && ! downstreamAbility.target_selectable ) {
-		return path ? `${ path } → entire input` : '';
+	if ( ! path ) {
+		return '';
 	}
-	if ( path && target ) {
+	if ( downstreamAbility?.input_is_scalar ) {
+		return `${ path } → entire input`;
+	}
+	if ( target ) {
 		return `${ path } → ${ target }`;
 	}
-	return path || '';
+	if ( downstreamAbility && downstreamAbility.target_selectable === false ) {
+		return `${ path } → entire input`;
+	}
+	return path;
 }
 
 /**
@@ -470,14 +476,15 @@ export function normalizeAbilityAnnotations( abilityOrAnnotations ) {
  * Fail-safe: if an ability declares both `destructive: true` and
  * `readonly: true`, `destructive` takes precedence and `readonly` is omitted.
  *
- * @param {Object|null|undefined} abilityOrAnnotations         Ability entry or raw annotations object.
- * @param {Object}                [options]                    Display options.
- * @param {boolean}               [options.showExtended=false] Include `idempotent` and `open_world` when true.
+ * @param {Object|null|undefined} abilityOrAnnotations          Ability entry or raw annotations object.
+ * @param {Object}                [options]                     Display options.
+ * @param {boolean}               [options.showExtended=false]  Include `idempotent` and `open_world` when true.
+ * @param {boolean}               [options.showOpenWorld=false] Include `open_world` alongside `destructive` / `readonly` without `idempotent`.
  * @return {string[]} Ordered badge keys (`'destructive'`, `'readonly'`, `'idempotent'`, `'open_world'`).
  */
 export function getAbilitySafetyBadgeKeys(
 	abilityOrAnnotations,
-	{ showExtended = false } = {}
+	{ showExtended = false, showOpenWorld = false } = {}
 ) {
 	const annotations = normalizeAbilityAnnotations( abilityOrAnnotations );
 	const badges = [];
@@ -488,13 +495,15 @@ export function getAbilitySafetyBadgeKeys(
 		badges.push( 'readonly' );
 	}
 
-	if ( showExtended ) {
-		if ( annotations.idempotent === true ) {
-			badges.push( 'idempotent' );
-		}
-		if ( annotations.open_world === true ) {
-			badges.push( 'open_world' );
-		}
+	if ( showExtended && annotations.idempotent === true ) {
+		badges.push( 'idempotent' );
+	}
+
+	if (
+		( showExtended || showOpenWorld ) &&
+		annotations.open_world === true
+	) {
+		badges.push( 'open_world' );
 	}
 
 	return badges;
