@@ -63,16 +63,20 @@ Confirm all CI checks (`php-lint`, `js`, `phpunit` matrix) are passing on `main`
 
 #### Changelog style rules
 
-Keep `readme.txt` changelogs crisp and user-scannable:
+Keep `readme.txt` changelogs crisp and user-scannable (use `0.8.0-alpha` and `0.10.0-alpha` as style references):
 
-- **One short sentence per bullet** (two at most) stating *what* was added, changed, or fixed — avoid multi-clause recaps of every sub-option, file name, or implementation detail.
+- **One short, single-beat sentence per bullet** (roughly 8–15 words) stating *what* was added, changed, or fixed — not a recap of every PR detail.
+- **Give major features their own focused line** instead of tacking smaller additions onto the end with "and ...".
+- **Cut lists, examples, and explanations** — avoid parenthetical enumerations (e.g., listing every badge or option name), trailing "so that..." justifications, and comma-separated inventories of sub-features or edge cases.
+- **Use plain product terminology** — say "workflow editor" (not "Studio" or internal class/component names).
 - **Omit internal plumbing** (asset cache-busting, internal helper extractions, refactors, CI/test-only tweaks) unless it fixes a user-visible bug.
 - **Keep `== Upgrade Notice ==` to 1–2 sentences** summarizing the release highlights.
 - **Good examples:**
+  - `Replace per-step loops with visual Loop Containers.`
+  - `Align Baton's UI accents with WordPress Admin Color Schemes.`
   - `Add dynamic string templating across all freeform string inputs.`
-  - `Add per-step and per-I/O copy actions in the Run console.`
   - `Harden external REST dispatch tracking against mid-request exceptions.`
-- **Avoid:** long single bullets listing syntax variants, component names, fallback details, or every UI micro-change from a PR description.
+- **Avoid:** long single bullets listing syntax variants, parenthetical examples, explanatory clauses, component names, or every UI micro-change from a PR description.
 
 ### 3. Verify locally
 
