@@ -78,7 +78,7 @@ export async function waitForPaint( page ) {
  *   category: string,
  *   description: string,
  *   viewport: { width: number, height: number },
- *   landmarks: { header?: boolean, view: 'canvas'|'stack', inserter?: boolean, inspector?: boolean, console?: boolean },
+ *   landmarks: { header?: boolean, view: 'canvas'|'stack'|'list', inserter?: boolean, inspector?: boolean, console?: boolean },
  *   extraSelectors?: Array<{ label: string, selector: string, minCount?: number }>,
  *   setup: ( ctx: Object ) => Promise<void>
  * }>}
@@ -949,6 +949,92 @@ export const SCENARIOS = [
 					scroller.scrollTop = 360;
 				}
 			} );
+			await waitForPaint( page );
+		},
+	},
+
+	{
+		id: '10-workflows-list',
+		title: 'Tools -> Baton Workflows List Screen (admin.css + tokens.css)',
+		category: 'admin',
+		description:
+			'WordPress admin Tools -> Baton workflow list screen where assets/admin.css loads without the Studio bundle, verifying list hero, toolbar, WP_List_Table, and runtime --baton-* token availability.',
+		viewport: { width: 1440, height: 900 },
+		landmarks: {
+			header: false,
+			view: 'list',
+			inserter: false,
+			inspector: false,
+			console: false,
+		},
+		extraSelectors: [
+			{
+				label: 'Baton list hero banner',
+				selector: '.baton-wrap--list .baton-hero',
+				minW: 400,
+				minH: 150,
+			},
+			{
+				label: 'Baton list toolbar',
+				selector: '.baton-wrap--list .baton-list-toolbar',
+				minW: 300,
+				minH: 28,
+			},
+			{
+				label: 'Workflows WP_List_Table rows',
+				selector: '.baton-wrap--list table.wp-list-table tbody tr',
+				minCount: 2,
+			},
+		],
+		async setup( ctx ) {
+			const { page, helpers } = ctx;
+			// Reset prior scenarios' seeded workflows so the list table stays identical
+			// whether run standalone (--only 10-workflows-list) or in the full suite.
+			helpers.resetBatonData();
+			await ctx.seedWorkflow( {
+				workflow_title: 'Daily Customer Digest',
+				workflow_definition: {
+					initial_input: {},
+					steps: [
+						{
+							id: 's-1',
+							ability: 'baton/load-output',
+							input: { label: 'digest' },
+						},
+					],
+					edges: [ { source: 'input', target: 's-1' } ],
+				},
+				external_surfaces: [ 'rest', 'cli' ],
+			} );
+			await ctx.seedWorkflow( {
+				workflow_title: 'Order Sync & Audit',
+				workflow_definition: {
+					initial_input: {},
+					steps: [
+						{
+							id: 's-1',
+							ability: 'baton-test/orders-producer',
+							input: {},
+						},
+						{
+							id: 's-2',
+							ability: 'baton/save-output',
+							input: { label: 'orders' },
+						},
+					],
+					edges: [
+						{ source: 'input', target: 's-1' },
+						{ source: 's-1', target: 's-2' },
+					],
+				},
+				external_surfaces: [ 'mcp' ],
+			} );
+
+			await helpers.openWorkflowList( page );
+			await page
+				.locator( '.baton-wrap--list table.wp-list-table tbody tr' )
+				.nth( 1 )
+				.waitFor( { state: 'visible' } );
 			await waitForPaint( page );
 		},
 	},

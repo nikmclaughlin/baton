@@ -223,6 +223,7 @@ src/
   editor/style.css        # Studio & canvas styles (bundled to build/style-index.css)
 build/                    # Compiled editor (run npm run build after src changes)
 assets/
+  tokens.css              # Semantic CSS custom properties (single source of truth; raw hex allowed only here)
   baton-editor.css        # Editor + snackbar styles (lint: npm run lint:css)
   admin.css               # List/run/viewer styles
   admin-run.js
@@ -319,7 +320,7 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 5. **Secrets** — Never commit API keys; workflow definitions may contain site-specific static input.
 6. **Tests** — `composer test` via wp-env (`npm run test:php`); manual smoke: save workflow, run from edit screen, nest `baton/workflow-{id}` in another workflow. Test DDL on `baton_saved_values` must go through the shared `Baton_Test_Table_State_Trait::drop_baton_table()` (the PHPUnit harness rewrites `DROP TABLE` to `DROP TEMPORARY TABLE`, which cannot remove the real table wp-env's tests-environment plugin activation creates).
 7. **WP 6.9 registration gate** — Save-time ability registration is a `_doing_it_wrong` no-op outside `wp_abilities_api_init` (see the note above); when writing tests around workflow saves, expect those notices and don't assert the ability exists immediately after save.
-8. **CSS** — `npm run lint:css` uses `wp-scripts lint-style`; stylelint fixes are safe (`lint-style --fix`). Dead selectors: verify against `src/`, `includes/`, `admin-run.js`, *and* `build/index.js` before removing (modifiers can be built dynamically).
+8. **CSS & UI tokens** — Follow [docs/ui-patterns.md](docs/ui-patterns.md): all `--baton-*` semantic tokens live in `assets/tokens.css` (enqueued before `assets/admin.css`, `assets/baton-editor.css`, and `build/style-index.css`), interactive accents anchor to `--wp-admin-theme-color*`, and raw hex colors are disallowed outside `assets/tokens.css` (enforced by `.stylelintrc.json` via `npm run lint:css` and `tests/js/css-tokens.test.mjs` via `npm run test:js`). Stylelint fixes are safe (`lint-style --fix`). Dead selectors: verify against `src/`, `includes/`, `admin-run.js`, *and* `build/index.js` before removing (modifiers can be built dynamically).
 9. **Runner-filled context fields** — utility abilities mark `run_id`/`workflow_id`/`step_id` input properties with `'x-baton' => 'context'`; the runner injects them when the schema declares them, and `Baton_Schema_Paths::is_context_property()` hides them from mappable paths and editor input UIs. Never ask users to set these fields, and never remove them from the schemas.
 10. **Telemetry lock-step** — any new telemetry payload field must be added in lock-step to the plugin's `build_snapshot()` allow-list, the `baton-telemetry` backend validation allow-list, and the `readme.txt` External Services disclosure — plus the privacy assertion test in `tests/php/Test_Telemetry.php`.
 11. **Diagnostics & guided fixes** — follow the *Diagnostics & Guided Fixes* pattern in [docs/design-principles.md](docs/design-principles.md) (plain-English workflow copy over internal path syntax, link from cause and fix at destination, attach actions inside existing failed-step UI without duplicate banners; wait for a 2nd–3rd structured diagnostic before generalizing `step_report['loop_mismatches']` into a shared `step_report['diagnostics']` shape).
@@ -341,6 +342,8 @@ PHP: no separate build step. Use strict types (`declare(strict_types=1);`) and m
 
 - [README.md](README.md) — install, usage, build instructions
 - [CONTRIBUTING.md](CONTRIBUTING.md) — PR checks, `npm run check`, build/test commands
+- [docs/design-principles.md](docs/design-principles.md) — Edit Workflow Studio architecture, spatial grammar, and extension seams
+- [docs/ui-patterns.md](docs/ui-patterns.md) — semantic CSS tokens (`assets/tokens.css`) and repeatable Studio UI patterns
 - [docs/releasing.md](docs/releasing.md) — versioning, tagging, and release checklist
 - [readme.txt](readme.txt) — WordPress.org plugin directory format
 - [docs/wordpress-org-review.md](docs/wordpress-org-review.md) — directory guideline pre-flight

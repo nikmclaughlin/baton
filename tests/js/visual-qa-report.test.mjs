@@ -24,7 +24,8 @@ test( 'visual QA scenarios declare unique IDs and required contract fields', () 
 		assert.ok( scenario.viewport.height >= 768 );
 		assert.ok(
 			scenario.landmarks?.view === 'canvas' ||
-				scenario.landmarks?.view === 'stack'
+				scenario.landmarks?.view === 'stack' ||
+				scenario.landmarks?.view === 'list'
 		);
 	}
 } );

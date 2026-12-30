@@ -5,9 +5,9 @@
 
 .baton-hero {
 	margin: 0 0 16px;
-	border: 1px solid #c3c4c7;
+	border: 1px solid var(--baton-border-strong);
 	border-radius: 4px;
-	background: #fff;
+	background: var(--baton-surface);
 	line-height: 0;
 	overflow: hidden;
 }
@@ -57,9 +57,9 @@
 
 .baton-run {
 	margin: 8px 0;
-	border: 1px solid #c3c4c7;
+	border: 1px solid var(--baton-border-strong);
 	border-radius: 4px;
-	background: #fff;
+	background: var(--baton-surface);
 }
 
 .baton-run__header {
@@ -67,7 +67,7 @@
 	align-items: center;
 	gap: 10px;
 	padding: 8px 12px;
-	background: #f6f7f7;
+	background: var(--baton-surface-muted);
 	border-bottom: 0;
 	flex-wrap: wrap;
 	cursor: pointer;
@@ -83,16 +83,16 @@
 	content: "▸";
 	font-size: 11px;
 	line-height: 1;
-	color: #50575e;
+	color: var(--baton-text-secondary);
 	transition: transform 0.12s ease;
 }
 
 .baton-run__header:hover {
-	background: #f0f0f1;
+	background: var(--baton-surface-alt);
 }
 
 .baton-run[open] > .baton-run__header {
-	border-bottom: 1px solid #dcdcde;
+	border-bottom: 1px solid var(--baton-border);
 }
 
 .baton-run[open] > .baton-run__header::before {
@@ -104,7 +104,7 @@
 }
 
 .baton-run__header .baton-run__meta {
-	color: #646970;
+	color: var(--baton-text-muted);
 	font-size: 12px;
 }
 
@@ -122,7 +122,7 @@
 .baton-run__row {
 	display: flow-root;
 	padding: 10px 12px;
-	border-bottom: 1px solid #f0f0f1;
+	border-bottom: 1px solid var(--baton-border-subtle);
 }
 
 .baton-run__row:last-child {
@@ -130,7 +130,7 @@
 }
 
 .baton-run__row--state {
-	background: #fcfcfc;
+	background: var(--baton-surface-subtle);
 }
 
 .baton-run__row .baton-run__chip {
@@ -146,18 +146,18 @@
 }
 
 .baton-run__chip--save {
-	background: #f0f6fc;
-	color: #2271b1;
+	background: var(--baton-info-surface);
+	color: var(--baton-info);
 }
 
 .baton-run__chip--state {
-	background: #f0f0f1;
-	color: #50575e;
+	background: var(--baton-surface-alt);
+	color: var(--baton-text-secondary);
 }
 
 .baton-run__chip--log {
-	background: #fcf9f0;
-	color: #996800;
+	background: var(--baton-warning-surface);
+	color: var(--baton-warning-text);
 }
 
 .baton-run__row .baton-run__label {
@@ -166,7 +166,7 @@
 }
 
 .baton-run__row .baton-run__meta {
-	color: #646970;
+	color: var(--baton-text-muted);
 	font-size: 12px;
 	margin-left: 8px;
 }
@@ -185,7 +185,7 @@
 }
 
 .baton-run__row .baton-run__value summary {
-	color: #646970;
+	color: var(--baton-text-muted);
 	cursor: pointer;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -194,12 +194,12 @@
 }
 
 .baton-run__row .baton-run__value summary::marker {
-	color: #2271b1;
+	color: var(--baton-accent);
 }
 
 .baton-run__row .baton-run__value pre {
-	background: #f6f7f7;
-	border: 1px solid #dcdcde;
+	background: var(--baton-surface-muted);
+	border: 1px solid var(--baton-border);
 	padding: 10px;
 	overflow: auto;
 	max-height: 320px;
@@ -208,8 +208,8 @@
 }
 
 .baton-run__row .baton-run__value-inline {
-	background: #f6f7f7;
-	border: 1px solid #dcdcde;
+	background: var(--baton-surface-muted);
+	border: 1px solid var(--baton-border);
 	padding: 2px 6px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
