@@ -1820,6 +1820,7 @@ function NodeView( {
 					if ( ! draggingAnyContainer ) {
 						let workingSteps = curSteps;
 						let workingEdges = curEdges;
+						let workingPositions = nextPositions;
 						let mutated = false;
 						const grownContainerIds = new Set();
 
@@ -1911,6 +1912,26 @@ function NodeView( {
 											edges: nextInnerEdges,
 										};
 									} );
+								const targetRect = curRects.get( targetCId );
+								if (
+									targetRect &&
+									dropPos.y <
+										targetRect.y + LOOP_HEADER_HEIGHT + 16
+								) {
+									workingPositions = {
+										...workingPositions,
+										[ draggedId ]: {
+											x: dropPos.x,
+											y:
+												Math.round(
+													( targetRect.y +
+														LOOP_HEADER_HEIGHT +
+														24 ) /
+														GRID_STEP
+												) * GRID_STEP,
+										},
+									};
+								}
 								mutated = true;
 								grownContainerIds.add( targetCId );
 								announce(
@@ -2089,6 +2110,15 @@ function NodeView( {
 										} ),
 										ejectedStep,
 									];
+									if ( ownRect ) {
+										workingPositions = {
+											...workingPositions,
+											[ iMeta.containerId ]: {
+												x: Math.round( ownRect.x ),
+												y: Math.round( ownRect.y ),
+											},
+										};
+									}
 									mutated = true;
 									announce(
 										__(
@@ -2108,7 +2138,7 @@ function NodeView( {
 								nextOuterIds,
 								workingEdges
 							);
-							let finalPositions = nextPositions;
+							let finalPositions = workingPositions;
 							if ( grownContainerIds.size > 0 ) {
 								const nextCMap = new Map();
 								const innerIdsByContainer = new Map();
@@ -2134,11 +2164,11 @@ function NodeView( {
 								} );
 								const nextRects = computeContainerRects(
 									nextCMap,
-									nextPositions,
+									workingPositions,
 									curSizes
 								);
 								finalPositions = pushDownBelowLoopContainers( {
-									positions: nextPositions,
+									positions: workingPositions,
 									outerNodeIds: nextOuterIds,
 									grownContainerIds,
 									containerRects: nextRects,
@@ -2163,7 +2193,7 @@ function NodeView( {
 				// push down any outer nodes below the expanded frame to prevent overlap.
 				let committedPositions = nextPositions;
 				if (
-					'move-drag' === details?.reason ||
+					'drag' === details?.reason ||
 					'move-key' === details?.reason
 				) {
 					const curIMap = latestRef.current.innerMetaById;
@@ -3605,6 +3635,30 @@ function NodeView( {
 		if ( ! movedKeySet || ! moveDraft ) {
 			return baseContainerRects;
 		}
+		// When dragging a single inner step past the eject threshold outside its
+		// own Loop Container, stop stretching the container frame so the user
+		// feels the pop-out before releasing to eject.
+		if ( moveDraft.keys?.length === 1 ) {
+			const draggedId = moveDraft.keys[ 0 ];
+			const iMeta = innerMetaById.get( draggedId );
+			if ( iMeta && ! movedKeySet.has( iMeta.containerId ) ) {
+				const ownRect = baseContainerRects.get( iMeta.containerId );
+				const basePos = positions[ draggedId ];
+				if ( ownRect && basePos ) {
+					const sz = getNodeSize( nodeSizes, draggedId );
+					const cx = basePos.x + moveDraft.dx + sz.width / 2;
+					const cy = basePos.y + moveDraft.dy + sz.height / 2;
+					const insideWithGrace =
+						cx >= ownRect.x - LOOP_EJECT_MARGIN &&
+						cx <= ownRect.x + ownRect.width + LOOP_EJECT_MARGIN &&
+						cy >= ownRect.y - LOOP_EJECT_MARGIN &&
+						cy <= ownRect.y + ownRect.height + LOOP_EJECT_MARGIN;
+					if ( ! insideWithGrace ) {
+						return baseContainerRects;
+					}
+				}
+			}
+		}
 		return computeContainerRects(
 			containerMetaById,
 			positions,
@@ -3615,6 +3669,7 @@ function NodeView( {
 	}, [
 		baseContainerRects,
 		containerMetaById,
+		innerMetaById,
 		positions,
 		nodeSizes,
 		movedKeySet,

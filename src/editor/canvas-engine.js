@@ -614,8 +614,21 @@ export function createCanvasEngine( options ) {
 		key: 'positions',
 		draft: 'moveDraft',
 		set: ( nextPositions, details ) => {
+			const prevPositions = store.get().positions || {};
+			const movedKeys =
+				Array.isArray( details?.keys ) && details.keys.length > 0
+					? details.keys
+					: Object.keys( nextPositions ).filter(
+							( k ) =>
+								nextPositions[ k ]?.x !==
+									prevPositions[ k ]?.x ||
+								nextPositions[ k ]?.y !== prevPositions[ k ]?.y
+						);
 			store.set( { positions: nextPositions } );
-			options.onPositionsCommit( nextPositions, details );
+			options.onPositionsCommit( nextPositions, {
+				...details,
+				keys: movedKeys,
+			} );
 			return true;
 		},
 		group: ( key ) => options.getMoveGroup( key ),

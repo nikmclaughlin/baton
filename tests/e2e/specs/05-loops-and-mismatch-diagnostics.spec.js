@@ -167,4 +167,114 @@ test.describe( '05 · Loop Containers, inner steps & loop-mismatch guided fixes'
 			).toContainText( '101 [done]' );
 		}
 	);
+
+	test( 'drags an outer step into a Loop Container to adopt it and drags an inner step out to eject it', async ( {
+		page,
+	} ) => {
+		await openNewWorkflow( page, 'node' );
+		const saved = await saveWorkflowViaRest( page, {
+			workflow_title: 'Drag Adopt & Eject Loop',
+			workflow_definition: {
+				initial_input: {},
+				steps: [
+					{
+						id: 's-orders',
+						ability: 'baton-test/orders-producer',
+						input: {},
+					},
+					{
+						id: 'loop-orders',
+						type: 'loop',
+						label: 'Batch loop',
+						loop: {
+							source: 's-orders',
+							path: 'orders',
+						},
+						steps: [
+							{
+								id: 's-process',
+								ability: 'baton-test/process-order',
+								input: { action: 'ship' },
+							},
+						],
+						edges: [ { source: 'loop', target: 's-process' } ],
+					},
+					{
+						id: 's-log',
+						ability: 'baton/log',
+						input: { message: 'hello' },
+					},
+				],
+				edges: [
+					{ source: 'input', target: 's-orders' },
+					{ source: 's-orders', target: 'loop-orders' },
+					{ source: 'loop-orders', target: 's-log' },
+				],
+			},
+		} );
+
+		await openEditWorkflow( page, saved.post_id, 'node' );
+		await ensureInspectorOpen( page );
+
+		const loopFrame = page.locator( '.baton-loop-frame' ).first();
+		const outerLog = page.locator( '[data-node-id="s-log"]' );
+		const inspector = page.locator( 'aside.baton-studio-inspector' );
+
+		// Confirm Loop Container initially has 1 inner step.
+		await loopFrame.locator( '.baton-loop-frame__header' ).click();
+		await expect(
+			inspector.locator( '.baton-loop-inspector__inner-row' )
+		).toHaveCount( 1 );
+
+		// Drag outer step s-log onto the Loop Container frame to adopt it.
+		const logBox = await outerLog.boundingBox();
+		const loopBox = await loopFrame.boundingBox();
+		expect( logBox ).not.toBeNull();
+		expect( loopBox ).not.toBeNull();
+
+		await page.mouse.move(
+			logBox.x + logBox.width / 2,
+			logBox.y + logBox.height / 2
+		);
+		await page.mouse.down();
+		await page.mouse.move(
+			loopBox.x + loopBox.width / 2,
+			loopBox.y + loopBox.height * 0.65,
+			{ steps: 10 }
+		);
+		// Loop Container highlights as a drop target while hovering.
+		await expect( loopFrame ).toHaveClass( /is-drop-target/ );
+		await page.mouse.up();
+
+		// Select the Loop Container again and confirm it now has 2 inner steps.
+		await loopFrame.locator( '.baton-loop-frame__header' ).click();
+		await expect(
+			inspector.locator( '.baton-loop-inspector__inner-row' )
+		).toHaveCount( 2 );
+
+		// Drag inner step s-log clearly outside (>48px right of) the Loop Container to eject it.
+		const adoptedLogBox = await outerLog.boundingBox();
+		const expandedLoopBox = await loopFrame.boundingBox();
+		expect( adoptedLogBox ).not.toBeNull();
+		expect( expandedLoopBox ).not.toBeNull();
+
+		await page.mouse.move(
+			adoptedLogBox.x + adoptedLogBox.width / 2,
+			adoptedLogBox.y + adoptedLogBox.height / 2
+		);
+		await page.mouse.down();
+		await page.mouse.move(
+			expandedLoopBox.x + expandedLoopBox.width + 180,
+			adoptedLogBox.y + adoptedLogBox.height / 2,
+			{ steps: 12 }
+		);
+		await page.mouse.up();
+
+		// Loop Container is back to 1 inner step and s-log remains on the outer canvas.
+		await loopFrame.locator( '.baton-loop-frame__header' ).click();
+		await expect(
+			inspector.locator( '.baton-loop-inspector__inner-row' )
+		).toHaveCount( 1 );
+		await expect( outerLog ).toBeVisible();
+	} );
 } );
