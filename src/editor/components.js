@@ -218,17 +218,32 @@ export function AbilityAnnotationBadges( {
 	);
 }
 
-export function MappingLoopWarning( { mismatch, upstreamLabel, onApplyPath } ) {
+export function MappingLoopWarning( {
+	mismatch,
+	upstreamLabel,
+	isLoopContainer = false,
+	onApplyPath,
+} ) {
 	if ( ! mismatch ) {
 		return null;
 	}
 
 	const isMissing = mismatch.reason === 'missing_loop_prefix';
 	const firstItemPath = isMissing
-		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '0' )
+		? rewritePathForLoopMismatch(
+				mismatch.path,
+				mismatch.reason,
+				'0',
+				isLoopContainer
+			)
 		: null;
 	const eachItemPath = isMissing
-		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason, '*' )
+		? rewritePathForLoopMismatch(
+				mismatch.path,
+				mismatch.reason,
+				'*',
+				isLoopContainer
+			)
 		: null;
 	const singleResultPath = ! isMissing
 		? rewritePathForLoopMismatch( mismatch.path, mismatch.reason )
@@ -439,6 +454,7 @@ export function DataFilterPanel( {
 		upstream,
 		upstreamAbility,
 		upstreamLoops,
+		upstreamIsLoopContainer,
 		isReadonlyScalarSource,
 		scopedSavedMappings: scopedSaved,
 		sourceTree,
@@ -709,7 +725,8 @@ export function DataFilterPanel( {
 					? getLoopPathMismatch(
 							mapping.path,
 							upstreamLoops,
-							upstreamAbility
+							upstreamAbility,
+							upstreamIsLoopContainer
 						)
 					: null;
 
@@ -760,6 +777,7 @@ export function DataFilterPanel( {
 						<MappingLoopWarning
 							mismatch={ loopMismatch }
 							upstreamLabel={ sourceTitleLabel }
+							isLoopContainer={ upstreamIsLoopContainer }
 							onApplyPath={ ( nextPath ) =>
 								updateMapping( rowIndex, 'path', nextPath )
 							}

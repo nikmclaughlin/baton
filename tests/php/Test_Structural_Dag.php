@@ -703,8 +703,8 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 	// ──────────────────────────────────────────────────────────────
 
 	public function test_loop_step_and_context_injection_inside_fan_out_fan_in_dag(): void {
-		// input -> orders -> process_each (looped) -> summary
-		// input -> orders -> ctx_branch            -> summary
+		// input -> orders -> process_each (Loop Container) -> summary
+		// input -> orders -> ctx_branch                     -> summary
 		$definition = array(
 			'steps' => array(
 				array(
@@ -713,18 +713,25 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 					'input'   => array(),
 				),
 				array(
-					'id'             => 'process_each',
-					'ability'        => 'baton-test/process-order',
-					'input'          => array( 'action' => 'ship' ),
-					'input_mappings' => array(
-						array(
-							'source' => 'orders',
-							'path'   => 'orders.*.id',
-							'target' => 'order_id',
-						),
+					'id'    => 'process_each',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'orders',
+						'path'   => 'orders.*.id',
 					),
-					'loop'           => array(
-						'field' => 'order_id',
+					'steps' => array(
+						array(
+							'id'             => 'process_item',
+							'ability'        => 'baton-test/process-order',
+							'input'          => array( 'action' => 'ship' ),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'order_id',
+								),
+							),
+						),
 					),
 				),
 				array(
@@ -739,7 +746,7 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 					'input_mappings' => array(
 						array(
 							'source' => 'process_each',
-							'path'   => '*.processed_id',
+							'path'   => 'results.*.processed_id',
 							'target' => 'processed_ids',
 						),
 						array(
@@ -763,7 +770,10 @@ class Test_Structural_Dag extends WP_UnitTestCase {
 
 		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
 		$this->assertCount( 4, $report['steps'] );
-		$this->assertSame( 3, $report['steps'][1]['loop']['iterations'] );
+		$this->assertSame( 'loop', $report['steps'][1]['type'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['iteration_count'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['results_count'] );
+		$this->assertCount( 3, $report['steps'][1]['loop']['iterations'] );
 		$this->assertSame( 99, $report['steps'][2]['output']['workflow_id'] );
 		$this->assertSame( 'ctx_branch', $report['steps'][2]['output']['step_id'] );
 		$this->assertSame( $report['run_id'], $report['steps'][2]['output']['run_id'] );

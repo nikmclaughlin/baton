@@ -118,6 +118,30 @@ export function groupAbilitiesByCategory( abilities, otherLabel = 'Other' ) {
 	return result;
 }
 
+export function isLoopContainer( step ) {
+	return Boolean( step && typeof step === 'object' && step.type === 'loop' );
+}
+
+export function defaultLoopId() {
+	return `loop-${ Math.random().toString( 36 ).slice( 2, 10 ) }`;
+}
+
+export function defaultLoopContainer( source = 'previous', path = '$' ) {
+	const cleanSource = source || 'previous';
+	const loop =
+		cleanSource === 'static'
+			? { source: 'static', path: '', static: [] }
+			: { source: cleanSource, path: path || '$' };
+	return {
+		id: defaultLoopId(),
+		type: 'loop',
+		label: '',
+		loop,
+		steps: [],
+		edges: [],
+	};
+}
+
 export function defaultStep() {
 	return {
 		id: defaultStepId(),
@@ -125,7 +149,6 @@ export function defaultStep() {
 		input: {},
 		use_previous_output: false,
 		input_mappings: [],
-		loop: null,
 	};
 }
 
@@ -328,25 +351,80 @@ export function sanitizeMappingsForSave( mappings, downstreamAbility ) {
 	} );
 }
 
+function serializeAbilityStep( step ) {
+	const s = {
+		ability: step.ability,
+		input: step.input,
+		use_previous_output: !! step.use_previous_output,
+		input_mappings: step.input_mappings || [],
+	};
+	const stableId = sanitizeStepId( step.id );
+	if (
+		stableId &&
+		stableId !== 'input' &&
+		stableId !== 'loop' &&
+		stableId !== 'loop_output'
+	) {
+		s.id = stableId;
+	}
+	return s;
+}
+
 export function definitionFromSteps( steps, initialInput = {}, edges = null ) {
 	const definition = {
 		initial_input: initialInput,
-		steps: steps.map( ( step ) => {
-			const s = {
-				ability: step.ability,
-				input: step.input,
-				use_previous_output: !! step.use_previous_output,
-				input_mappings: step.input_mappings || [],
-			};
-			// Stable node id for DAG edge & layout persistence.
-			const stableId = sanitizeStepId( step.id );
-			if ( stableId && stableId !== 'input' ) {
-				s.id = stableId;
+		steps: ( steps || [] ).map( ( step ) => {
+			if ( isLoopContainer( step ) ) {
+				const rawLoop = step.loop || {};
+				const source =
+					typeof rawLoop.source === 'string' && rawLoop.source
+						? rawLoop.source
+						: 'previous';
+				const loop =
+					source === 'static'
+						? {
+								source: 'static',
+								path: '',
+								static: Array.isArray( rawLoop.static )
+									? rawLoop.static
+									: [],
+							}
+						: {
+								source,
+								path:
+									typeof rawLoop.path === 'string' &&
+									rawLoop.path.trim()
+										? rawLoop.path.trim()
+										: '$',
+							};
+				const container = {
+					type: 'loop',
+					label: typeof step.label === 'string' ? step.label : '',
+					loop,
+					steps: ( Array.isArray( step.steps ) ? step.steps : [] )
+						.filter( ( inner ) => ! isLoopContainer( inner ) )
+						.map( serializeAbilityStep ),
+				};
+				const stableId = sanitizeStepId( step.id );
+				if (
+					stableId &&
+					stableId !== 'input' &&
+					stableId !== 'loop' &&
+					stableId !== 'loop_output'
+				) {
+					container.id = stableId;
+				}
+				if ( Array.isArray( step.edges ) ) {
+					container.edges = step.edges
+						.filter( ( e ) => e && e.source && e.target )
+						.map( ( { source: s, target: t } ) => ( {
+							source: s,
+							target: t,
+						} ) );
+				}
+				return container;
 			}
-			if ( step.loop && step.loop.field ) {
-				s.loop = { field: step.loop.field };
-			}
-			return s;
+			return serializeAbilityStep( step );
 		} ),
 	};
 
@@ -360,9 +438,8 @@ export function definitionFromSteps( steps, initialInput = {}, edges = null ) {
 }
 
 /**
- * Normalize loaded definition steps so every step carries a stable, unique,
- * sanitized `id` (preserving legacy `step-N` keys when absent so existing
- * layouts and edges stay intact).
+ * Normalize loaded definition steps so every outer step/container and every
+ * inner step inside a Loop Container carries a globally unique, sanitized `id`.
  *
  * @param {Array} rawSteps Definition steps array.
  * @return {Array} Normalized steps array with stable `id` on every step.
@@ -373,16 +450,63 @@ export function normalizeStepsWithIds( rawSteps ) {
 	}
 
 	const nodeIds = resolveStepNodeIds( rawSteps );
-	return rawSteps.map( ( step, index ) => ( {
-		...step,
-		id: nodeIds[ index ],
-	} ) );
+	const reserved = [ ...nodeIds ];
+
+	return rawSteps.map( ( step, index ) => {
+		const id = nodeIds[ index ];
+		if ( isLoopContainer( step ) ) {
+			const rawInner = Array.isArray( step.steps )
+				? step.steps.filter( ( inner ) => ! isLoopContainer( inner ) )
+				: [];
+			const innerIds = resolveStepNodeIds( rawInner, reserved );
+			innerIds.forEach( ( innerId ) => reserved.push( innerId ) );
+			const normalizedInner = rawInner.map( ( inner, iIdx ) => ( {
+				...inner,
+				id: innerIds[ iIdx ],
+			} ) );
+			const rawLoop =
+				step.loop && typeof step.loop === 'object' ? step.loop : {};
+			const source =
+				typeof rawLoop.source === 'string' && rawLoop.source
+					? rawLoop.source
+					: 'previous';
+			const loop =
+				source === 'static'
+					? {
+							source: 'static',
+							path: '',
+							static: Array.isArray( rawLoop.static )
+								? rawLoop.static
+								: [],
+						}
+					: {
+							source,
+							path:
+								typeof rawLoop.path === 'string' &&
+								rawLoop.path.trim()
+									? rawLoop.path.trim()
+									: '$',
+						};
+			return {
+				...step,
+				id,
+				type: 'loop',
+				label: typeof step.label === 'string' ? step.label : '',
+				loop,
+				steps: normalizedInner,
+			};
+		}
+		return {
+			...step,
+			id,
+		};
+	} );
 }
 
 /**
  * Replace a step's ability, resetting run-time config the way the stack
  * editor does: static input back to the ability example (or empty), data
- * filter mappings cleared, loop removed.
+ * filter mappings cleared.
  *
  * @param {Object}   step      Current step object.
  * @param {string}   slug      Ability slug ('' to clear).
@@ -406,7 +530,6 @@ export function applyAbilityChange( step, slug, abilities ) {
 		ability: slug,
 		input,
 		input_mappings: [],
-		loop: null,
 	};
 }
 

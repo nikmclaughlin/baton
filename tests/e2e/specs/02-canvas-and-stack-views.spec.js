@@ -86,6 +86,10 @@ test.describe( '02 · Canvas & Stack Studio views, Inserter, Undo/Redo & Reorder
 		await expect( zoomReadout ).toHaveText( '100%' );
 		await page
 			.locator( '.baton-console__zoom-group' )
+			.getByRole( 'button', { name: 'Arrange' } )
+			.click();
+		await page
+			.locator( '.baton-console__zoom-group' )
 			.getByRole( 'button', { name: 'Fit' } )
 			.click();
 

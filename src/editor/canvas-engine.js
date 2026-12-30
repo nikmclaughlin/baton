@@ -355,6 +355,211 @@ export function autoArrangeGraph( nodeIds, edges, sizes ) {
 }
 
 /**
+ * Resolve vertical overlaps below one or more Loop Containers that just grew
+ * (via adding an inner step, adopting an outer step, or dragging an inner step
+ * downward), pushing overlapping outer nodes — and transitively any nodes
+ * beneath them — downward while leaving upstream nodes untouched.
+ *
+ * When a pushed outer node is itself a Loop Container, both its anchor position
+ * and all of its inner steps shift down by the exact same delta.
+ *
+ * @param {Object}                       params
+ * @param {Object}                       params.positions            Current node positions map (`id -> { x, y }`).
+ * @param {string[]}                     params.outerNodeIds         Ordered outer step/container node IDs (excluding `'input'`).
+ * @param {Iterable<string>}             params.grownContainerIds    Container IDs whose bounding box may have expanded.
+ * @param {Map<string, Object>|Object}   params.containerRects       Measured/computed rects `{ x, y, width, height }` keyed by container ID.
+ * @param {Map<string, string[]>|Object} params.innerIdsByContainer  Inner step IDs keyed by container ID.
+ * @param {Object}                       [params.sizes={}]           Measured DOM sizes map.
+ * @param {number}                       [params.minGapY=64]         Minimum vertical clearance below a grown/pushed node.
+ * @param {number}                       [params.padX=24]            Horizontal proximity padding when checking column overlap.
+ * @param {number}                       [params.snapStep=GRID_STEP] Grid snap increment (px).
+ * @return {Object} Updated positions map (original reference if no node moved).
+ */
+export function pushDownBelowLoopContainers( {
+	positions,
+	outerNodeIds = [],
+	grownContainerIds = [],
+	containerRects = null,
+	innerIdsByContainer = null,
+	sizes = {},
+	minGapY = 64,
+	padX = 24,
+	snapStep = GRID_STEP,
+} ) {
+	if ( ! positions || typeof positions !== 'object' ) {
+		return positions;
+	}
+	const safeOuter = Array.isArray( outerNodeIds )
+		? outerNodeIds.filter(
+				( id ) => typeof id === 'string' && id && id !== 'input'
+			)
+		: [];
+	const seeds = Array.from( grownContainerIds || [] ).filter(
+		( id ) => typeof id === 'string' && id
+	);
+	if ( ! safeOuter.length || ! seeds.length ) {
+		return positions;
+	}
+
+	const getRectFromMap = ( map, key ) => {
+		if ( ! map ) {
+			return null;
+		}
+		if ( map instanceof Map ) {
+			return map.get( key ) || null;
+		}
+		return Object.prototype.hasOwnProperty.call( map, key )
+			? map[ key ]
+			: null;
+	};
+
+	const snapUp = ( val ) => {
+		if ( ! Number.isFinite( snapStep ) || snapStep <= 0 ) {
+			return Math.ceil( val );
+		}
+		return Math.ceil( val / snapStep ) * snapStep;
+	};
+
+	// Build mutable working rects and track original top-Y per outer node so
+	// cascading pushes preserve top-to-bottom ordering even after a node shifts
+	// past a downstream node's pre-shift top.
+	const rects = new Map();
+	const originalY = new Map();
+	const orderIndex = new Map();
+
+	safeOuter.forEach( ( id, idx ) => {
+		orderIndex.set( id, idx );
+		const cRect = getRectFromMap( containerRects, id );
+		if (
+			cRect &&
+			Number.isFinite( cRect.x ) &&
+			Number.isFinite( cRect.y ) &&
+			Number.isFinite( cRect.width ) &&
+			Number.isFinite( cRect.height )
+		) {
+			rects.set( id, { ...cRect } );
+			originalY.set( id, cRect.y );
+			return;
+		}
+		const pos = positions[ id ];
+		if (
+			! pos ||
+			! Number.isFinite( pos.x ) ||
+			! Number.isFinite( pos.y )
+		) {
+			return;
+		}
+		const sz = getNodeSize( sizes, id );
+		rects.set( id, {
+			x: pos.x,
+			y: pos.y,
+			width: sz.width,
+			height: sz.height,
+		} );
+		originalY.set( id, pos.y );
+	} );
+
+	const deltas = new Map();
+	const queue = [];
+	const queued = new Set();
+
+	seeds.forEach( ( id ) => {
+		if ( rects.has( id ) && ! queued.has( id ) ) {
+			queue.push( id );
+			queued.add( id );
+		}
+	} );
+
+	const maxIterations =
+		safeOuter.length * safeOuter.length + safeOuter.length;
+	let iterations = 0;
+
+	while ( queue.length > 0 && iterations < maxIterations ) {
+		iterations += 1;
+		const srcId = queue.shift();
+		queued.delete( srcId );
+
+		const srcRect = rects.get( srcId );
+		const srcOrigY = originalY.get( srcId );
+		const srcIdx = orderIndex.get( srcId ) ?? 0;
+		if ( ! srcRect || ! Number.isFinite( srcOrigY ) ) {
+			continue;
+		}
+
+		const requiredTop = snapUp( srcRect.y + srcRect.height + minGapY );
+
+		safeOuter.forEach( ( otherId ) => {
+			if ( otherId === srcId ) {
+				return;
+			}
+			const otherRect = rects.get( otherId );
+			const otherOrigY = originalY.get( otherId );
+			if ( ! otherRect || ! Number.isFinite( otherOrigY ) ) {
+				return;
+			}
+
+			// Only push nodes originally at or below the growing/pushed node
+			// (with definition-index tie-breaking when top coordinates are equal).
+			if (
+				otherOrigY < srcOrigY ||
+				( otherOrigY === srcOrigY &&
+					( orderIndex.get( otherId ) ?? 0 ) <= srcIdx )
+			) {
+				return;
+			}
+
+			// Check horizontal column overlap (with slight proximity padding).
+			const horizOverlap =
+				otherRect.x < srcRect.x + srcRect.width + padX &&
+				otherRect.x + otherRect.width + padX > srcRect.x;
+			if ( ! horizOverlap ) {
+				return;
+			}
+
+			if ( otherRect.y >= requiredTop ) {
+				return;
+			}
+
+			const shift = requiredTop - otherRect.y;
+			otherRect.y += shift;
+			deltas.set( otherId, ( deltas.get( otherId ) || 0 ) + shift );
+
+			if ( ! queued.has( otherId ) ) {
+				queue.push( otherId );
+				queued.add( otherId );
+			}
+		} );
+	}
+
+	if ( deltas.size === 0 ) {
+		return positions;
+	}
+
+	const next = { ...positions };
+	deltas.forEach( ( dy, id ) => {
+		if ( next[ id ] ) {
+			next[ id ] = {
+				x: next[ id ].x,
+				y: next[ id ].y + dy,
+			};
+		}
+		const innerIds = getRectFromMap( innerIdsByContainer, id );
+		if ( Array.isArray( innerIds ) ) {
+			innerIds.forEach( ( innerId ) => {
+				if ( next[ innerId ] ) {
+					next[ innerId ] = {
+						x: next[ innerId ].x,
+						y: next[ innerId ].y + dy,
+					};
+				}
+			} );
+		}
+	} );
+
+	return next;
+}
+
+/**
  * Create the @ui-sdk/core freeform canvas engine instance.
  *
  * Bridges @ui-sdk/core's store + parts contract directly to React state via
@@ -409,8 +614,21 @@ export function createCanvasEngine( options ) {
 		key: 'positions',
 		draft: 'moveDraft',
 		set: ( nextPositions, details ) => {
+			const prevPositions = store.get().positions || {};
+			const movedKeys =
+				Array.isArray( details?.keys ) && details.keys.length > 0
+					? details.keys
+					: Object.keys( nextPositions ).filter(
+							( k ) =>
+								nextPositions[ k ]?.x !==
+									prevPositions[ k ]?.x ||
+								nextPositions[ k ]?.y !== prevPositions[ k ]?.y
+						);
 			store.set( { positions: nextPositions } );
-			options.onPositionsCommit( nextPositions, details );
+			options.onPositionsCommit( nextPositions, {
+				...details,
+				keys: movedKeys,
+			} );
 			return true;
 		},
 		group: ( key ) => options.getMoveGroup( key ),

@@ -37,12 +37,18 @@ export function sanitizeStepId( raw ) {
  * Derive stable, unique node ids for the current steps array.
  * Mirrors PHP `Baton_Workflow_Graph::resolve_step_ids()`.
  *
- * @param {Object[]} steps Definition steps.
+ * @param {Object[]} steps         Definition steps.
+ * @param {string[]} [reservedIds] Node ids reserved by enclosing/sibling scopes.
  * @return {string[]} Ordered node ids matching each step index.
  */
-export function resolveStepNodeIds( steps ) {
+export function resolveStepNodeIds( steps, reservedIds = [] ) {
 	const safeSteps = Array.isArray( steps ) ? steps : [];
-	const used = new Set( [ 'input' ] );
+	const used = new Set( [ 'input', 'loop', 'loop_output' ] );
+	( Array.isArray( reservedIds ) ? reservedIds : [] ).forEach( ( r ) => {
+		if ( typeof r === 'string' && r ) {
+			used.add( r );
+		}
+	} );
 	return safeSteps.map( ( step, index ) => {
 		const stable = sanitizeStepId( step?.id );
 		let id;
@@ -62,15 +68,16 @@ export function resolveStepNodeIds( steps ) {
 }
 
 /**
- * Derive default linear edges from a list of step node ids (input -> step0 -> step1...).
+ * Derive default linear edges from a list of step node ids (<entry> -> step0 -> step1...).
  *
- * @param {string[]} stepNodeIds Ordered step node ids.
+ * @param {string[]} stepNodeIds           Ordered step node ids.
+ * @param {string}   [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {Array<{ id: string, source: string, target: string }>}
  */
-export function defaultLinearEdges( stepNodeIds ) {
+export function defaultLinearEdges( stepNodeIds, entryNodeId = 'input' ) {
 	const safeIds = Array.isArray( stepNodeIds ) ? stepNodeIds : [];
 	const edges = [];
-	let prev = 'input';
+	let prev = entryNodeId;
 	safeIds.forEach( ( nodeId ) => {
 		edges.push( {
 			id: `edge-${ prev }-to-${ nodeId }`,
@@ -89,17 +96,21 @@ export function defaultLinearEdges( stepNodeIds ) {
  * (preserving an explicit empty array for disconnected nodes). If absent,
  * infers the legacy linear chain for 100% backward compatibility.
  *
- * @param {Array|null|undefined} rawEdges    Persisted edges or undefined.
- * @param {string[]}             stepNodeIds Resolved step node ids.
+ * @param {Array|null|undefined} rawEdges              Persisted edges or undefined.
+ * @param {string[]}             stepNodeIds           Resolved step node ids.
+ * @param {string}               [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {Array<{ id: string, source: string, target: string }>}
  */
-export function normalizeEdges( rawEdges, stepNodeIds ) {
+export function normalizeEdges( rawEdges, stepNodeIds, entryNodeId = 'input' ) {
 	if ( ! Array.isArray( rawEdges ) ) {
-		return defaultLinearEdges( stepNodeIds );
+		return defaultLinearEdges( stepNodeIds, entryNodeId );
 	}
 
 	const validTargets = new Set( stepNodeIds );
-	const validSources = new Set( [ 'input', ...stepNodeIds ] );
+	if ( 'loop' === entryNodeId ) {
+		validTargets.add( 'loop_output' );
+	}
+	const validSources = new Set( [ entryNodeId, ...stepNodeIds ] );
 	const seen = new Set();
 	const clean = [];
 
@@ -137,25 +148,41 @@ export function normalizeEdges( rawEdges, stepNodeIds ) {
  * Determine whether adding directed edge (source -> target) to `edges`
  * would introduce a cycle.
  *
- * @param {Array<{ source: string, target: string }>} edges  Existing edges.
- * @param {string}                                    source Candidate source node id.
- * @param {string}                                    target Candidate target node id.
+ * @param {Array<{ source: string, target: string }>} edges                 Existing edges.
+ * @param {string}                                    source                Candidate source node id.
+ * @param {string}                                    target                Candidate target node id.
+ * @param {string}                                    [entryNodeId='input'] Entry node id.
  * @return {boolean}
  */
-export function wouldCreateCycle( edges, source, target ) {
+export function wouldCreateCycle(
+	edges,
+	source,
+	target,
+	entryNodeId = 'input'
+) {
 	if ( ! source || ! target ) {
 		return false;
 	}
 	if ( source === target ) {
 		return true;
 	}
-	if ( 'input' === source || 'input' === target ) {
+	if (
+		entryNodeId === source ||
+		entryNodeId === target ||
+		'loop_output' === source ||
+		'loop_output' === target
+	) {
 		return false;
 	}
 
 	const adjacency = new Map();
 	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
-		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
+		if (
+			! edge?.source ||
+			! edge?.target ||
+			entryNodeId === edge.source ||
+			'loop_output' === edge.target
+		) {
 			return;
 		}
 		if ( ! adjacency.has( edge.source ) ) {
@@ -190,21 +217,24 @@ export function wouldCreateCycle( edges, source, target ) {
  * `(fromNodeId, fromSide)` in a single O(N + E) traversal, enabling O(1)
  * per-port cycle checks during wire-connect drags.
  *
- * - If `fromSide === 'out'`, adding `fromNodeId -> target` creates a cycle
- *   iff `target` can reach `fromNodeId` (i.e. `target` is an ancestor of
- *   `fromNodeId` or equals `fromNodeId`).
- * - If `fromSide === 'in'`, adding `source -> fromNodeId` creates a cycle
- *   iff `fromNodeId` can reach `source` (i.e. `source` is a descendant of
- *   `fromNodeId` or equals `fromNodeId`).
- *
- * @param {Array<{ source: string, target: string }>} edges      Existing edges.
- * @param {string}                                    fromNodeId Drag origin node id.
- * @param {'in' | 'out'}                              fromSide   Drag origin port side.
+ * @param {Array<{ source: string, target: string }>} edges                 Existing edges.
+ * @param {string}                                    fromNodeId            Drag origin node id.
+ * @param {'in' | 'out'}                              fromSide              Drag origin port side.
+ * @param {string}                                    [entryNodeId='input'] Entry node id.
  * @return {Set<string>} Node ids whose connection would form a cycle.
  */
-export function getCycleBlockingNodeIds( edges, fromNodeId, fromSide ) {
+export function getCycleBlockingNodeIds(
+	edges,
+	fromNodeId,
+	fromSide,
+	entryNodeId = 'input'
+) {
 	const blocked = new Set();
-	if ( ! fromNodeId || 'input' === fromNodeId ) {
+	if (
+		! fromNodeId ||
+		entryNodeId === fromNodeId ||
+		'loop_output' === fromNodeId
+	) {
 		return blocked;
 	}
 
@@ -212,7 +242,12 @@ export function getCycleBlockingNodeIds( edges, fromNodeId, fromSide ) {
 
 	const adjacency = new Map();
 	( Array.isArray( edges ) ? edges : [] ).forEach( ( edge ) => {
-		if ( ! edge?.source || ! edge?.target || 'input' === edge.source ) {
+		if (
+			! edge?.source ||
+			! edge?.target ||
+			entryNodeId === edge.source ||
+			'loop_output' === edge.target
+		) {
 			return;
 		}
 		const key = 'out' === fromSide ? edge.target : edge.source;
@@ -240,21 +275,28 @@ export function getCycleBlockingNodeIds( edges, fromNodeId, fromSide ) {
 }
 
 /**
- * Precompute shared O(N + E) structural graph lookups for a workflow.
+ * Precompute shared O(N + E) structural graph lookups for a workflow or loop body.
  *
- * @param {Object[]}             steps Workflow steps array.
- * @param {Array|null|undefined} edges Workflow edges array (or null/undefined for linear).
+ * @param {Object[]}             steps                 Workflow or loop steps array.
+ * @param {Array|null|undefined} edges                 Edges array (or null/undefined for linear).
+ * @param {string}               [entryNodeId='input'] Entry node id ('input' or 'loop').
+ * @param {string[]}             [reservedIds=[]]      Additional reserved ids.
  * @return {Object} Precomputed structural graph index.
  */
-export function buildGraphIndex( steps, edges ) {
+export function buildGraphIndex(
+	steps,
+	edges,
+	entryNodeId = 'input',
+	reservedIds = []
+) {
 	const safeSteps = Array.isArray( steps ) ? steps : [];
-	const stepNodeIds = resolveStepNodeIds( safeSteps );
+	const stepNodeIds = resolveStepNodeIds( safeSteps, reservedIds );
 	const stepIndexById = new Map();
 	const incomingByTarget = new Map();
 	const incomingSourceSets = new Map();
 	const outgoingBySource = new Map();
 
-	outgoingBySource.set( 'input', [] );
+	outgoingBySource.set( entryNodeId, [] );
 	stepNodeIds.forEach( ( id, idx ) => {
 		stepIndexById.set( id, idx );
 		incomingByTarget.set( id, [] );
@@ -262,7 +304,7 @@ export function buildGraphIndex( steps, edges ) {
 		outgoingBySource.set( id, [] );
 	} );
 
-	const normalizedEdges = normalizeEdges( edges, stepNodeIds );
+	const normalizedEdges = normalizeEdges( edges, stepNodeIds, entryNodeId );
 	const edgeSet = new Set();
 
 	normalizedEdges.forEach( ( edge ) => {
@@ -276,7 +318,11 @@ export function buildGraphIndex( steps, edges ) {
 		}
 	} );
 
-	const graphInfo = topologicalSortSteps( stepNodeIds, normalizedEdges );
+	const graphInfo = topologicalSortSteps(
+		stepNodeIds,
+		normalizedEdges,
+		entryNodeId
+	);
 
 	return {
 		stepNodeIds,
@@ -293,12 +339,13 @@ export function buildGraphIndex( steps, edges ) {
 /**
  * Determine whether the current edge set differs from the sequential linear chain.
  *
- * @param {string[]} stepNodeIds Ordered step node ids.
- * @param {Array}    edges       Current edges.
+ * @param {string[]} stepNodeIds           Ordered step node ids.
+ * @param {Array}    edges                 Current edges.
+ * @param {string}   [entryNodeId='input'] Entry node id.
  * @return {boolean}
  */
-export function isNonLinearGraph( stepNodeIds, edges ) {
-	const linear = defaultLinearEdges( stepNodeIds );
+export function isNonLinearGraph( stepNodeIds, edges, entryNodeId = 'input' ) {
+	const linear = defaultLinearEdges( stepNodeIds, entryNodeId );
 	const expected = new Set(
 		linear.map( ( e ) => `${ e.source }->${ e.target }` )
 	);
@@ -324,11 +371,16 @@ export function isNonLinearGraph( stepNodeIds, edges ) {
  * Analyze a workflow DAG using Kahn's algorithm with definition-order
  * tie-breaking (mirrors PHP `Baton_Workflow_Graph::analyze()`).
  *
- * @param {string[]}                                  stepNodeIds Resolved step node ids.
- * @param {Array<{ source: string, target: string }>} edges       Current edges.
+ * @param {string[]}                                  stepNodeIds           Resolved step node ids.
+ * @param {Array<{ source: string, target: string }>} edges                 Current edges.
+ * @param {string}                                    [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {Object} Topological sort & structural metadata.
  */
-export function topologicalSortSteps( stepNodeIds, edges ) {
+export function topologicalSortSteps(
+	stepNodeIds,
+	edges,
+	entryNodeId = 'input'
+) {
 	const safeIds = Array.isArray( stepNodeIds ) ? stepNodeIds : [];
 	const safeEdges = Array.isArray( edges ) ? edges : [];
 	const indexById = new Map();
@@ -336,6 +388,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 	const childrenByStep = Object.create( null );
 	const inDegree = Object.create( null );
 	const hasInputEdge = Object.create( null );
+	const outputSourceSet = new Set();
 
 	safeIds.forEach( ( id, idx ) => {
 		indexById.set( id, idx );
@@ -350,16 +403,24 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		if ( ! edge?.source || ! edge?.target || edge.source === edge.target ) {
 			return;
 		}
-		if ( ! indexById.has( edge.target ) ) {
-			return;
-		}
 		const pair = `${ edge.source }->${ edge.target }`;
 		if ( seen.has( pair ) ) {
 			return;
 		}
 		seen.add( pair );
 
-		if ( 'input' === edge.source ) {
+		if ( 'loop' === entryNodeId && 'loop_output' === edge.target ) {
+			if ( indexById.has( edge.source ) ) {
+				outputSourceSet.add( edge.source );
+			}
+			return;
+		}
+
+		if ( ! indexById.has( edge.target ) ) {
+			return;
+		}
+
+		if ( entryNodeId === edge.source ) {
 			hasInputEdge[ edge.target ] = true;
 			return;
 		}
@@ -429,6 +490,7 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 	const roots = [];
 	const disconnected = [];
 	const sinks = [];
+	const outputSources = [];
 
 	scanOrder.forEach( ( id ) => {
 		if ( parentsByStep[ id ].length === 0 ) {
@@ -439,6 +501,9 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		}
 		if ( childrenByStep[ id ].length === 0 ) {
 			sinks.push( id );
+		}
+		if ( outputSourceSet.has( id ) ) {
+			outputSources.push( id );
 		}
 	} );
 
@@ -454,36 +519,45 @@ export function topologicalSortSteps( stepNodeIds, edges ) {
 		roots,
 		disconnected,
 		sinks,
-		isLinear: ! isNonLinearGraph( safeIds, safeEdges ),
+		outputSources,
+		isLinear: ! isNonLinearGraph( safeIds, safeEdges, entryNodeId ),
 	};
 }
 
 /**
  * Mapping `source` value corresponding to an incoming edge's source node id.
  *
- * @param {string} edgeSource Edge source node id ('input' or step node id).
- * @return {string} 'initial' for 'input', otherwise the step node id.
+ * @param {string} edgeSource Edge source node id ('input', 'loop', or step node id).
+ * @return {string} 'initial' for 'input', 'loop' for 'loop', otherwise the step node id.
  */
 export function mappingSourceForEdge( edgeSource ) {
-	return 'input' === edgeSource ? 'initial' : edgeSource;
+	if ( 'input' === edgeSource ) {
+		return 'initial';
+	}
+	if ( 'loop' === edgeSource ) {
+		return 'loop';
+	}
+	return edgeSource;
 }
 
 /**
  * Resolve which incoming edge source node id a mapping row corresponds to.
  *
- * Handles explicit `<step_id>`, `'initial'`, and legacy `'previous'` sources.
+ * Handles explicit `<step_id>`, `'initial'`, `'loop'`, and legacy `'previous'` sources.
  *
- * @param {Object}   mapping         Mapping row.
- * @param {number}   targetStepIndex 0-based index of target step.
- * @param {string[]} stepNodeIds     Resolved step node ids.
- * @param {Array}    incomingEdges   Edges whose target is the target step.
- * @return {string|null} Node id ('input' or step id) or null if unresolvable.
+ * @param {Object}   mapping               Mapping row.
+ * @param {number}   targetStepIndex       0-based index of target step.
+ * @param {string[]} stepNodeIds           Resolved step node ids.
+ * @param {Array}    incomingEdges         Edges whose target is the target step.
+ * @param {string}   [entryNodeId='input'] Entry node id ('input' or 'loop').
+ * @return {string|null} Node id ('input', 'loop', or step id) or null if unresolvable.
  */
 export function resolveMappingSourceNodeId(
 	mapping,
 	targetStepIndex,
 	stepNodeIds,
-	incomingEdges
+	incomingEdges,
+	entryNodeId = 'input'
 ) {
 	const rawSource = typeof mapping?.source === 'string' ? mapping.source : '';
 
@@ -491,8 +565,12 @@ export function resolveMappingSourceNodeId(
 		return 'input';
 	}
 
+	if ( 'loop' === rawSource ) {
+		return 'loop';
+	}
+
 	if ( '' === rawSource && targetStepIndex === 0 ) {
-		return 'input';
+		return entryNodeId;
 	}
 
 	if ( 'previous' !== rawSource && '' !== rawSource ) {
@@ -503,7 +581,7 @@ export function resolveMappingSourceNodeId(
 	// preferring the sole parent or the immediately preceding step in linear order.
 	const incomingStepSources = ( incomingEdges || [] )
 		.map( ( e ) => e.source )
-		.filter( ( src ) => src && 'input' !== src );
+		.filter( ( src ) => src && entryNodeId !== src );
 
 	if ( incomingStepSources.length === 1 ) {
 		return incomingStepSources[ 0 ];
@@ -519,18 +597,19 @@ export function resolveMappingSourceNodeId(
 		return incomingStepSources[ incomingStepSources.length - 1 ];
 	}
 
-	return prevIndexId;
+	return prevIndexId || ( 'loop' === entryNodeId ? 'loop' : null );
 }
 
 /**
  * Check whether a mapping row on a target step belongs to the edge
  * `(edgeSource -> targetStep)`.
  *
- * @param {Object}   mapping         Mapping row.
- * @param {string}   edgeSource      Source node id of the edge ('input' or step id).
- * @param {number}   targetStepIndex Target step index.
- * @param {string[]} stepNodeIds     Resolved step node ids.
- * @param {Array}    incomingEdges   All incoming edges into target step.
+ * @param {Object}   mapping               Mapping row.
+ * @param {string}   edgeSource            Source node id of the edge ('input' or step id).
+ * @param {number}   targetStepIndex       Target step index.
+ * @param {string[]} stepNodeIds           Resolved step node ids.
+ * @param {Array}    incomingEdges         All incoming edges into target step.
+ * @param {string}   [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {boolean}
  */
 export function mappingBelongsToEdge(
@@ -538,13 +617,15 @@ export function mappingBelongsToEdge(
 	edgeSource,
 	targetStepIndex,
 	stepNodeIds,
-	incomingEdges
+	incomingEdges,
+	entryNodeId = 'input'
 ) {
 	const resolved = resolveMappingSourceNodeId(
 		mapping,
 		targetStepIndex,
 		stepNodeIds,
-		incomingEdges
+		incomingEdges,
+		entryNodeId
 	);
 	return resolved === edgeSource;
 }
@@ -553,11 +634,12 @@ export function mappingBelongsToEdge(
  * Filter a target step's `input_mappings` to only rows belonging to a single
  * incoming edge `(edgeSource -> targetStep)`.
  *
- * @param {Array}    mappings        Target step's full input_mappings array.
- * @param {string}   edgeSource      Edge source node id.
- * @param {number}   targetStepIndex Target step index.
- * @param {string[]} stepNodeIds     Resolved step node ids.
- * @param {Array}    incomingEdges   Incoming edges into target step.
+ * @param {Array}    mappings              Target step's full input_mappings array.
+ * @param {string}   edgeSource            Edge source node id.
+ * @param {number}   targetStepIndex       Target step index.
+ * @param {string[]} stepNodeIds           Resolved step node ids.
+ * @param {Array}    incomingEdges         Incoming edges into target step.
+ * @param {string}   [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {Array}
  */
 export function mappingsForEdge(
@@ -565,7 +647,8 @@ export function mappingsForEdge(
 	edgeSource,
 	targetStepIndex,
 	stepNodeIds,
-	incomingEdges
+	incomingEdges,
+	entryNodeId = 'input'
 ) {
 	return ( mappings || [] ).filter( ( row ) =>
 		mappingBelongsToEdge(
@@ -573,7 +656,8 @@ export function mappingsForEdge(
 			edgeSource,
 			targetStepIndex,
 			stepNodeIds,
-			incomingEdges
+			incomingEdges,
+			entryNodeId
 		)
 	);
 }
@@ -582,12 +666,13 @@ export function mappingsForEdge(
  * Replace only the mapping rows belonging to edge `(edgeSource -> targetStep)`
  * while preserving mappings from all other incoming fan-in edges untouched.
  *
- * @param {Array}    allMappings     Target step's current full input_mappings.
- * @param {Array}    nextEdgeRows    Sanitized rows for this edge.
- * @param {string}   edgeSource      Edge source node id.
- * @param {number}   targetStepIndex Target step index.
- * @param {string[]} stepNodeIds     Resolved step node ids.
- * @param {Array}    incomingEdges   Incoming edges into target step.
+ * @param {Array}    allMappings           Target step's current full input_mappings.
+ * @param {Array}    nextEdgeRows          Sanitized rows for this edge.
+ * @param {string}   edgeSource            Edge source node id.
+ * @param {number}   targetStepIndex       Target step index.
+ * @param {string[]} stepNodeIds           Resolved step node ids.
+ * @param {Array}    incomingEdges         Incoming edges into target step.
+ * @param {string}   [entryNodeId='input'] Entry node id ('input' or 'loop').
  * @return {Array} Updated full input_mappings array for the target step.
  */
 export function replaceMappingsForEdge(
@@ -596,7 +681,8 @@ export function replaceMappingsForEdge(
 	edgeSource,
 	targetStepIndex,
 	stepNodeIds,
-	incomingEdges
+	incomingEdges,
+	entryNodeId = 'input'
 ) {
 	const sourceTag = mappingSourceForEdge( edgeSource );
 	const keptOther = ( allMappings || [] ).filter(
@@ -606,7 +692,8 @@ export function replaceMappingsForEdge(
 				edgeSource,
 				targetStepIndex,
 				stepNodeIds,
-				incomingEdges
+				incomingEdges,
+				entryNodeId
 			)
 	);
 	const taggedNext = ( nextEdgeRows || [] ).map( ( row ) => ( {
@@ -677,12 +764,20 @@ export function findMappingTargetCollisions(
  * removed. Keeps any mapping whose resolved source is still an incoming edge
  * into that step.
  *
- * @param {Object[]} steps       Current steps array.
- * @param {string[]} stepNodeIds Resolved step node ids.
- * @param {Array}    edges       Current edges array.
+ * @param {Object[]}         steps                    Current steps array.
+ * @param {string[]}         stepNodeIds              Resolved step node ids.
+ * @param {Array}            edges                    Current edges array.
+ * @param {string}           [entryNodeId='input']    Entry node id ('input' or 'loop').
+ * @param {Set<string>|null} [allowedExternalSources] Optional set of outer source node ids permitted in inner mappings.
  * @return {Object[]} Steps array (original reference if nothing changed).
  */
-export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
+export function pruneOrphanedMappings(
+	steps,
+	stepNodeIds,
+	edges,
+	entryNodeId = 'input',
+	allowedExternalSources = null
+) {
 	if ( ! Array.isArray( steps ) ) {
 		return [];
 	}
@@ -716,9 +811,22 @@ export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
 				row,
 				idx,
 				safeIds,
-				incomingEdges
+				incomingEdges,
+				entryNodeId
 			);
-			return Boolean( resolved && incomingSet.has( resolved ) );
+			if ( ! resolved ) {
+				return false;
+			}
+			if ( incomingSet.has( resolved ) ) {
+				return true;
+			}
+			if (
+				allowedExternalSources &&
+				allowedExternalSources.has( resolved )
+			) {
+				return true;
+			}
+			return false;
 		} );
 
 		if ( kept.length === mappings.length ) {
@@ -733,6 +841,52 @@ export function pruneOrphanedMappings( steps, stepNodeIds, edges ) {
 	} );
 
 	return changed ? nextSteps : steps;
+}
+
+/**
+ * Locate any outer step/container or inner loop step by its node id.
+ *
+ * @param {Array}  steps  Outer workflow steps array.
+ * @param {string} stepId Target node id.
+ * @return {Object|null} Location descriptor or null when not found.
+ */
+export function findStepLocation( steps, stepId ) {
+	if ( ! Array.isArray( steps ) || ! stepId ) {
+		return null;
+	}
+	const outerIds = resolveStepNodeIds( steps );
+	const reserved = [ ...outerIds ];
+
+	for ( let i = 0; i < steps.length; i += 1 ) {
+		const step = steps[ i ];
+		const id = outerIds[ i ];
+		if ( id === stepId ) {
+			return {
+				scope: 'outer',
+				index: i,
+				id,
+				step,
+			};
+		}
+		if ( step && step.type === 'loop' && Array.isArray( step.steps ) ) {
+			const innerIds = resolveStepNodeIds( step.steps, reserved );
+			innerIds.forEach( ( iid ) => reserved.push( iid ) );
+			for ( let j = 0; j < step.steps.length; j += 1 ) {
+				if ( innerIds[ j ] === stepId ) {
+					return {
+						scope: 'inner',
+						containerIndex: i,
+						containerId: id,
+						container: step,
+						innerIndex: j,
+						id: innerIds[ j ],
+						step: step.steps[ j ],
+					};
+				}
+			}
+		}
+	}
+	return null;
 }
 
 /**
@@ -800,6 +954,30 @@ export function resolveLayout( steps, savedLayout ) {
 		}
 		if ( isValidPosition( saved ) ) {
 			positions[ id ] = { x: saved.x, y: saved.y };
+		}
+
+		const step = steps[ index ];
+		if ( step && step.type === 'loop' && Array.isArray( step.steps ) ) {
+			const innerIds = resolveStepNodeIds( step.steps, nodeIds );
+			innerIds.forEach( ( innerId, innerIdx ) => {
+				if ( DANGEROUS_STEP_IDS.has( innerId ) ) {
+					return;
+				}
+				if (
+					hasOwn.call( savedLayout, innerId ) &&
+					isValidPosition( savedLayout[ innerId ] )
+				) {
+					positions[ innerId ] = {
+						x: savedLayout[ innerId ].x,
+						y: savedLayout[ innerId ].y,
+					};
+				} else {
+					positions[ innerId ] = {
+						x: positions[ id ].x + 24 + innerIdx * 260,
+						y: positions[ id ].y + 56,
+					};
+				}
+			} );
 		}
 	} );
 

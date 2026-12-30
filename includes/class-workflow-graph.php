@@ -24,6 +24,20 @@ final class Baton_Workflow_Graph {
 	public const INPUT_NODE_ID = 'input';
 
 	/**
+	 * Reserved node ID representing a Loop Container's per-iteration entry node.
+	 */
+	public const LOOP_NODE_ID = 'loop';
+
+	/**
+	 * Reserved node ID representing a Loop Container's explicit iteration output port.
+	 *
+	 * When one or more inner steps wire into `'loop_output'`, only those steps
+	 * contribute to the container's `results` array; otherwise all terminal inner
+	 * sinks contribute automatically.
+	 */
+	public const LOOP_OUTPUT_NODE_ID = 'loop_output';
+
+	/**
 	 * Maximum length of a sanitized step/node ID.
 	 */
 	public const MAX_ID_LENGTH = 40;
@@ -47,16 +61,26 @@ final class Baton_Workflow_Graph {
 	 * workflow definition.
 	 *
 	 * Mirrors JS `resolveStepNodeIds()` and layout persistence: uses the
-	 * sanitized `step['id']` when present, unique, and not `'input'`;
-	 * otherwise falls back to `'step-' . $index`.
+	 * sanitized `step['id']` when present, unique, and not `'input'` or
+	 * `'loop'`; otherwise falls back to `'step-' . $index`.
 	 *
-	 * @param array<int, mixed> $steps Workflow steps array.
+	 * @param array<int, mixed>  $steps        Workflow steps array.
+	 * @param array<int, string> $reserved_ids Additional reserved IDs (e.g. outer step IDs when resolving inner loop steps).
 	 * @return array{ids_by_index: array<int, string>, index_by_id: array<string, int>}
 	 */
-	public static function resolve_step_ids( array $steps ): array {
+	public static function resolve_step_ids( array $steps, array $reserved_ids = array() ): array {
 		$ids_by_index = array();
 		$index_by_id  = array();
-		$used         = array( self::INPUT_NODE_ID => true );
+		$used         = array(
+			self::INPUT_NODE_ID       => true,
+			self::LOOP_NODE_ID        => true,
+			self::LOOP_OUTPUT_NODE_ID => true,
+		);
+		foreach ( $reserved_ids as $reserved_id ) {
+			if ( is_string( $reserved_id ) && '' !== $reserved_id ) {
+				$used[ $reserved_id ] = true;
+			}
+		}
 
 		foreach ( $steps as $index => $step ) {
 			if ( ! is_array( $step ) ) {
@@ -89,14 +113,15 @@ final class Baton_Workflow_Graph {
 	}
 
 	/**
-	 * Build the inferred legacy linear edge chain (`input -> step_0 -> step_1 -> ...`).
+	 * Build the inferred legacy linear edge chain (`<entry> -> step_0 -> step_1 -> ...`).
 	 *
-	 * @param array<int, string> $step_ids Ordered step node IDs.
+	 * @param array<int, string> $step_ids      Ordered step node IDs.
+	 * @param string             $entry_node_id Entry node ID (`'input'` for workflows, `'loop'` for loop containers).
 	 * @return array<int, array{source: string, target: string}>
 	 */
-	public static function default_linear_edges( array $step_ids ): array {
+	public static function default_linear_edges( array $step_ids, string $entry_node_id = self::INPUT_NODE_ID ): array {
 		$edges = array();
-		$prev  = self::INPUT_NODE_ID;
+		$prev  = $entry_node_id;
 
 		foreach ( $step_ids as $step_id ) {
 			$edges[] = array(
@@ -112,21 +137,25 @@ final class Baton_Workflow_Graph {
 	/**
 	 * Sanitize a raw edges array against the valid step IDs.
 	 *
-	 * Drops malformed entries, self-loops, edges targeting `'input'`, edges
-	 * referencing unknown step IDs, and duplicate `(source, target)` pairs.
+	 * Drops malformed entries, self-loops, edges targeting the entry node,
+	 * edges referencing unknown step IDs, and duplicate `(source, target)` pairs.
 	 *
 	 * @param mixed              $raw_edges      Raw edges payload.
 	 * @param array<int, string> $valid_step_ids Valid step node IDs.
+	 * @param string             $entry_node_id  Entry node ID (`'input'` for workflows, `'loop'` for loop containers).
 	 * @return array<int, array{source: string, target: string}>
 	 */
-	public static function sanitize_edges( $raw_edges, array $valid_step_ids ): array {
+	public static function sanitize_edges( $raw_edges, array $valid_step_ids, string $entry_node_id = self::INPUT_NODE_ID ): array {
 		if ( ! is_array( $raw_edges ) || empty( $raw_edges ) ) {
 			return array();
 		}
 
-		$valid_targets                        = array_fill_keys( $valid_step_ids, true );
-		$valid_sources                        = $valid_targets;
-		$valid_sources[ self::INPUT_NODE_ID ] = true;
+		$valid_targets                   = array_fill_keys( $valid_step_ids, true );
+		$valid_sources                   = $valid_targets;
+		$valid_sources[ $entry_node_id ] = true;
+		if ( self::LOOP_NODE_ID === $entry_node_id ) {
+			$valid_targets[ self::LOOP_OUTPUT_NODE_ID ] = true;
+		}
 
 		$clean = array();
 		$seen  = array();
@@ -182,7 +211,8 @@ final class Baton_Workflow_Graph {
 	 * definition-index tie-breaking, detects cycles, and classifies root,
 	 * disconnected, and terminal (sink) steps.
 	 *
-	 * @param array<string, mixed> $definition Workflow definition.
+	 * @param array<string, mixed> $definition    Workflow (or loop container) definition.
+	 * @param string               $entry_node_id Entry node ID (`'input'` for workflows, `'loop'` for loop containers).
 	 * @return array{
 	 *     ids_by_index: array<int, string>,
 	 *     index_by_id: array<string, int>,
@@ -194,10 +224,11 @@ final class Baton_Workflow_Graph {
 	 *     has_input_edge: array<string, bool>,
 	 *     roots: array<int, string>,
 	 *     disconnected: array<int, string>,
-	 *     sinks: array<int, string>
+	 *     sinks: array<int, string>,
+	 *     output_sources: array<int, string>
 	 * }
 	 */
-	public static function analyze( array $definition ): array {
+	public static function analyze( array $definition, string $entry_node_id = self::INPUT_NODE_ID ): array {
 		$steps        = is_array( $definition['steps'] ?? null ) ? $definition['steps'] : array();
 		$resolved     = self::resolve_step_ids( $steps );
 		$ids_by_index = $resolved['ids_by_index'];
@@ -205,13 +236,14 @@ final class Baton_Workflow_Graph {
 		$step_ids     = array_values( $ids_by_index );
 
 		$edges = ( array_key_exists( 'edges', $definition ) && is_array( $definition['edges'] ) )
-			? self::sanitize_edges( $definition['edges'], $step_ids )
-			: self::default_linear_edges( $step_ids );
+			? self::sanitize_edges( $definition['edges'], $step_ids, $entry_node_id )
+			: self::default_linear_edges( $step_ids, $entry_node_id );
 
-		$parents        = array();
-		$children       = array();
-		$in_degree      = array();
-		$has_input_edge = array();
+		$parents           = array();
+		$children          = array();
+		$in_degree         = array();
+		$has_input_edge    = array();
+		$output_source_set = array();
 
 		foreach ( $step_ids as $step_id ) {
 			$parents[ $step_id ]        = array();
@@ -224,8 +256,15 @@ final class Baton_Workflow_Graph {
 			$source = $edge['source'];
 			$target = $edge['target'];
 
-			if ( self::INPUT_NODE_ID === $source ) {
-				$has_input_edge[ $target ] = true;
+			if ( $entry_node_id === $source ) {
+				if ( isset( $has_input_edge[ $target ] ) ) {
+					$has_input_edge[ $target ] = true;
+				}
+				continue;
+			}
+
+			if ( self::LOOP_NODE_ID === $entry_node_id && self::LOOP_OUTPUT_NODE_ID === $target ) {
+				$output_source_set[ $source ] = true;
 				continue;
 			}
 
@@ -288,10 +327,11 @@ final class Baton_Workflow_Graph {
 			}
 		}
 
-		$roots        = array();
-		$disconnected = array();
-		$sinks        = array();
-		$scan_order   = $has_cycle ? $step_ids : $order;
+		$roots          = array();
+		$disconnected   = array();
+		$sinks          = array();
+		$output_sources = array();
+		$scan_order     = $has_cycle ? $step_ids : $order;
 
 		foreach ( $scan_order as $step_id ) {
 			if ( empty( $parents[ $step_id ] ) ) {
@@ -303,6 +343,10 @@ final class Baton_Workflow_Graph {
 
 			if ( empty( $children[ $step_id ] ) ) {
 				$sinks[] = $step_id;
+			}
+
+			if ( isset( $output_source_set[ $step_id ] ) ) {
+				$output_sources[] = $step_id;
 			}
 		}
 
@@ -318,6 +362,7 @@ final class Baton_Workflow_Graph {
 			'roots'          => $roots,
 			'disconnected'   => $disconnected,
 			'sinks'          => $sinks,
+			'output_sources' => $output_sources,
 		);
 	}
 
@@ -342,6 +387,28 @@ final class Baton_Workflow_Graph {
 				'baton'
 			);
 			return $warnings;
+		}
+
+		// Also check Loop Container inner sub-DAGs for cycles.
+		$steps = is_array( $definition['steps'] ?? null ) ? $definition['steps'] : array();
+		foreach ( $steps as $step ) {
+			if ( ! is_array( $step ) || 'loop' !== ( $step['type'] ?? '' ) ) {
+				continue;
+			}
+			$inner_analysis = self::analyze(
+				array(
+					'steps' => is_array( $step['steps'] ?? null ) ? $step['steps'] : array(),
+					'edges' => array_key_exists( 'edges', $step ) && is_array( $step['edges'] ) ? $step['edges'] : null,
+				),
+				self::LOOP_NODE_ID
+			);
+			if ( $inner_analysis['has_cycle'] ) {
+				$warnings[] = __(
+					'A Loop Container in this workflow contains a cycle and cannot run until the cycle is removed.',
+					'baton'
+				);
+				return $warnings;
+			}
 		}
 
 		$root_count         = count( $analysis['roots'] );

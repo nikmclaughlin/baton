@@ -256,29 +256,26 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 			)
 		);
 
-		// 2) Additive typed-input workflow (per-step loop iterating initial.messages -> baton/log + {{initial.tag}}).
+		// 2) Additive typed-input workflow (Loop Container iterating initial.orders -> baton/log).
 		$typed_id = $this->create_published_workflow(
 			array( 'mcp' ),
 			array(
 				'initial_input' => array(),
 				'steps'         => array(
 					array(
-						'id'             => 's-log-batch',
-						'ability'        => 'baton/log',
-						'input'          => array(),
-						'loop'           => array( 'field' => 'message' ),
-						'input_mappings' => array(
+						'id'    => 'l-orders',
+						'type'  => 'loop',
+						'loop'  => array(
+							'source' => 'initial',
+							'path'   => 'orders',
+						),
+						'steps' => array(
 							array(
-								'source' => 'initial',
-								'path'   => 'messages',
-								'target' => 'message',
+								'id'      => 's-log',
+								'ability' => 'baton/log',
+								'input'   => array( 'message' => 'Item {{loop.item.sku}} ({{initial.tag}})' ),
 							),
 						),
-					),
-					array(
-						'id'      => 's-log-summary',
-						'ability' => 'baton/log',
-						'input'   => array( 'message' => 'Batch tag: {{initial.tag}}' ),
 					),
 				),
 			)
@@ -323,8 +320,8 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		// Additive typed-input tool.
 		$typed_tool = $by_name[ Baton_Mcp_Integration::get_tool_name( $typed_id ) ];
 		$this->assertFalse( $typed_tool['inputSchema']['additionalProperties'] );
-		$this->assertSame( 'array', $typed_tool['inputSchema']['properties']['messages']['type'] ?? null );
-		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['messages']['items']['type'] ?? null );
+		$this->assertSame( 'array', $typed_tool['inputSchema']['properties']['orders']['type'] ?? null );
+		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['orders']['items']['properties']['sku']['type'] ?? null );
 		$this->assertSame( 'string', $typed_tool['inputSchema']['properties']['tag']['type'] ?? null );
 		$this->assertSame(
 			array(
@@ -594,8 +591,8 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 
 	/**
 	 * Actionable MCP failure errors include workflow ID, tool name, step/loop
-	 * iteration context, ability slug, recovery hint, run_id, and structured
-	 * WP_Error data.
+	 * iteration context, inner ability slug, recovery hint, run_id, and
+	 * structured WP_Error data.
 	 */
 	public function test_failed_mcp_tool_call_includes_loop_context_warnings_and_run_id(): void {
 		$this->ensure_adapter_stub();
@@ -610,15 +607,25 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 						'input'   => array( 'items' => array( 'ok', '', 'later' ) ),
 					),
 					array(
-						'id'             => 's_log',
-						'ability'        => 'baton/log',
-						'input'          => array(),
-						'loop'           => array( 'field' => 'message' ),
-						'input_mappings' => array(
+						'id'    => 'l_ship',
+						'type'  => 'loop',
+						'label' => 'Ship items',
+						'loop'  => array(
+							'source' => 's_prep',
+							'path'   => 'items',
+						),
+						'steps' => array(
 							array(
-								'source' => 's_prep',
-								'path'   => 'items',
-								'target' => 'message',
+								'id'             => 's_log',
+								'ability'        => 'baton/log',
+								'input'          => array(),
+								'input_mappings' => array(
+									array(
+										'source' => 'loop',
+										'path'   => 'item',
+										'target' => 'message',
+									),
+								),
 							),
 						),
 					),
@@ -635,9 +642,9 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Workflow #' . $post_id, $msg );
 		$this->assertStringContainsString( Baton_Mcp_Integration::get_tool_name( $post_id ), $msg );
 		$this->assertStringContainsString( 'Step 2 of 2', $msg );
-		$this->assertStringContainsString( 'baton/log', $msg );
-		$this->assertStringContainsString( 'loop field "message"', $msg );
+		$this->assertStringContainsString( 'Loop "Ship items"', $msg );
 		$this->assertStringContainsString( 'iteration 2 of 3', $msg );
+		$this->assertStringContainsString( 'inner step baton/log', $msg );
 		$this->assertStringContainsString( 'Run ID:', $msg );
 
 		$data = $result->get_error_data();
@@ -646,7 +653,7 @@ class Test_Mcp_Integration extends WP_UnitTestCase {
 		$this->assertSame( Baton_Mcp_Integration::get_tool_name( $post_id ), $data['tool_name'] ?? null );
 		$this->assertNotEmpty( $data['run_id'] ?? '' );
 		$this->assertArrayNotHasKey( 'status', $data );
-		$this->assertSame( 'message', $data['failed_step']['loop']['field'] ?? null );
+		$this->assertSame( 'loop', $data['failed_step']['type'] ?? null );
 		$this->assertSame( 2, $data['failed_step']['loop']['failed_iteration'] ?? null );
 		$this->assertSame( 's_log', $data['failed_step']['loop']['failed_step_id'] ?? null );
 		$this->assertSame( 'baton/log', $data['failed_step']['loop']['failed_ability'] ?? null );

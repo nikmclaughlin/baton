@@ -567,22 +567,41 @@ class Test_Security_Invariants extends WP_UnitTestCase {
 		// Mixed object+scalar union is NOT scalar.
 		$this->assertFalse( Baton_Input_Mapper::is_scalar_input_schema( array( 'type' => array( 'object', 'string' ) ) ) );
 
-		// Associative array does not loop (falls back to single execution).
+		// Associative array does not loop; Loop Container fails cleanly.
 		$assoc_report = Baton_Workflow_Runner::run(
 			array(
-				'steps' => array(
+				'initial_input' => array(
+					'payload' => array( 'a' => 1, 'b' => 2 ),
+				),
+				'steps'         => array(
 					array(
-						'ability' => 'baton-test/echo',
-						'input'   => array(
-							'payload' => array( 'a' => 1, 'b' => 2 ),
+						'id'    => 'loop_assoc',
+						'type'  => 'loop',
+						'loop'  => array(
+							'source' => 'initial',
+							'path'   => 'payload',
 						),
-						'loop'    => array( 'field' => 'payload' ),
+						'steps' => array(
+							array(
+								'id'             => 'inner_echo',
+								'ability'        => 'baton-test/echo',
+								'input'          => array(),
+								'input_mappings' => array(
+									array(
+										'source' => 'loop',
+										'path'   => 'item',
+										'target' => 'val',
+									),
+								),
+							),
+						),
 					),
 				),
 			)
 		);
-		$this->assertTrue( $assoc_report['success'] );
-		$this->assertArrayNotHasKey( 'loop', $assoc_report['steps'][0] );
+		$this->assertFalse( $assoc_report['success'] );
+		$this->assertSame( 0, $assoc_report['steps'][0]['loop']['iteration_count'] ?? null );
+		$this->assertStringContainsString( 'list', (string) ( $assoc_report['error'] ?? '' ) );
 
 		// Sanitizer blocks prototype-hazard keys and non-finite floats.
 		$sanitized = Baton_Input_Sanitizer::sanitize_input_array(

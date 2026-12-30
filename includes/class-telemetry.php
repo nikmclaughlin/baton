@@ -984,13 +984,28 @@ final class Baton_Telemetry {
 			$steps      = isset( $definition['steps'] ) && is_array( $definition['steps'] ) ? $definition['steps'] : array();
 
 			++$shapes['workflow_count'];
-			$total_steps += count( $steps );
 
+			$scan_steps = array();
 			foreach ( $steps as $step ) {
 				if ( ! is_array( $step ) ) {
 					continue;
 				}
+				if ( Baton_Workflow_CPT::is_loop_container( $step ) ) {
+					$shapes['uses_loops'] = true;
+					$inner_steps          = isset( $step['steps'] ) && is_array( $step['steps'] ) ? $step['steps'] : array();
+					foreach ( $inner_steps as $inner ) {
+						if ( is_array( $inner ) ) {
+							$scan_steps[] = $inner;
+						}
+					}
+				} else {
+					$scan_steps[] = $step;
+				}
+			}
 
+			$total_steps += count( $scan_steps );
+
+			foreach ( $scan_steps as $step ) {
 				$ability = isset( $step['ability'] ) && is_string( $step['ability'] ) ? $step['ability'] : '';
 
 				if ( '' !== $ability ) {

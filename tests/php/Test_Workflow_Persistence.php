@@ -424,21 +424,32 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 		$definition = array(
 			'steps' => array(
 				array(
+					'id'             => 'orders',
 					'ability'        => 'baton-test/orders-producer',
 					'input'          => array(),
 					'input_mappings' => array(),
 				),
 				array(
-					'ability'        => 'baton/log',
-					'input'          => array( 'message' => 'processing order' ),
-					'input_mappings' => array(
+					'id'    => 'loop-orders',
+					'type'  => 'loop',
+					'loop'  => array(
+						'source' => 'orders',
+						'path'   => 'orders.*.id',
+					),
+					'steps' => array(
 						array(
-							'source' => 'previous',
-							'path'   => 'orders.*.id',
-							'target' => 'context',
+							'id'             => 'log-item',
+							'ability'        => 'baton/log',
+							'input'          => array( 'message' => 'processing order' ),
+							'input_mappings' => array(
+								array(
+									'source' => 'loop',
+									'path'   => 'item',
+									'target' => 'context',
+								),
+							),
 						),
 					),
-					'loop'           => array( 'field' => 'context' ),
 				),
 			),
 		);
@@ -447,7 +458,8 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 
 		$this->assertTrue( $report['success'], (string) ( $report['error'] ?? '' ) );
 		$this->assertCount( 2, $report['steps'] );
-		$this->assertSame( 3, $report['steps'][1]['loop']['iterations'] );
+		$this->assertSame( 3, $report['steps'][1]['loop']['iteration_count'] );
+		$this->assertCount( 3, $report['steps'][1]['loop']['iterations'] );
 
 		$run_id = (string) $report['run_id'];
 		$this->assertSame( 3, $this->rows_for_run( $run_id ) );
@@ -457,7 +469,7 @@ class Test_Workflow_Persistence extends WP_UnitTestCase {
 		foreach ( $rows as $log_row ) {
 			$this->assertSame( 'log', $log_row['kind'] );
 			$this->assertSame( 7, (int) $log_row['workflow_id'] );
-			$this->assertSame( 'step-1', $log_row['step_id'] );
+			$this->assertSame( 'log-item', $log_row['step_id'] );
 			$this->assertSame( 'processing order', $log_row['label'] );
 			$stored = json_decode( (string) $log_row['value'], true );
 			$this->assertSame( 'processing order', $stored['message'] );

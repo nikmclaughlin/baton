@@ -177,7 +177,18 @@ final class Baton_Admin {
 		$used_slugs = array();
 		if ( isset( $definition['steps'] ) && is_array( $definition['steps'] ) ) {
 			foreach ( $definition['steps'] as $step ) {
-				if ( is_array( $step ) && isset( $step['ability'] ) && is_string( $step['ability'] ) && '' !== $step['ability'] ) {
+				if ( ! is_array( $step ) ) {
+					continue;
+				}
+				if ( Baton_Workflow_CPT::is_loop_container( $step ) && isset( $step['steps'] ) && is_array( $step['steps'] ) ) {
+					foreach ( $step['steps'] as $inner_step ) {
+						if ( is_array( $inner_step ) && isset( $inner_step['ability'] ) && is_string( $inner_step['ability'] ) && '' !== $inner_step['ability'] ) {
+							$used_slugs[] = $inner_step['ability'];
+						}
+					}
+					continue;
+				}
+				if ( isset( $step['ability'] ) && is_string( $step['ability'] ) && '' !== $step['ability'] ) {
 					$used_slugs[] = $step['ability'];
 				}
 			}

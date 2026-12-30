@@ -12,12 +12,15 @@ import {
 	defaultStep,
 	getAbility,
 	groupAbilitiesByCategory,
+	isLoopContainer,
 	mappingRowLabel,
 } from './utils';
 import {
 	defaultLinearEdges,
 	mappingsForEdge,
+	normalizeEdges,
 	pruneOrphanedMappings,
+	replaceMappingsForEdge,
 	resolveStepNodeIds,
 } from './graph';
 import {
@@ -30,7 +33,6 @@ import {
 	AbilityAnnotationBadges,
 	AbilitySelect,
 	IoChip,
-	LoopPanel,
 	StepLoopWarning,
 } from './components';
 
@@ -146,7 +148,9 @@ function DataFilterNode( {
 	const upstreamAbility = upstream
 		? getAbility( abilities, upstream.ability )
 		: null;
-	const upstreamLoops = Boolean( upstream?.loop?.field );
+	const upstreamIsLoopContainer = upstream?.type === 'loop';
+	const upstreamLoops =
+		upstreamIsLoopContainer || Boolean( upstream?.loop?.field );
 	const loopMismatchCount =
 		'input' === sourceNodeId
 			? 0
@@ -155,7 +159,8 @@ function DataFilterNode( {
 						getLoopPathMismatch(
 							m.path,
 							upstreamLoops,
-							upstreamAbility
+							upstreamAbility,
+							upstreamIsLoopContainer
 						)
 					)
 				).length;
@@ -262,7 +267,6 @@ const StepCard = memo( function StepCardInner( {
 	abilityGroups,
 	deferAbilityOptions,
 	validation,
-	downstreamLoopMismatches,
 	totalSteps,
 	isLinear,
 	upstreamSources,
@@ -271,9 +275,6 @@ const StepCard = memo( function StepCardInner( {
 	onIoClick,
 	onMoveStep,
 	onRemoveStep,
-	onLoopToggle,
-	onLoopFieldChange,
-	onNavigateLoopMismatch,
 	onFixTemplateLoopChoice,
 } ) {
 	const inputSummary =
@@ -530,20 +531,391 @@ const StepCard = memo( function StepCardInner( {
 						/>
 					</div>
 				</div>
-				{ ability && (
-					<LoopPanel
-						step={ step }
-						ability={ ability }
-						mismatches={ downstreamLoopMismatches }
-						onToggle={ ( checked ) =>
-							onLoopToggle( index, checked )
-						}
-						onFieldChange={ ( field ) =>
-							onLoopFieldChange( index, field )
-						}
-						onNavigateMismatch={ onNavigateLoopMismatch }
-					/>
-				) }
+			</CardBody>
+		</Card>
+	);
+} );
+
+function formatLoopSourceSummary( loopCfg ) {
+	if ( ! loopCfg || typeof loopCfg !== 'object' ) {
+		return __( 'Previous step ($)', 'baton' );
+	}
+	if ( loopCfg.source === 'static' ) {
+		const count = Array.isArray( loopCfg.static )
+			? loopCfg.static.length
+			: 0;
+		return sprintf(
+			/* translators: %d: number of items in static array */
+			__( 'Static array (%d items)', 'baton' ),
+			count
+		);
+	}
+	const path = loopCfg.path || '$';
+	if ( loopCfg.source === 'initial' ) {
+		return sprintf(
+			/* translators: %s: path inside workflow input */
+			__( 'Workflow input · %s', 'baton' ),
+			path
+		);
+	}
+	if ( ! loopCfg.source || loopCfg.source === 'previous' ) {
+		return sprintf(
+			/* translators: %s: path inside previous step output */
+			__( 'Previous step · %s', 'baton' ),
+			path
+		);
+	}
+	return `${ loopCfg.source } · ${ path }`;
+}
+
+const LoopContainerCard = memo( function LoopContainerCardInner( {
+	step,
+	index,
+	totalSteps,
+	isLinear,
+	abilities,
+	abilityGroups,
+	deferAbilityOptions,
+	onSelectContainer,
+	onSelectInnerStep,
+	onSelectInnerEdge,
+	onAddInnerStep,
+	onUpdateInnerStep,
+	onMoveInnerStep,
+	onRemoveInnerStep,
+	onMoveStep,
+	onRemoveStep,
+} ) {
+	const innerSteps = useMemo(
+		() => ( Array.isArray( step.steps ) ? step.steps : [] ),
+		[ step.steps ]
+	);
+	const innerNodeIds = useMemo(
+		() => resolveStepNodeIds( innerSteps ),
+		[ innerSteps ]
+	);
+	const innerEdges = useMemo(
+		() => normalizeEdges( step.edges, innerNodeIds, 'loop' ),
+		[ step.edges, innerNodeIds ]
+	);
+	const sourceSummary = formatLoopSourceSummary( step.loop );
+
+	return (
+		<Card className="baton-step-card baton-stack-loop-card">
+			<CardHeader>
+				<div className="baton-step-card__header">
+					<div className="baton-stack-loop-card__title-group">
+						<span className="baton-stack-loop-card__badge">
+							{ __( '↻ Loop', 'baton' ) }
+						</span>
+						<strong className="baton-step-card__title">
+							{ step.label ||
+								sprintf(
+									/* translators: %d: 1-based step number */
+									__( 'Step %d · Loop Container', 'baton' ),
+									index + 1
+								) }
+						</strong>
+						<span className="baton-stack-loop-card__source">
+							{ sourceSummary }
+						</span>
+					</div>
+					<div className="baton-step-card__actions">
+						<Button
+							variant="secondary"
+							onClick={ () => onSelectContainer?.( index ) }
+							size="small"
+						>
+							{ __( 'Configure', 'baton' ) }
+						</Button>
+						{ isLinear && (
+							<>
+								<Button
+									variant="tertiary"
+									onClick={ () => onMoveStep( index, -1 ) }
+									disabled={ index === 0 }
+									size="small"
+								>
+									{ __( 'Up', 'baton' ) }
+								</Button>
+								<Button
+									variant="tertiary"
+									onClick={ () => onMoveStep( index, 1 ) }
+									disabled={ index === totalSteps - 1 }
+									size="small"
+								>
+									{ __( 'Down', 'baton' ) }
+								</Button>
+							</>
+						) }
+						<Button
+							variant="link"
+							isDestructive
+							onClick={ () => onRemoveStep( index ) }
+							size="small"
+						>
+							{ __( 'Remove', 'baton' ) }
+						</Button>
+					</div>
+				</div>
+			</CardHeader>
+			<CardBody>
+				<div className="baton-stack-loop__body">
+					<div className="baton-stack-loop__entry">
+						<code>loop.item</code>
+						<span>
+							{ __(
+								'Each item flows into the indented steps below (with loop.iteration & loop.input_count).',
+								'baton'
+							) }
+						</span>
+					</div>
+
+					{ innerSteps.length === 0 ? (
+						<p className="baton-stack-loop__empty">
+							{ __(
+								'No steps inside this loop yet. Add a step below to run once per item.',
+								'baton'
+							) }
+						</p>
+					) : (
+						<div className="baton-stack-loop__steps">
+							{ innerSteps.map( ( innerStep, innerIdx ) => {
+								const innerId = innerNodeIds[ innerIdx ];
+								const innerAbility = getAbility(
+									abilities,
+									innerStep?.ability
+								);
+								const incomingForInner = innerEdges.filter(
+									( e ) => e.target === innerId
+								);
+								const edgeSource =
+									innerIdx === 0
+										? 'loop'
+										: innerNodeIds[ innerIdx - 1 ] ||
+											'loop';
+								const edgeMappings = mappingsForEdge(
+									innerStep?.input_mappings,
+									edgeSource,
+									innerIdx,
+									innerNodeIds,
+									incomingForInner,
+									'loop'
+								);
+
+								return (
+									<div
+										key={ innerId || `inner-${ innerIdx }` }
+										className="baton-stack-loop__step-wrap"
+									>
+										<div className="baton-stack-loop__filter-row">
+											<Button
+												variant="secondary"
+												size="small"
+												onClick={ () =>
+													onSelectInnerEdge?.( {
+														type: 'innerEdge',
+														containerIndex: index,
+														edgeId: `edge-${ edgeSource }-to-${ innerId }`,
+														source: edgeSource,
+														target: innerId,
+														targetStepIndex:
+															innerIdx,
+													} )
+												}
+											>
+												{ edgeMappings.length > 0
+													? sprintf(
+															/* translators: %d: number of mappings on inner wire */
+															__(
+																'Data filter (%d)',
+																'baton'
+															),
+															edgeMappings.length
+														)
+													: __(
+															'+ Data filter',
+															'baton'
+														) }
+											</Button>
+											{ edgeMappings.length > 0 && (
+												<Button
+													variant="link"
+													isDestructive
+													size="small"
+													onClick={ () => {
+														const merged =
+															replaceMappingsForEdge(
+																innerStep?.input_mappings,
+																[],
+																edgeSource,
+																innerIdx,
+																innerNodeIds,
+																incomingForInner,
+																'loop'
+															);
+														onUpdateInnerStep?.(
+															index,
+															innerIdx,
+															{
+																input_mappings:
+																	merged,
+															}
+														);
+													} }
+												>
+													{ __( 'Clear', 'baton' ) }
+												</Button>
+											) }
+										</div>
+
+										<Card className="baton-step-card baton-stack-loop__inner-card">
+											<CardHeader>
+												<div className="baton-step-card__header">
+													<div className="baton-stack-loop__inner-title-group">
+														<strong className="baton-step-card__title">
+															{ sprintf(
+																/* translators: 1: 1-based inner step number, 2: ability label */
+																__(
+																	'Loop Step %1$d%2$s',
+																	'baton'
+																),
+																innerIdx + 1,
+																innerAbility?.label
+																	? ` · ${ innerAbility.label }`
+																	: ''
+															) }
+														</strong>
+														<AbilityAnnotationBadges
+															ability={
+																innerAbility
+															}
+															variant="mini"
+														/>
+													</div>
+													<div className="baton-step-card__actions">
+														<Button
+															variant="secondary"
+															size="small"
+															onClick={ () =>
+																onSelectInnerStep?.(
+																	index,
+																	innerIdx
+																)
+															}
+														>
+															{ __(
+																'Edit',
+																'baton'
+															) }
+														</Button>
+														<Button
+															variant="tertiary"
+															size="small"
+															disabled={
+																innerIdx === 0
+															}
+															onClick={ () =>
+																onMoveInnerStep?.(
+																	index,
+																	innerIdx,
+																	-1
+																)
+															}
+														>
+															{ __(
+																'Up',
+																'baton'
+															) }
+														</Button>
+														<Button
+															variant="tertiary"
+															size="small"
+															disabled={
+																innerIdx ===
+																innerSteps.length -
+																	1
+															}
+															onClick={ () =>
+																onMoveInnerStep?.(
+																	index,
+																	innerIdx,
+																	1
+																)
+															}
+														>
+															{ __(
+																'Down',
+																'baton'
+															) }
+														</Button>
+														<Button
+															variant="link"
+															isDestructive
+															size="small"
+															onClick={ () =>
+																onRemoveInnerStep?.(
+																	index,
+																	innerIdx
+																)
+															}
+														>
+															{ __(
+																'Remove',
+																'baton'
+															) }
+														</Button>
+													</div>
+												</div>
+											</CardHeader>
+											<CardBody>
+												<AbilitySelect
+													value={
+														innerStep?.ability || ''
+													}
+													abilities={ abilities }
+													abilityGroups={
+														abilityGroups
+													}
+													deferred={
+														deferAbilityOptions
+													}
+													onChange={ ( slug ) =>
+														onUpdateInnerStep?.(
+															index,
+															innerIdx,
+															applyAbilityChange(
+																innerStep,
+																slug,
+																abilities
+															)
+														)
+													}
+												/>
+											</CardBody>
+										</Card>
+									</div>
+								);
+							} ) }
+						</div>
+					) }
+
+					<div className="baton-stack-loop__footer">
+						<Button
+							variant="secondary"
+							size="small"
+							onClick={ () => onAddInnerStep?.( index ) }
+						>
+							{ __( '+ Add step inside loop', 'baton' ) }
+						</Button>
+						<span className="baton-stack-loop__output-hint">
+							{ __(
+								'Outputs: results, input_count, iteration_count, results_count',
+								'baton'
+							) }
+						</span>
+					</div>
+				</div>
 			</CardBody>
 		</Card>
 	);
@@ -558,6 +930,13 @@ function WorkflowEditor( {
 	graphInfo,
 	multiRootWarning = '',
 	onSelectionChange,
+	onSelectStep,
+	onSelectInnerStep,
+	onAddLoopContainer,
+	onAddInnerStep,
+	onUpdateInnerStep,
+	onMoveInnerStep,
+	onRemoveInnerStep,
 	onChangeMappings,
 	onRemoveStep,
 	onOpenFilterModal,
@@ -592,17 +971,6 @@ function WorkflowEditor( {
 		isLinear,
 		abilities,
 	};
-
-	const updateStep = useCallback(
-		( index, patch ) => {
-			setSteps( ( prev ) =>
-				prev.map( ( step, i ) =>
-					i === index ? { ...step, ...patch } : step
-				)
-			);
-		},
-		[ setSteps ]
-	);
 
 	const changeAbility = useCallback(
 		( index, slug ) => {
@@ -668,24 +1036,6 @@ function WorkflowEditor( {
 		[ setSteps, setEdges, onSelectionChange ]
 	);
 
-	const toggleLoop = useCallback(
-		( stepIndex, enabled ) => {
-			updateStep( stepIndex, {
-				loop: enabled ? { field: '' } : null,
-			} );
-		},
-		[ updateStep ]
-	);
-
-	const changeLoopField = useCallback(
-		( stepIndex, field ) => {
-			updateStep( stepIndex, {
-				loop: { field },
-			} );
-		},
-		[ updateStep ]
-	);
-
 	const fixTemplateLoopChoice = useCallback(
 		( targetStepIndex, upstreamStepIndex, prefix = '*' ) => {
 			setSteps(
@@ -702,23 +1052,6 @@ function WorkflowEditor( {
 			);
 		},
 		[ setSteps ]
-	);
-
-	const navigateLoopMismatch = useCallback(
-		( target ) => {
-			if ( ! target ) {
-				return;
-			}
-			if ( target.kind === 'mapping' ) {
-				onOpenFilterModal(
-					target.targetStepIndex,
-					target.upstreamNodeId
-				);
-				return;
-			}
-			onOpenIoModal( target.targetStepIndex, 'input' );
-		},
-		[ onOpenFilterModal, onOpenIoModal ]
 	);
 
 	const upstreamSourcesByIndex = useMemo( () => {
@@ -878,6 +1211,12 @@ function WorkflowEditor( {
 				<Button variant="primary" onClick={ addStep }>
 					{ __( 'Add step', 'baton' ) }
 				</Button>
+				<Button
+					variant="secondary"
+					onClick={ () => onAddLoopContainer?.() }
+				>
+					{ __( 'Add Loop Container', 'baton' ) }
+				</Button>
 			</div>
 
 			<div className="baton-editor__chain">
@@ -904,22 +1243,27 @@ function WorkflowEditor( {
 							</div>
 						</CardBody>
 					</Card>
-					{ isLinear && steps.length > 0 && (
-						<DataFilterSlot
-							downstreamIndex={ 0 }
-							sourceNodeId="input"
-							steps={ steps }
-							stepNodeIds={ stepNodeIds }
-							incomingEdges={
-								workflowIndex.incomingByTarget.get(
-									stepNodeIds[ 0 ]
-								) || EMPTY_ARRAY
-							}
-							abilities={ abilities }
-							onOpenFilterModal={ onOpenFilterModal }
-							onChangeMappings={ onChangeMappings }
-						/>
-					) }
+					{ isLinear &&
+						steps.length > 0 &&
+						! isLoopContainer( steps[ 0 ] ) && (
+							<DataFilterSlot
+								downstreamIndex={ 0 }
+								sourceNodeId="input"
+								steps={ steps }
+								stepNodeIds={ stepNodeIds }
+								incomingEdges={
+									workflowIndex.incomingByTarget.get(
+										stepNodeIds[ 0 ]
+									) || EMPTY_ARRAY
+								}
+								abilities={ abilities }
+								onOpenFilterModal={ onOpenFilterModal }
+								onChangeMappings={ onChangeMappings }
+							/>
+						) }
+					{ isLinear &&
+						steps.length > 0 &&
+						isLoopContainer( steps[ 0 ] ) && <FlowLine /> }
 				</div>
 				{ displayIndices.map( ( index, orderPos ) => {
 					const step = steps[ index ];
@@ -927,6 +1271,7 @@ function WorkflowEditor( {
 					const upstreamSources = isLinear
 						? EMPTY_ARRAY
 						: upstreamSourcesByIndex[ index ] || EMPTY_ARRAY;
+					const nextStep = steps[ index + 1 ];
 					const nextNodeId = stepNodeIds[ index + 1 ];
 
 					return (
@@ -935,51 +1280,70 @@ function WorkflowEditor( {
 							className="baton-editor__segment"
 						>
 							{ ! isLinear && <FlowLine /> }
-							<StepCard
-								step={ step }
-								index={ index }
-								ability={
-									workflowIndex.abilitiesByStep[ index ]
-								}
-								abilities={ abilities }
-								abilityGroups={ abilityGroups }
-								deferAbilityOptions={ deferAbilityOptions }
-								validation={ stepValidations[ index ] }
-								downstreamLoopMismatches={
-									workflowIndex
-										.downstreamLoopMismatchesByStep[ index ]
-								}
-								totalSteps={ steps.length }
-								isLinear={ isLinear }
-								upstreamSources={ upstreamSources }
-								onConfigureEdgeFilter={ onOpenFilterModal }
-								onAbilityChange={ changeAbility }
-								onIoClick={ onOpenIoModal }
-								onMoveStep={ moveStep }
-								onRemoveStep={ onRemoveStep }
-								onLoopToggle={ toggleLoop }
-								onLoopFieldChange={ changeLoopField }
-								onNavigateLoopMismatch={ navigateLoopMismatch }
-								onFixTemplateLoopChoice={
-									fixTemplateLoopChoice
-								}
-							/>
-							{ isLinear && orderPos < steps.length - 1 && (
-								<DataFilterSlot
-									downstreamIndex={ index + 1 }
-									sourceNodeId={ nodeId }
-									steps={ steps }
-									stepNodeIds={ stepNodeIds }
-									incomingEdges={
-										workflowIndex.incomingByTarget.get(
-											nextNodeId
-										) || EMPTY_ARRAY
+							{ isLoopContainer( step ) ? (
+								<LoopContainerCard
+									step={ step }
+									index={ index }
+									totalSteps={ steps.length }
+									isLinear={ isLinear }
+									abilities={ abilities }
+									abilityGroups={ abilityGroups }
+									deferAbilityOptions={ deferAbilityOptions }
+									onSelectContainer={ onSelectStep }
+									onSelectInnerStep={ onSelectInnerStep }
+									onSelectInnerEdge={ onSelectionChange }
+									onAddInnerStep={ onAddInnerStep }
+									onUpdateInnerStep={ onUpdateInnerStep }
+									onMoveInnerStep={ onMoveInnerStep }
+									onRemoveInnerStep={ onRemoveInnerStep }
+									onMoveStep={ moveStep }
+									onRemoveStep={ onRemoveStep }
+								/>
+							) : (
+								<StepCard
+									step={ step }
+									index={ index }
+									ability={
+										workflowIndex.abilitiesByStep[ index ]
 									}
 									abilities={ abilities }
-									onOpenFilterModal={ onOpenFilterModal }
-									onChangeMappings={ onChangeMappings }
+									abilityGroups={ abilityGroups }
+									deferAbilityOptions={ deferAbilityOptions }
+									validation={ stepValidations[ index ] }
+									totalSteps={ steps.length }
+									isLinear={ isLinear }
+									upstreamSources={ upstreamSources }
+									onConfigureEdgeFilter={ onOpenFilterModal }
+									onAbilityChange={ changeAbility }
+									onIoClick={ onOpenIoModal }
+									onMoveStep={ moveStep }
+									onRemoveStep={ onRemoveStep }
+									onFixTemplateLoopChoice={
+										fixTemplateLoopChoice
+									}
 								/>
 							) }
+							{ isLinear &&
+								orderPos < steps.length - 1 &&
+								! isLoopContainer( nextStep ) && (
+									<DataFilterSlot
+										downstreamIndex={ index + 1 }
+										sourceNodeId={ nodeId }
+										steps={ steps }
+										stepNodeIds={ stepNodeIds }
+										incomingEdges={
+											workflowIndex.incomingByTarget.get(
+												nextNodeId
+											) || EMPTY_ARRAY
+										}
+										abilities={ abilities }
+										onOpenFilterModal={ onOpenFilterModal }
+										onChangeMappings={ onChangeMappings }
+									/>
+								) }
+							{ isLinear &&
+								orderPos < steps.length - 1 &&
+								isLoopContainer( nextStep ) && <FlowLine /> }
 						</div>
 					);
 				} ) }

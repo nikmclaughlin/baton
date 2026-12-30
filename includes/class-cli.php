@@ -349,9 +349,19 @@ class Baton_CLI {
 				continue;
 			}
 
+			if ( Baton_Workflow_CPT::is_loop_container( $step ) ) {
+				$inner_count = is_array( $step['steps'] ?? null ) ? count( $step['steps'] ) : 0;
+				$label       = isset( $step['label'] ) && is_string( $step['label'] ) && '' !== $step['label']
+					? sprintf( 'loop (%s, %d steps)', $step['label'], $inner_count )
+					: sprintf( 'loop (%d steps)', $inner_count );
+				$ability     = $label;
+			} else {
+				$ability = isset( $step['ability'] ) ? (string) $step['ability'] : '';
+			}
+
 			$steps[] = array(
 				'index'   => (int) $index,
-				'ability' => isset( $step['ability'] ) ? (string) $step['ability'] : '',
+				'ability' => $ability,
 			);
 		}
 
@@ -530,14 +540,17 @@ class Baton_CLI {
 				continue;
 			}
 
-			$success = ! empty( $step['success'] );
+			$success    = ! empty( $step['success'] );
+			$step_label = Baton_Workflow_CPT::STEP_TYPE_LOOP === ( $step['type'] ?? '' )
+				? ( '' !== (string) ( $step['label'] ?? '' ) ? sprintf( 'Loop (%s)', (string) $step['label'] ) : 'Loop' )
+				: (string) ( $step['ability'] ?? '' );
 			WP_CLI::line(
 				sprintf(
-				/* translators: 1: one-based step position, 2: ok/failed state, 3: ability name */
+				/* translators: 1: one-based step position, 2: ok/failed state, 3: ability or container label */
 					__( 'Step %1$d [%2$s] %3$s', 'baton' ),
 					$position,
 					$success ? 'ok' : 'failed',
-					(string) ( $step['ability'] ?? '' )
+					$step_label
 				)
 			);
 
